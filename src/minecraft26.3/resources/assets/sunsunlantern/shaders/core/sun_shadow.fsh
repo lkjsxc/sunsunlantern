@@ -237,12 +237,16 @@ void main() {
     vec3 leafTint = mix(vec3(0.64, 0.59, 0.51), vec3(1.08, 0.96, 0.73), axis.y);
     vec3 skyFill = terrain * (1.0 - 0.42 * amount * (faceShade * shadeTint + leafShade * leafTint));
 
-    // A quadratic shoulder keeps the slope at white, preserving bright texture levels.
     float midday = smoothstep(0.93, 1.0, sun.y);
     float daylight = smoothstep(0.08, 0.64, sun.y);
-    vec3 warmWhite = mix(vec3(1.0, 0.94, 0.68), vec3(1.0), midday);
-    vec3 sunColor = mix(vec3(1.0, 0.62, 0.34), warmWhite, daylight);
-    vec3 gain = 2.05 * incidence * sunColor;
+    vec3 warmDaylight = mix(vec3(1.0, 0.62, 0.34), vec3(1.0, 0.94, 0.68), daylight);
+    // Lower the gain near zenith and keep a warm bias as the green channel approaches its shoulder.
+    vec3 overheadDaylight = mix(warmDaylight, vec3(0.76, 0.75, 0.50), midday);
+    float aboveSunset = smoothstep(0.35, 0.57, sun.y);
+    vec3 sunLight = mix(vec3(1.45, 0.57, 0.05), overheadDaylight, aboveSunset);
+    vec3 gain = 2.05 * incidence * sunLight;
+
+    // A quadratic shoulder keeps the slope at white, preserving bright texture levels.
     vec3 headroom = 1.0 - terrain;
     vec3 direct = terrain * headroom * headroom * gain;
     fragColor = vec4(skyFill + direct * amount * visibility, 0.0);

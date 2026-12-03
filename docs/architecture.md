@@ -72,9 +72,10 @@ hits while keeping contacts sharp. The length of each path through leaves contro
 transmission. Dense paths transmit around one fifth of the direct light, with occasional
 brighter flecks aligned along the sun direction.
 
-Keep a cool sky fill in shade and add direct sunlight in proportion to face incidence and
-transmission. The color moves from neutral overhead to gold-orange at low elevation. The direct
-term fits smoothly into the remaining color headroom to retain bright texture detail. This
+Keep a cool sky fill in shade and scale direct sunlight by the terrain color, face incidence and
+transmission. A lower gain near zenith keeps sunlit terrain from washing out. The sun stays
+neutral-warm overhead and turns gold-orange at low elevation. A quadratic shoulder fits the
+direct term into the remaining color headroom to retain bright texture detail. This
 pass composites from the already lit opaque render target. Its receiver and exposure tests
 limit work to nearby terrain with skylight, and the pass switches off at night. Sun elevation,
 rain, thunder and receiver range fade the effect. Transparent terrain and features draw
