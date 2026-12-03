@@ -1,12 +1,18 @@
 # Sunsun Lantern Pack
 
-Import [Sunsun Lantern Pack 0.1.0-alpha.2](https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.2/sunsunlantern-0.1.0-alpha.2.mrpack)
-as a new instance in the Modrinth App or Prism Launcher. Use Java 25. The pack targets
-Minecraft Java 26.3 with Fabric Loader 0.20.1 and starts with Vulkan selected, 8 chunks of
-normal render distance and 24 chunks of Distant Horizons render distance.
+Download [Sunsun Lantern Pack 0.1.0-alpha.2](https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.2/sunsunlantern-0.1.0-alpha.2.mrpack)
+from GitHub and import the `.mrpack` as a new instance. Use Java 25.
+
+- **Modrinth App** — Choose **Create instance** → **Upload a modpack** and select the file.
+- **Prism Launcher** — Choose **Add Instance** → **Import**, select the file and click **OK**.
+- **ATLauncher** — Choose **Instances** → **Import**, select the file, then click **Import** and **Install**.
 
 Prism Launcher asks for confirmation before downloading the Sunsun Lantern jar from this
 repository's GitHub release.
+
+The pack targets Minecraft Java 26.3 with Fabric Loader 0.20.1 and starts with Vulkan selected,
+8 chunks of normal render distance and 24 chunks of Distant Horizons render distance.
+The Sunsun Lantern mod was made primarily with generative AI.
 
 Bounced sunlight is on by default. Visit a shaded Overworld cave near a sunlit opening and
 press **B** to compare. Allow terrain to rebuild after toggling. The effect changes nearby
