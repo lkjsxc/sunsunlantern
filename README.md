@@ -33,7 +33,7 @@ in-world software launches on Linux. Driver and companion-mod versions are part 
 | Sodium 0.9.2 + Iris 1.11.7 | OpenGL 4.5, llvmpipe | Yes | Yes | Declined | Diagnostic shader pack loaded |
 | Distant Horizons 3.3.4 | OpenGL 4.5, llvmpipe | Yes | Yes | No visible change at the outdoor control pose | |
 | Sodium 0.9.2 + Distant Horizons 3.3.4 | Native Vulkan, lavapipe | Yes | Yes | Visible in the cavern | |
-| Sodium 0.9.2 + Distant Horizons 3.3.4 + Iris 1.11.7 | OpenGL 4.5, llvmpipe | Yes | Yes | Declined | Diagnostic shader pack loaded with DH |
+| Sodium 0.9.2 + Distant Horizons 3.3.4 + Iris 1.11.7 | OpenGL 4.5, llvmpipe | Yes | Near world rendered | Declined | DH/Iris GL render-pass errors reproduced without Lanthanum |
 | Sodium 0.9.2 + Vitrail 0.13.0-beta | Native Vulkan, lavapipe | Yes | Yes | Declined | Diagnostic shader pack drew terrain |
 | Sodium 0.9.2 + Distant Horizons 3.3.4 + Vitrail 0.13.0-beta | Native Vulkan, lavapipe | Yes | Yes | Declined | Diagnostic shader pack drew near and far terrain |
 | Sodium 0.9.2 + Voxy 0.2.20-beta | OpenGL 4.6, Mesa Zink | Yes on reruns | Yes | Visible in the cavern | First launch had a native Mesa crash before world join |
@@ -55,7 +55,8 @@ remain untested.
 
 With JDK 25 and Gradle 9.6.0, run `gradle --no-daemon build`. The unit tests cover deterministic
 transport, night, a shutter over the donor, a partition between donor and receiver, and a missing
-voxel. The jar is written to `build/libs/`.
+voxel. The jar is written to `build/libs/`. The hosted build also uploads it as a workflow artifact.
+[Check workflow](https://github.com/lkjsxc/sunsunlanthanum/actions/workflows/check.yml).
 
 Read the design and renderer boundaries in [docs/architecture.md](docs/architecture.md).
 
