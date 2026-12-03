@@ -31,11 +31,7 @@ vec3 lanternWaterPosition(vec2 clipXY, float depth) {
     return relative.xyz / relative.w;
 }
 
-vec3 lanternWaterNormal(vec2 uv, bool flowing, vec3 eyeRay) {
-    vec3 dx = dFdx(lanternSurface);
-    vec3 dy = dFdy(lanternSurface);
-    vec3 normal = normalize(cross(dx, dy));
-    normal *= dot(normal, eyeRay) > 0.0 ? -1.0 : 1.0;
+vec3 lanternWaterRipple(vec2 uv, bool flowing, vec3 dx, vec3 dy) {
     vec3 wavePos = (lanternSurface + WaterPhase.xyz) / 256.0;
     if (flowing) {
         vec2 ux = dFdx(uv);
@@ -50,8 +46,7 @@ vec3 lanternWaterNormal(vec2 uv, bool flowing, vec3 eyeRay) {
     float detail = sin(TAU * (dot(wavePos, vec3(-58.0, 0.0, 74.0)) + WaterPhase.w * 61.0));
     wave *= 1.0 - smoothstep(0.45, 2.7, footprint);
     detail *= 1.0 - smoothstep(0.15, 0.85, footprint);
-    vec3 ripple = wave * vec3(0.048, 0.0, 0.027) + detail * vec3(-0.020, 0.0, 0.026);
-    return normalize(normal + ripple);
+    return wave * vec3(0.048, 0.0, 0.027) + detail * vec3(-0.020, 0.0, 0.026);
 }
 
 #ifndef OIT_ALPHA_ONLY
@@ -118,19 +113,31 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
         return vanilla;
     }
     vec3 eyeRay = normalize(lanternSurface);
-    vec3 normal = lanternWaterNormal(uv, flowing, eyeRay);
-    float facing = clamp(-dot(eyeRay, normal), 0.0, 1.0);
-    float fresnel = 0.025 + 0.975 * pow(1.0 - facing, 4.3);
+    vec3 dx = dFdx(lanternSurface);
+    vec3 dy = dFdy(lanternSurface);
+    vec3 surfaceNormal = normalize(cross(dx, dy));
+    surfaceNormal *= dot(surfaceNormal, eyeRay) > 0.0 ? -1.0 : 1.0;
+    vec3 ripple = lanternWaterRipple(uv, flowing, dx, dy);
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float sceneDepth = texelFetch(LanternOpaqueDepth, pixel, 0).r;
     float path = 32.0;
+    float depth = 32.0;
     if (sceneDepth > 0.0) {
         vec4 clip = WaterWorldToClip * vec4(lanternSurface, 1.0);
         vec3 bed = lanternWaterPosition(clip.xy / clip.w, sceneDepth);
-        path = max(0.0, dot(bed - lanternSurface, eyeRay));
+        vec3 toBed = bed - lanternSurface;
+        path = max(0.0, dot(toBed, eyeRay));
+        depth = max(0.0, -dot(toBed, surfaceNormal));
     }
+    // Use thickness perpendicular to the surface so grazing views do not turn a thin shelf into deep water.
+    float surface = smoothstep(0.05, 0.35, depth);
+    float shallow = 1.0 - smoothstep(0.6, 1.7, depth);
+    vec3 normal = normalize(surfaceNormal + ripple * (surface * (1.0 + 0.45 * shallow)));
+    float facing = clamp(-dot(eyeRay, normal), 0.0, 1.0);
+    float grazing = pow(1.0 - facing, 4.3);
+    float fresnel = mix(0.015, 0.060 + 0.940 * grazing, surface);
     // Red light is absorbed quickest, followed by green and blue.
-    vec3 transmission = exp2(-vec3(0.42, 0.20, 0.098) * path);
+    vec3 transmission = exp2(-vec3(0.46, 0.21, 0.098) * path);
     float alpha = 1.0 - (1.0 - fresnel) * transmission.r;
 #ifdef OIT_ALPHA_ONLY
     return vec4(vanilla.rgb, alpha);
@@ -141,15 +148,17 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
     vec3 horizon = lanternHorizon(reflectionRay.x, max(length(reflectionRay.xz), 0.001), palette);
     vec3 sky = lanternSky(reflectionRay.y, horizon, palette);
     vec3 reflected = mix(vec3(0.12, 0.18, 0.25), sky, day);
-    if (WaterScreen.z > 0.5 && fresnel > 0.06) {
+    // The stronger sky reflection extends to steep views. Terrain tracing still targets grazing rays.
+    if (WaterScreen.z > 0.5 && grazing * surface > 0.036) {
         vec4 hit = lanternWaterReflection(reflectionRay);
         reflected = mix(reflected, hit.rgb, hit.a * 0.92);
     }
     vec3 sunDirection = vec3(AtmosphereSun.xy, 0.0);
     float lightAngle = max(0.0, dot(reflectionRay, sunDirection));
-    float glint = (0.13 * pow(lightAngle, 22.0) + 0.82 * pow(lightAngle, 430.0))
-        * day * (1.0 - lanternOvercast());
-    vec3 volume = vec3(0.060, 0.185, 0.235) * (1.0 - transmission) * mix(0.63, 1.0, day);
+    float sheen = pow(lightAngle, mix(22.0, 14.0, shallow));
+    float glint = (0.13 * sheen + 0.82 * pow(lightAngle, 430.0))
+        * surface * day * (1.0 - lanternOvercast());
+    vec3 volume = vec3(0.066, 0.202, 0.302) * (1.0 - transmission) * mix(0.63, 1.0, day);
     if (sceneDepth > 0.0) {
         // The blend already transmits the red fraction of the destination in every channel.
         // Supply the remaining green and blue from the opaque bed before transparency.
