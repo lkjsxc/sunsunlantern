@@ -30,6 +30,8 @@ abstract class ShadowPipelineMixin {
         register(ShadowRenderer.ATMOSPHERE_PIPELINE);
         register(ShadowRenderer.WET_PIPELINE);
         register(ShadowRenderer.WET_ATMOSPHERE_PIPELINE);
+        register(ShadowRenderer.WET_REFLECTIONS_PIPELINE);
+        register(ShadowRenderer.WET_REFLECTIONS_HAZE_PIPELINE);
         register(AtmosphereRenderer.SKY);
         register(AtmosphereRenderer.OPAQUE_SKY);
         register(AtmosphereRenderer.HAZE);

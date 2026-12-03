@@ -17,18 +17,23 @@ layout(location = 1) flat in mat4 clipToWorld;
 #if defined(LANTERN_HAZE) || defined(LANTERN_WET)
 layout(location = 5) flat in mat3 skyPalette;
 #endif
+#ifdef LANTERN_PUDDLE_REFLECTIONS
+layout(location = 8) flat in mat4 worldToClip;
+#endif
 layout(location = 0) out vec4 fragColor;
 
 const ivec3 SECTION_COUNTS = ivec3(8, 6, 8);
-const int MATERIAL_MASK = 7;
-const int HAS_CASTERS = 8;
+const int HAS_CASTERS = 128;
 const int PLANT = 1;
-const int OPAQUE = 2;
-const int LEAVES = 3;
-const int VEGETATED_SOLID = 4;
-const int POROUS = 5;
-const int LOW_ABSORPTION = 6;
-const int POROUS_PARTIAL = 7;
+const int LEAVES = 2;
+const int POROUS_PARTIAL = 3;
+const int OPAQUE = 64;
+const int VEGETATED_SOLID = 65;
+const int POROUS = 66;
+const int LOW_ABSORPTION = 67;
+const int PUDDLE_STONE = 68;
+const int PUDDLE_BRICK = 69;
+const int PUDDLE_EARTH = 70;
 const float TRACE_RANGE = 52.0;
 
 bool inVolume(ivec3 cell) {
@@ -44,8 +49,18 @@ int voxel(ivec3 cell) {
     return int(texelFetch(WorldBlocks, texel, 0).r * 255.0 + 0.5);
 }
 
-int shadowMaterial(int material) {
-    return material == VEGETATED_SOLID || material == POROUS || material == LOW_ABSORPTION ? OPAQUE : material;
+int blockMaterial(int packed) {
+    int data = packed & 127;
+    return data < OPAQUE ? data & 3 : data;
+}
+
+int blockSkylight(int packed) {
+    int data = packed & 127;
+    return data < OPAQUE ? data >> 2 : 0;
+}
+
+int shadowMaterial(int packed) {
+    return (packed & OPAQUE) != 0 ? OPAQUE : packed & 3;
 }
 
 // A toroidal void-and-cluster rank tile indexes fixed samples on each block face.
@@ -112,13 +127,13 @@ float coverage(ivec3 cell, int block, vec3 enter, vec3 exit, float radius) {
         neighbor[axis] = 1;
         if (low[axis] < radius) {
             ivec3 side = cell - neighbor;
-            if (!inVolume(side) || shadowMaterial(voxel(side) & MATERIAL_MASK) != block) {
+            if (!inVolume(side) || shadowMaterial(voxel(side)) != block) {
                 result *= smoothstep(0.0, radius, low[axis]);
             }
         }
         if (high[axis] < radius) {
             ivec3 side = cell + neighbor;
-            if (!inVolume(side) || shadowMaterial(voxel(side) & MATERIAL_MASK) != block) {
+            if (!inVolume(side) || shadowMaterial(voxel(side)) != block) {
                 result *= smoothstep(0.0, radius, high[axis]);
             }
         }
@@ -154,7 +169,7 @@ vec2 trace(vec3 start, vec3 direction) {
                 continue;
             }
         }
-        int block = shadowMaterial(voxel(cell) & MATERIAL_MASK);
+        int block = shadowMaterial(voxel(cell));
         float exitDistance = min(next.x, min(next.y, next.z));
         if (block == OPAQUE || block == LEAVES) {
             float radius = clamp(distance * 0.022, 0.005, 0.45);
@@ -221,7 +236,7 @@ vec3 shadeSun(vec3 terrain, vec3 surface, vec3 normal, vec3 axis, vec3 start, fl
 #include <sunsunlantern:wet_ground.glsl>
 #endif
 
-bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
+bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, float footprint, out vec3 color) {
     vec3 surface = CameraInVolume.xyz + fromCamera;
     vec3 fromBoundary = abs(surface - round(surface));
     vec3 axis = vec3(0, 0, 1);
@@ -256,22 +271,26 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
     if (!inVolume(receiver)) {
         return false;
     }
-    int material = voxel(receiver) & MATERIAL_MASK;
+    int packed = voxel(receiver);
     float fade = 1.0 - smoothstep(38.0, TRACE_RANGE, range);
     float sun = 0.0;
-    if (blockFace && SunDirectionStrength.w > 0.0 && shadowMaterial(material) == OPAQUE) {
+    if (blockFace && SunDirectionStrength.w > 0.0 && shadowMaterial(packed) == OPAQUE) {
         ivec3 outside = ivec3(floor(start));
         if (inVolume(outside)) {
-            float sky = float(voxel(outside) >> 4);
+            float sky = float(blockSkylight(voxel(outside)));
             sun = SunDirectionStrength.w * smoothstep(8.0, 14.0, sky) * fade;
         }
     }
 #ifdef LANTERN_WET
     float wet = 0.0;
+    vec2 exposure = vec2(0.0);
+    int material = blockMaterial(packed);
     float absorption = lanternGroundAbsorption(material, blockFace, insetTop);
+    vec2 column = fromCamera.xz - normal.xz * 0.025 + WetGround.xy;
+    float blockY = float(receiver.y + VolumeOrigin.y);
     if (absorption > 0.0 && normal.y >= 0.0) {
-        vec2 column = fromCamera.xz - normal.xz * 0.025 + WetGround.xy;
-        wet = WetGround.z * fade * lanternGroundExposure(column, float(receiver.y + VolumeOrigin.y));
+        exposure = lanternGroundExposure(column, blockY);
+        wet = WetGround.z * fade * exposure.x;
     }
     if (wet == 0.0 && sun == 0.0) {
         return false;
@@ -287,7 +306,8 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
     }
 #ifdef LANTERN_WET
     if (wet > 0.0) {
-        color = lanternWetGround(color, fromCamera / range, normal, material, absorption, wet, skyPalette);
+        color = lanternWetGround(color, fromCamera, normal, material, absorption, wet,
+            surface, column, blockY, exposure, fade, footprint);
     }
 #endif
     return true;
@@ -296,17 +316,23 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float depth = texelFetch(SceneDepth, pixel, 0).r;
-    if (depth == 0.0) {
-        discard;
-    }
+    bool sky = depth == 0.0;
 #ifndef RENDERPEARL_DEPTH_IS_ZERO_TO_ONE
     depth = depth * 2.0 - 1.0;
 #endif
     vec4 relative = clipToWorld * vec4(clipXY, depth, 1.0);
     vec3 fromCamera = relative.xyz / relative.w;
+    float footprint = 0.0;
+#ifdef LANTERN_WET
+    // Take derivatives before branching by depth or receiver material.
+    footprint = max(length(dFdx(fromCamera)), length(dFdy(fromCamera)));
+#endif
+    if (sky) {
+        discard;
+    }
     float range = length(fromCamera);
     vec3 color;
-    bool shaded = range <= 52.0 && shadeSurface(fromCamera, range, pixel, color);
+    bool shaded = range <= TRACE_RANGE && shadeSurface(fromCamera, range, pixel, footprint, color);
 #ifdef LANTERN_HAZE
     if (range > 24.0) {
         if (!shaded) {

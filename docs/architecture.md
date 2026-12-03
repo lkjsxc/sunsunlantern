@@ -56,9 +56,10 @@ the leased Radeon 780M.
 
 ## Sun shadows
 
-The 26.3 client stores a 128 × 96 × 128 block window in a 1.5 MiB R8 atlas. Each texel
-packs material occupancy and sky light. The first texel also marks sections containing
-occluders, so rays can skip empty sections. Each 16³ section owns a fixed 64 × 64 tile, wrapped
+The 26.3 client stores a 128 × 96 × 128 block window in a 1.5 MiB R8 atlas. Seven bits encode
+either an opaque material or a non-solid material with four bits of sky light. The high bit
+of the first texel marks sections containing occluders, so rays can skip empty sections.
+Each 16³ section owns a fixed 64 × 64 tile, wrapped
 by world section coordinates. Moving the window preserves overlapping tiles. Chunk arrivals,
 unloads, block edits and sky-light changes invalidate sections. The client reads dirty tiles
 over several ticks and uploads tiles whose bytes changed. Full opaque blocks stop sunlight.
@@ -136,7 +137,7 @@ Distant Horizons continues to render its own far water.
 ## Wet ground
 
 The 26.3 opaque terrain pass shades wet surfaces before aerial perspective and
-transparency. Fast and Full use the same sky sheen. They share the rain rings'
+transparency. Wet terrain and water share the rain rings'
 precipitation height atlas and biome check. The atlas also stores precipitation heights
 with leaves excluded. Ground receives full rain above both heights and half rain below
 leaves but above solid cover. The shader blends exposure between adjacent column centers
@@ -149,7 +150,16 @@ surfaces. Porous materials darken most. Grass blocks, moss and plants darken mod
 Stone and planks pick up a stronger rough sky sheen at grazing angles. Leaves and ice
 absorb little. The solid classes cast the same direct-sun shadows. Wet shading also
 covers the inset tops of paths and mud and crossed plant geometry.
-The `wetGround` option applies live.
+
+World-space depressions form from two bands of noise on eligible upward faces. The
+same rain exposure and accumulated wetness raise or lower the water line within each
+depression. The local column also gates standing water at solid roofs. Separate
+thresholds govern dirt and gravel, stone and planks, and brick. The wet rim follows
+the water line, and the alpha.9 ring function supplies rain impacts. Fast reflects
+the shared sky and sun. Full also uses the water depth trace against the original
+opaque scene color and tapers back to the sky where the trace loses support.
+The `wetGround` option applies live, and the Water tier selects the reflection method
+when Wet ground is on.
 
 ## Direction
 

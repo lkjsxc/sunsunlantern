@@ -37,9 +37,10 @@ Overworld water reflects the same atmosphere with ripples, sun glint and clearer
 shallows. Full water adds reflections from visible terrain. The Water setting allows
 either tier to be selected independently of the lighting preset.
 
-**Wet ground** darkens exposed terrain in rain and gives upward faces a soft sky sheen.
-Ground beneath solid roofs stays dry, and leaves let some rain through. After the rain passes,
-the wetness fades over about a minute.
+**Wet ground** darkens exposed terrain in rain, gives stone a soft sheen, and leaves puddles
+on flat stone, wood, and dirt. Puddles reflect the sky in Fast and can reflect visible terrain
+in Full. Solid roofs keep puddles out, and leaves let some rain through. Puddles recede as the
+ground dries over about a minute.
 
 Sodium is optional. An installation of Iris or Vitrail gives the shader-pack renderer
 control of lighting, atmosphere, water and wet ground. The 26.2 jar provides bounced sunlight.

@@ -17,6 +17,7 @@ import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.rain.RainCover;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
+import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
@@ -27,13 +28,15 @@ import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 
 public final class ShadowRenderer {
-    public static final RenderPipeline PIPELINE = pipeline("sun_shadow", false, false);
-    public static final RenderPipeline ATMOSPHERE_PIPELINE = pipeline("sun_shadow_haze", true, false);
-    public static final RenderPipeline WET_PIPELINE = pipeline("wet_ground", false, true);
-    public static final RenderPipeline WET_ATMOSPHERE_PIPELINE = pipeline("wet_ground_haze", true, true);
+    public static final RenderPipeline PIPELINE = pipeline("sun_shadow", false, false, false);
+    public static final RenderPipeline ATMOSPHERE_PIPELINE = pipeline("sun_shadow_haze", true, false, false);
+    public static final RenderPipeline WET_PIPELINE = pipeline("wet_ground", false, true, false);
+    public static final RenderPipeline WET_ATMOSPHERE_PIPELINE = pipeline("wet_ground_haze", true, true, false);
+    public static final RenderPipeline WET_REFLECTIONS_PIPELINE = pipeline("wet_ground_reflections", false, true, true);
+    public static final RenderPipeline WET_REFLECTIONS_HAZE_PIPELINE = pipeline("wet_ground_reflections_haze", true, true, true);
 
     private static final int FRAME_BYTES = 128;
-    private static final int WET_FRAME_BYTES = FRAME_BYTES + 16;
+    private static final int WET_FRAME_BYTES = FRAME_BYTES + 32;
     private static GpuTexture sceneColor;
     private static GpuTextureView sceneColorView;
     private static GpuTexture atlas;
@@ -42,7 +45,7 @@ public final class ShadowRenderer {
 
     private ShadowRenderer() {}
 
-    private static RenderPipeline pipeline(String name, boolean haze, boolean wet) {
+    private static RenderPipeline pipeline(String name, boolean haze, boolean wet, boolean reflections) {
         var shader = Identifier.fromNamespaceAndPath("sunsunlantern", "core/sun_shadow");
         var builder = RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("sunsunlantern", "pipeline/" + name))
@@ -71,6 +74,9 @@ public final class ShadowRenderer {
                     .withUniform("LanternRainCover", UniformType.COMBINED_IMAGE_SAMPLER)
                     .build());
         }
+        if (reflections) {
+            builder.withShaderDefine("LANTERN_PUDDLE_REFLECTIONS");
+        }
         return builder.build();
     }
 
@@ -90,10 +96,15 @@ public final class ShadowRenderer {
         var encoder = device.createCommandEncoder();
         float wetness = wetness(state);
         boolean wet = wetness > 0.0f;
+        boolean reflections = wet && LanternOptions.water() == WaterMode.FULL
+            && RenderSystem.getCompiledPipelineNullable(WET_REFLECTIONS_PIPELINE) != null;
+        var terrainPipeline = reflections ? WET_REFLECTIONS_PIPELINE : wet ? WET_PIPELINE : PIPELINE;
+        var hazePipeline = reflections ? WET_REFLECTIONS_HAZE_PIPELINE : wet ? WET_ATMOSPHERE_PIPELINE : ATMOSPHERE_PIPELINE;
         var atmosphere = AtmosphereRenderer.active()
-            ? RenderSystem.getCompiledPipelineNullable(wet ? WET_ATMOSPHERE_PIPELINE : ATMOSPHERE_PIPELINE) : null;
+            ? RenderSystem.getCompiledPipelineNullable(hazePipeline) : null;
+        var level = Minecraft.getInstance().level;
         if (wet) {
-            RainCover.SHARED.prepare(encoder, Minecraft.getInstance().level, camera.blockPos);
+            RainCover.SHARED.prepare(encoder, level, camera.blockPos);
             if (!loggedWet) {
                 loggedWet = true;
                 LanternClient.LOGGER.info("Wet ground pass ready on {}", device.getDeviceInfo().backendName());
@@ -130,7 +141,12 @@ public final class ShadowRenderer {
                 .putFloat(strength(state));
             if (wet) {
                 bytes.putFloat(RainCover.atlasCoordinate(camera.pos.x))
-                    .putFloat(RainCover.atlasCoordinate(camera.pos.z)).putFloat(wetness).putFloat(0);
+                    .putFloat(RainCover.atlasCoordinate(camera.pos.z)).putFloat(wetness)
+                    .putFloat(level.getRainLevel(state.worldPartialTicks));
+                double ticks = level.getGameTime() + state.worldPartialTicks;
+                bytes.putFloat((origin.x() << 4) & 255).putFloat((origin.z() << 4) & 255)
+                    .putFloat((float) (ticks % 4096.0) / 4096.0f)
+                    .putFloat(level.getThunderLevel(state.worldPartialTicks));
             }
             bytes.flip();
             var frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
@@ -139,7 +155,7 @@ public final class ShadowRenderer {
             try (var pass = encoder.createRenderPass(() -> "Sunsun Lantern opaque terrain lighting",
                 target.getColorTextureView(), Optional.empty())) {
                 if (atmosphere == null) {
-                    pass.setPipeline(RenderSystem.getCompiledPipeline(wet ? WET_PIPELINE : PIPELINE));
+                    pass.setPipeline(RenderSystem.getCompiledPipeline(terrainPipeline));
                 } else {
                     pass.setPipeline(atmosphere);
                 }
@@ -148,7 +164,8 @@ public final class ShadowRenderer {
                 }
                 pass.setUniform("Projection", RenderSystem.getProjectionMatrixBuffer());
                 pass.setUniform("ShadowFrame", frame);
-                pass.setUniform("SceneColor", sceneColorView, nearest);
+                pass.setUniform("SceneColor", sceneColorView, reflections
+                    ? RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR) : nearest);
                 pass.setUniform("SceneDepth", target.getDepthTextureView(), nearest);
                 pass.setUniform("WorldBlocks", atlasView, nearest);
                 if (wet) {

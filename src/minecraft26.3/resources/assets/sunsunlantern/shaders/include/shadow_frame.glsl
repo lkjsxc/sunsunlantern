@@ -6,5 +6,6 @@ layout(std140) uniform ShadowFrame {
     vec4 SunDirectionStrength;
 #ifdef LANTERN_WET
     vec4 WetGround;
+    vec4 PuddleRain;
 #endif
 };

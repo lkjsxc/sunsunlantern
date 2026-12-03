@@ -2,12 +2,14 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Set;
 import java.util.stream.IntStream;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.VegetationBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -22,13 +24,31 @@ final class ShadowVolume {
 
     private static final int OTHER = 0;
     private static final int PLANT = 1;
-    private static final int OPAQUE = 2;
-    private static final int LEAVES = 3;
-    private static final int VEGETATED_SOLID = 4;
-    private static final int POROUS = 5;
-    private static final int LOW_ABSORPTION = 6;
-    private static final int POROUS_PARTIAL = 7;
-    private static final int HAS_CASTERS = 8;
+    private static final int LEAVES = 2;
+    private static final int POROUS_PARTIAL = 3;
+    private static final int OPAQUE = 64;
+    private static final int VEGETATED_SOLID = 65;
+    private static final int POROUS = 66;
+    private static final int LOW_ABSORPTION = 67;
+    private static final int PUDDLE_STONE = 68;
+    private static final int PUDDLE_BRICK = 69;
+    private static final int PUDDLE_EARTH = 70;
+    private static final int HAS_CASTERS = 128;
+    // These materials also work when a multiplayer server supplies only vanilla block tags.
+    private static final Set<Block> PUDDLE_STONE_BLOCKS = Set.of(
+        Blocks.COBBLESTONE, Blocks.MOSSY_COBBLESTONE, Blocks.COBBLED_DEEPSLATE,
+        Blocks.SMOOTH_STONE, Blocks.POLISHED_GRANITE, Blocks.POLISHED_DIORITE, Blocks.POLISHED_ANDESITE,
+        Blocks.POLISHED_DEEPSLATE, Blocks.POLISHED_TUFF, Blocks.CALCITE,
+        Blocks.SANDSTONE, Blocks.CUT_SANDSTONE, Blocks.SMOOTH_SANDSTONE,
+        Blocks.RED_SANDSTONE, Blocks.CUT_RED_SANDSTONE, Blocks.SMOOTH_RED_SANDSTONE,
+        Blocks.BLACKSTONE, Blocks.POLISHED_BLACKSTONE);
+    private static final Set<Block> PUDDLE_BRICK_BLOCKS = Set.of(
+        Blocks.BRICKS, Blocks.MUD_BRICKS, Blocks.DEEPSLATE_BRICKS, Blocks.CRACKED_DEEPSLATE_BRICKS,
+        Blocks.DEEPSLATE_TILES, Blocks.CRACKED_DEEPSLATE_TILES, Blocks.TUFF_BRICKS, Blocks.CHISELED_TUFF_BRICKS,
+        Blocks.RESIN_BRICKS, Blocks.CHISELED_RESIN_BRICKS, Blocks.PRISMARINE_BRICKS,
+        Blocks.POLISHED_BLACKSTONE_BRICKS, Blocks.CRACKED_POLISHED_BLACKSTONE_BRICKS,
+        Blocks.NETHER_BRICKS, Blocks.CRACKED_NETHER_BRICKS, Blocks.CHISELED_NETHER_BRICKS, Blocks.RED_NETHER_BRICKS,
+        Blocks.END_STONE_BRICKS, Blocks.QUARTZ_BRICKS);
 
     // Visit the closest sections first and catch up over several ticks after teleports.
     private static final int[] CAPTURE_ORDER = IntStream.range(0, SLOT_COUNT).boxed()
@@ -157,11 +177,12 @@ final class ShadowVolume {
                     ? sky.getLightValue(cursor.set((x << 4) + ox, y << 4, (z << 4) + oz)) : 0;
                 for (int oy = 0; oy < 16; oy++) {
                     int type = empty ? OTHER : material(section.getBlockState(ox, oy, oz));
-                    boolean solid = type == OPAQUE || type == VEGETATED_SOLID || type == POROUS || type == LOW_ABSORPTION;
+                    boolean solid = type >= OPAQUE;
                     hasCasters |= solid || type == LEAVES;
                     int skyLight = solid ? 0 : light == null ? inherited : light.get(ox, oy, oz);
                     int index = ox + ((oy & 3) << 4) + ((oz + ((oy >> 2) << 4)) << 6);
-                    bytes[index] = (byte) (type | (skyLight << 4));
+                    // Non-solid entries use two material bits and four sky bits. Solids start at 64.
+                    bytes[index] = (byte) (type | (skyLight << 2));
                 }
             }
         }
@@ -176,14 +197,23 @@ final class ShadowVolume {
             if (state.is(Blocks.GRASS_BLOCK) || state.is(BlockTags.MOSS_BLOCKS)) {
                 return VEGETATED_SOLID;
             }
-            if (state.is(BlockTags.DIRT) || state.is(BlockTags.SAND) || state.is(BlockTags.WOOL)
-                || state.is(Blocks.GRAVEL) || state.is(Blocks.MUD)
+            if (state.is(BlockTags.DIRT) || state.is(Blocks.GRAVEL) || state.is(Blocks.MUD)) {
+                return PUDDLE_EARTH;
+            }
+            if (state.is(BlockTags.SAND) || state.is(BlockTags.WOOL)
                 || state.is(Blocks.MUDDY_MANGROVE_ROOTS) || state.is(Blocks.SOUL_SAND) || state.is(Blocks.SOUL_SOIL)) {
                 return POROUS;
             }
             if (state.is(BlockTags.ICE) || state.is(BlockTags.COPPER) || state.is(Blocks.IRON_BLOCK)
                 || state.is(Blocks.GOLD_BLOCK) || state.is(Blocks.NETHERITE_BLOCK)) {
                 return LOW_ABSORPTION;
+            }
+            if (state.is(BlockTags.STONE_BRICKS) || PUDDLE_BRICK_BLOCKS.contains(state.getBlock())) {
+                return PUDDLE_BRICK;
+            }
+            if (state.is(BlockTags.BASE_STONE_OVERWORLD) || state.is(BlockTags.PLANKS)
+                || PUDDLE_STONE_BLOCKS.contains(state.getBlock())) {
+                return PUDDLE_STONE;
             }
             return OPAQUE;
         }

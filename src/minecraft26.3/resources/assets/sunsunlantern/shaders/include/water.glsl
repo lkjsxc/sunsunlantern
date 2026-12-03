@@ -12,25 +12,15 @@ layout(std140) uniform LanternWater {
 };
 uniform sampler2D LanternOpaqueDepth;
 #include <sunsunlantern:rain_cover.glsl>
+#include <sunsunlantern:rain_rings.glsl>
+#include <sunsunlantern:scene_depth.glsl>
 #ifndef OIT_ALPHA_ONLY
 uniform sampler2D LanternOpaqueColor;
+#include <sunsunlantern:scene_reflection.glsl>
 #endif
 
 bool lanternWaterSprite(vec2 uv, vec4 rect) {
     return all(greaterThan(uv, rect.xy)) && all(lessThan(uv, rect.zw));
-}
-
-float lanternWaterClipDepth(float depth) {
-#ifdef RENDERPEARL_DEPTH_IS_ZERO_TO_ONE
-    return depth;
-#else
-    return depth * 2.0 - 1.0;
-#endif
-}
-
-vec3 lanternWaterPosition(vec2 clipXY, float depth) {
-    vec4 relative = AtmosphereClipToWorld * vec4(clipXY, lanternWaterClipDepth(depth), 1.0);
-    return relative.xyz / relative.w;
 }
 
 vec3 lanternWaterRipple(vec2 uv, bool flowing, vec3 dx, vec3 dy) {
@@ -51,117 +41,6 @@ vec3 lanternWaterRipple(vec2 uv, bool flowing, vec3 dx, vec3 dy) {
     return wave * vec3(0.048, 0.0, 0.027) + detail * vec3(-0.020, 0.0, 0.026);
 }
 
-vec3 lanternRainHash(vec3 key) {
-    vec3 hash = fract(key * vec3(0.1031, 0.1030, 0.0973));
-    hash += dot(hash, hash.yxz + 33.33);
-    return fract((hash.xxy + hash.yzz) * hash.zyx);
-}
-
-// Return the horizontal normal perturbation and the crest envelope.
-vec3 lanternRainRing(vec2 column, float blockY, float footprint) {
-    const float CELLS = 512.0;
-    const float CYCLES = 160.0;
-    const float SCALE = CELLS / 256.0;
-    vec2 grid = (lanternSurface.xz + WaterPhase.xz) * SCALE;
-    vec2 cell = mod(floor(grid), CELLS);
-    float phase = WaterPhase.w * CYCLES + lanternRainHash(vec3(cell, 0.0)).z;
-    vec3 seed = lanternRainHash(vec3(cell, mod(floor(phase), CYCLES)));
-    float density = mix(0.58, 1.0, WaterView.w);
-    float age = fract(phase);
-    if (age >= 0.68 || seed.z >= density) {
-        return vec3(0.0);
-    }
-    vec2 delta = fract(grid) - mix(vec2(0.37), vec2(0.63), seed.xy);
-    float radius = length(delta);
-    float front = mix(0.035, 0.302, age / 0.68);
-    float width = 0.026 + 0.4 * footprint * SCALE;
-    float offset = (radius - front) / width;
-    // The ring dies inside its cell, and a drop under a roof cannot send a ring out from under it.
-    float crest = (1.0 - smoothstep(0.15, 1.0, abs(offset)))
-        * smoothstep(0.0, 0.055, age) * (1.0 - smoothstep(0.34, 0.68, age))
-        * (1.0 - smoothstep(0.31, 0.365, radius));
-    if (crest <= 0.0 || !lanternRainExposed(column - delta / SCALE, blockY)) {
-        return vec3(0.0);
-    }
-    return vec3(delta / max(radius, 0.001) * (crest * offset * 0.32), crest);
-}
-
-#ifndef OIT_ALPHA_ONLY
-vec4 lanternWaterReflection(vec3 direction) {
-    float elevation = smoothstep(0.018, 0.12, direction.y);
-    if (elevation <= 0.0) {
-        return vec4(0.0);
-    }
-    float previousDistance = 0.1;
-    for (int stepIndex = 0; stepIndex < 18; ++stepIndex) {
-        float step = float(stepIndex);
-        float distance = 0.36 + step * (0.35 + 0.13 * step);
-        vec4 clip = WaterWorldToClip * vec4(lanternSurface + direction * distance, 1.0);
-        if (clip.w <= 0.0) {
-            break;
-        }
-        vec3 ndc = clip.xyz / clip.w;
-        vec2 uv = ndc.xy * 0.5 + 0.5;
-        vec2 border = min(uv, 1.0 - uv);
-        if (min(border.x, border.y) < 0.012) {
-            break;
-        }
-        float depth = texture(LanternOpaqueDepth, uv).r;
-        if (depth > 0.0 && lanternWaterClipDepth(depth) > ndc.z) {
-            float low = previousDistance;
-            float high = distance;
-            for (int i = 0; i < 4; ++i) {
-                float mid = (low + high) * 0.5;
-                vec4 test = WaterWorldToClip * vec4(lanternSurface + direction * mid, 1.0);
-                ndc = test.xyz / test.w;
-                uv = ndc.xy * 0.5 + 0.5;
-                depth = texture(LanternOpaqueDepth, uv).r;
-                if (depth > 0.0 && lanternWaterClipDepth(depth) > ndc.z) {
-                    high = mid;
-                } else {
-                    low = mid;
-                }
-            }
-            if (depth <= 0.0 || lanternWaterClipDepth(depth) <= ndc.z) {
-                vec4 hit = WaterWorldToClip * vec4(lanternSurface + direction * high, 1.0);
-                ndc = hit.xyz / hit.w;
-                uv = ndc.xy * 0.5 + 0.5;
-                depth = texture(LanternOpaqueDepth, uv).r;
-            }
-            if (depth <= 0.0 || lanternWaterClipDepth(depth) <= ndc.z) {
-                return vec4(0.0);
-            }
-            vec3 hitPosition = lanternWaterPosition(ndc.xy, depth);
-            float thickness = length(hitPosition - (lanternSurface + direction * high));
-            float tolerance = 0.55 + 0.012 * high;
-            float alignment = 1.0 - smoothstep(0.10, tolerance, thickness);
-            border = min(uv, 1.0 - uv);
-            float edge = smoothstep(0.025, 0.15, min(border.x, border.y));
-            float range = 1.0 - smoothstep(13.0, 39.0, high);
-            float confidence = elevation * edge * range * alignment;
-            if (confidence <= 0.0) {
-                return vec4(0.0);
-            }
-            // Feather depth discontinuities so a hit slipping off a silhouette eases back to the sky.
-            vec2 texel = 1.0 / vec2(textureSize(LanternOpaqueDepth, 0));
-            float support = 0.0;
-            for (int i = 0; i < 4; i++) {
-                vec2 offset = i < 2 ? vec2(i == 0 ? -1.0 : 1.0, 0.0) : vec2(0.0, i == 2 ? -1.0 : 1.0);
-                vec2 neighbor = uv + offset * texel * 2.0;
-                float nearbyDepth = texture(LanternOpaqueDepth, neighbor).r;
-                if (nearbyDepth > 0.0) {
-                    vec3 nearby = lanternWaterPosition(neighbor * 2.0 - 1.0, nearbyDepth);
-                    support += 1.0 - smoothstep(tolerance, tolerance * 3.0, length(nearby - hitPosition));
-                }
-            }
-            return vec4(texture(LanternOpaqueColor, uv).rgb, confidence * smoothstep(0.0, 4.0, support));
-        }
-        previousDistance = distance;
-    }
-    return vec4(0.0);
-}
-#endif
-
 vec4 lanternWater(vec4 vanilla, vec2 uv) {
     bool flowing = lanternWaterSprite(uv, WaterFlowRect);
     if (!flowing && !lanternWaterSprite(uv, WaterStillRect) && !lanternWaterSprite(uv, WaterOverlayRect)) {
@@ -179,7 +58,7 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
     float depth = 32.0;
     if (sceneDepth > 0.0) {
         vec4 clip = WaterWorldToClip * vec4(lanternSurface, 1.0);
-        vec3 bed = lanternWaterPosition(clip.xy / clip.w, sceneDepth);
+        vec3 bed = lanternScenePosition(AtmosphereClipToWorld, clip.xy / clip.w, sceneDepth);
         vec3 toBed = bed - lanternSurface;
         path = max(0.0, dot(toBed, eyeRay));
         depth = max(0.0, -dot(toBed, surfaceNormal));
@@ -200,7 +79,12 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
             float footprint = max(length(dx), length(dy));
             float detail = 1.0 - smoothstep(0.065, 0.28, footprint);
             if (detail > 0.0) {
-                rainRing = lanternRainRing(column, blockY, footprint) * (wet * detail);
+                vec2 dropOffset;
+                vec3 ring = lanternRainRing(lanternSurface.xz + WaterPhase.xz, WaterPhase.w,
+                    WaterView.w, footprint, dropOffset);
+                if (ring.z > 0.0 && lanternRainExposed(column - dropOffset, blockY)) {
+                    rainRing = ring * (wet * detail);
+                }
             }
         }
     }
@@ -228,7 +112,8 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
     if (WaterView.x > 0.5 && terrain > 0.0) {
         // Fine waves scatter the sky lighting. Trace against a calmer normal to keep terrain silhouettes coherent.
         vec3 traceNormal = normalize(surfaceNormal + ripple * (0.43 * surface));
-        vec4 hit = lanternWaterReflection(reflect(eyeRay, traceNormal));
+        vec4 hit = lanternSceneReflection(lanternSurface, reflect(eyeRay, traceNormal),
+            WaterWorldToClip, AtmosphereClipToWorld, LanternOpaqueDepth, LanternOpaqueColor);
         reflected = mix(reflected, hit.rgb, hit.a * terrain * (0.92 - 0.30 * wet));
     }
     vec3 sunDirection = vec3(AtmosphereSun.xy, 0.0);
