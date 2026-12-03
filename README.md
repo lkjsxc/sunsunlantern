@@ -20,9 +20,9 @@ Use Java 25 and choose the jar for your Minecraft version.
 
 Put the mod jar in the instance's `mods` directory. Open **Sunsun Lantern** from Video Settings,
 the Sunsun Lantern page in Sodium, or **Configure** in Mod Menu. Settings apply live and save in
-`config/sunsunlantern.properties`. On Minecraft 26.3, **Full** enables all four settings
+`config/sunsunlantern.properties`. On Minecraft 26.3, **Full** enables all five settings
 with terrain reflections on water. **Fast** enables **Bounced sunlight**, **Sky and haze**
-and water with sky reflections. **Off** uses vanilla lighting and water.
+and **Wet ground**, with sky reflections on water. **Off** uses vanilla lighting and water.
 
 Try bounced sunlight on a shaded rock face near a sunlit opening and allow a moment for
 terrain meshes to rebuild when toggling it. On 26.3, use **Direct sunlight and shadows**
@@ -37,8 +37,11 @@ Overworld water reflects the same atmosphere with ripples, sun glint and clearer
 shallows. Full water adds reflections from visible terrain. The Water setting allows
 either tier to be selected independently of the lighting preset.
 
+**Wet ground** darkens exposed terrain in rain and gives upward faces a soft sky sheen.
+Roofed and canopied ground stays dry. After the rain passes, the darkening fades over about a minute.
+
 Sodium is optional. An installation of Iris or Vitrail gives the shader-pack renderer
-control of lighting, atmosphere and water. The 26.2 jar provides bounced sunlight.
+control of lighting, atmosphere, water and wet ground. The 26.2 jar provides bounced sunlight.
 
 The effect covers nearby opaque Overworld terrain, using a short bounce distance and neutral
 material reflectance. The mod bakes daylight-averaged bounce visibility into smooth skylight

@@ -17,8 +17,9 @@ final class LanternSettingsTest {
         Files.writeString(current, "bouncedSunlight=false\n");
         Files.writeString(legacy, "sunShadows=false\n");
 
-        assertEquals(new LanternSettings(false, false, true, WaterMode.OFF), LanternSettings.load(directory));
-        assertEquals("bouncedSunlight=false\nsunShadows=false\nskyAndHaze=true\nwater=off\n", Files.readString(current));
+        assertEquals(new LanternSettings(false, false, true, WaterMode.OFF, true), LanternSettings.load(directory));
+        assertEquals("bouncedSunlight=false\nsunShadows=false\nskyAndHaze=true\nwater=off\nwetGround=true\n",
+            Files.readString(current));
 
         LanternSettings.DEFAULTS.save(directory);
         assertEquals(LanternSettings.DEFAULTS, LanternSettings.load(directory));
@@ -30,10 +31,19 @@ final class LanternSettingsTest {
         Path current = directory.resolve("sunsunlantern.properties");
 
         assertEquals(LanternSettings.DEFAULTS, LanternSettings.load(directory));
-        assertEquals("bouncedSunlight=true\nsunShadows=true\nskyAndHaze=true\nwater=full\n", Files.readString(current));
+        assertEquals("bouncedSunlight=true\nsunShadows=true\nskyAndHaze=true\nwater=full\nwetGround=true\n",
+            Files.readString(current));
 
-        var light = new LanternSettings(true, false, false, WaterMode.FAST);
+        var light = new LanternSettings(true, false, false, WaterMode.FAST, false);
         light.save(directory);
         assertEquals(light, LanternSettings.load(directory));
+    }
+
+    @Test
+    void leavesPreviouslyOffPresetOff() throws Exception {
+        Path current = directory.resolve("sunsunlantern.properties");
+        Files.writeString(current, "bouncedSunlight=false\nsunShadows=false\nskyAndHaze=false\nwater=off\n");
+
+        assertEquals(new LanternSettings(false, false, false, WaterMode.OFF, false), LanternSettings.load(directory));
     }
 }

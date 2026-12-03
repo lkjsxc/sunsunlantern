@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 
@@ -22,6 +23,9 @@ final class ShadowVolume {
     private static final int OPAQUE = 2;
     private static final int LEAVES = 3;
     private static final int OTHER = 4;
+    private static final int POROUS = 5;
+    private static final int LOW_ABSORPTION = 6;
+    private static final int POROUS_PARTIAL = 7;
     private static final int HAS_CASTERS = 8;
 
     // Visit the closest sections first and catch up over several ticks after teleports.
@@ -151,8 +155,9 @@ final class ShadowVolume {
                     ? sky.getLightValue(cursor.set((x << 4) + ox, y << 4, (z << 4) + oz)) : 0;
                 for (int oy = 0; oy < 16; oy++) {
                     int type = empty ? AIR : material(section.getBlockState(ox, oy, oz));
-                    hasCasters |= type == OPAQUE || type == LEAVES;
-                    int skyLight = type == OPAQUE ? 0 : light == null ? inherited : light.get(ox, oy, oz);
+                    boolean solid = type == OPAQUE || type == POROUS || type == LOW_ABSORPTION;
+                    hasCasters |= solid || type == LEAVES;
+                    int skyLight = solid ? 0 : light == null ? inherited : light.get(ox, oy, oz);
                     int index = ox + ((oy & 3) << 4) + ((oz + ((oy >> 2) << 4)) << 6);
                     bytes[index] = (byte) (type | (skyLight << 4));
                 }
@@ -166,12 +171,24 @@ final class ShadowVolume {
 
     static int material(BlockState state) {
         if (state.isSolidRender()) {
+            if (state.is(BlockTags.DIRT) || state.is(BlockTags.SAND) || state.is(BlockTags.WOOL)
+                || state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.GRAVEL) || state.is(Blocks.MUD)
+                || state.is(Blocks.MUDDY_MANGROVE_ROOTS) || state.is(Blocks.SOUL_SAND) || state.is(Blocks.SOUL_SOIL)) {
+                return POROUS;
+            }
+            if (state.is(BlockTags.ICE) || state.is(BlockTags.COPPER) || state.is(Blocks.IRON_BLOCK)
+                || state.is(Blocks.GOLD_BLOCK) || state.is(Blocks.NETHERITE_BLOCK)) {
+                return LOW_ABSORPTION;
+            }
             return OPAQUE;
         }
         if (state.is(BlockTags.LEAVES)) {
             return LEAVES;
         }
-        // Fluids and partial blocks can expose skylight but have no full-cube receiver face.
+        if (state.is(Blocks.DIRT_PATH) || state.is(Blocks.MUD)) {
+            return POROUS_PARTIAL;
+        }
+        // Fluids and other partial blocks can expose skylight but have no full-cube receiver face.
         return state.isAir() ? AIR : OTHER;
     }
 

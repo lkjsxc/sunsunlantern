@@ -2,7 +2,7 @@
 #extension GL_ARB_separate_shader_objects : require
 
 #include <sunsunlantern:shadow_frame.glsl>
-#ifdef LANTERN_HAZE
+#if defined(LANTERN_HAZE) || defined(LANTERN_WET)
 #include <sunsunlantern:atmosphere.glsl>
 #else
 #include <sunsunlantern:sun_light.glsl>
@@ -14,7 +14,7 @@ uniform sampler2D WorldBlocks;
 
 layout(location = 0) in vec2 clipXY;
 layout(location = 1) flat in mat4 clipToWorld;
-#ifdef LANTERN_HAZE
+#if defined(LANTERN_HAZE) || defined(LANTERN_WET)
 layout(location = 5) flat in mat3 skyPalette;
 #endif
 layout(location = 0) out vec4 fragColor;
@@ -24,6 +24,9 @@ const int MATERIAL_MASK = 7;
 const int HAS_CASTERS = 8;
 const int OPAQUE = 2;
 const int LEAVES = 3;
+const int POROUS = 5;
+const int LOW_ABSORPTION = 6;
+const int POROUS_PARTIAL = 7;
 const float TRACE_RANGE = 52.0;
 
 bool inVolume(ivec3 cell) {
@@ -37,6 +40,10 @@ int voxel(ivec3 cell) {
     ivec2 tile = ivec2(slot & 15, slot >> 4) << 6;
     ivec2 texel = tile + ivec2(local.x + ((local.y & 3) << 4), local.z + ((local.y >> 2) << 4));
     return int(texelFetch(WorldBlocks, texel, 0).r * 255.0 + 0.5);
+}
+
+int shadowMaterial(int material) {
+    return material == POROUS || material == LOW_ABSORPTION ? OPAQUE : material;
 }
 
 // A toroidal void-and-cluster rank tile indexes fixed samples on each block face.
@@ -103,13 +110,13 @@ float coverage(ivec3 cell, int block, vec3 enter, vec3 exit, float radius) {
         neighbor[axis] = 1;
         if (low[axis] < radius) {
             ivec3 side = cell - neighbor;
-            if (!inVolume(side) || (voxel(side) & MATERIAL_MASK) != block) {
+            if (!inVolume(side) || shadowMaterial(voxel(side) & MATERIAL_MASK) != block) {
                 result *= smoothstep(0.0, radius, low[axis]);
             }
         }
         if (high[axis] < radius) {
             ivec3 side = cell + neighbor;
-            if (!inVolume(side) || (voxel(side) & MATERIAL_MASK) != block) {
+            if (!inVolume(side) || shadowMaterial(voxel(side) & MATERIAL_MASK) != block) {
                 result *= smoothstep(0.0, radius, high[axis]);
             }
         }
@@ -145,7 +152,7 @@ vec2 trace(vec3 start, vec3 direction) {
                 continue;
             }
         }
-        int block = voxel(cell) & MATERIAL_MASK;
+        int block = shadowMaterial(voxel(cell) & MATERIAL_MASK);
         float exitDistance = min(next.x, min(next.y, next.z));
         if (block == OPAQUE || block == LEAVES) {
             float radius = clamp(distance * 0.022, 0.005, 0.45);
@@ -171,33 +178,7 @@ vec2 trace(vec3 start, vec3 direction) {
     return vec2(solid, (1.0 - solid) * canopy);
 }
 
-bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
-    vec3 surface = CameraInVolume.xyz + fromCamera;
-    vec3 fromBoundary = abs(surface - round(surface));
-    vec3 axis = vec3(0, 0, 1);
-    if (fromBoundary.x <= min(fromBoundary.y, fromBoundary.z)) {
-        axis = vec3(1, 0, 0);
-    } else if (fromBoundary.y <= fromBoundary.z) {
-        axis = vec3(0, 1, 0);
-    }
-    float distanceToFace = dot(axis, fromBoundary);
-    if (distanceToFace > 0.018) {
-        return false;
-    }
-    vec3 normal = axis * sign(dot(axis, -fromCamera));
-    vec3 start = surface + normal * 0.025;
-    ivec3 receiver = ivec3(floor(surface - normal * 0.025));
-    ivec3 outside = ivec3(floor(start));
-    if (!inVolume(receiver) || !inVolume(outside) || (voxel(receiver) & MATERIAL_MASK) != OPAQUE) {
-        return false;
-    }
-
-    float sky = float(voxel(outside) >> 4);
-    float exposure = smoothstep(8.0, 14.0, sky);
-    if (exposure == 0.0) {
-        return false;
-    }
-
+vec3 shadeSun(vec3 terrain, vec3 surface, vec3 normal, vec3 axis, vec3 start, float amount) {
     vec3 sun = SunDirectionStrength.xyz;
     float incidence = max(dot(normal, sun), 0.0);
     float sunFacing = smoothstep(0.0, 0.10, incidence);
@@ -221,10 +202,6 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
         transmission = canopyTransmission(start, sun);
     }
     float visibility = max(0.0, 1.0 - occlusion.x - occlusion.y * (1.0 - transmission));
-    float distanceFade = 1.0 - smoothstep(38.0, 52.0, range);
-    float amount = SunDirectionStrength.w * exposure * distanceFade;
-    vec3 terrain = texelFetch(SceneColor, pixel, 0).rgb;
-
     // Retain the game's textured sky and block-light result under the sun term.
     vec3 shadeTint = vec3(1.08, 0.91, 0.64);
     vec3 leafTint = mix(vec3(0.64, 0.59, 0.51), vec3(1.08, 0.96, 0.73), axis.y);
@@ -235,7 +212,80 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
     // A quadratic shoulder keeps the slope at white, preserving bright texture levels.
     vec3 headroom = 1.0 - terrain;
     vec3 direct = terrain * headroom * headroom * gain;
-    color = skyFill + direct * amount * visibility;
+    return skyFill + direct * amount * visibility;
+}
+
+#ifdef LANTERN_WET
+#include <sunsunlantern:wet_ground.glsl>
+#endif
+
+bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
+    vec3 surface = CameraInVolume.xyz + fromCamera;
+    vec3 fromBoundary = abs(surface - round(surface));
+    vec3 axis = vec3(0, 0, 1);
+    if (fromBoundary.x <= min(fromBoundary.y, fromBoundary.z)) {
+        axis = vec3(1, 0, 0);
+    } else if (fromBoundary.y <= fromBoundary.z) {
+        axis = vec3(0, 1, 0);
+    }
+    vec3 normal = axis * sign(dot(axis, -fromCamera));
+    bool blockFace = dot(axis, fromBoundary) <= 0.018;
+#ifdef LANTERN_WET
+    // Dirt paths and mud have inset top faces at 15/16 and 14/16 of a block.
+    float height = fract(surface.y);
+    bool insetTop = !blockFace && fromCamera.y < 0.0
+        && min(abs(height - 0.9375), abs(height - 0.875)) <= 0.018;
+    if (insetTop) {
+        normal = vec3(0, 1, 0);
+    }
+    if (!blockFace && !insetTop) {
+        return false;
+    }
+#else
+    if (!blockFace) {
+        return false;
+    }
+#endif
+    vec3 start = surface + normal * 0.025;
+    ivec3 receiver = ivec3(floor(surface - normal * 0.025));
+    if (!inVolume(receiver)) {
+        return false;
+    }
+    int material = voxel(receiver) & MATERIAL_MASK;
+    float fade = 1.0 - smoothstep(38.0, TRACE_RANGE, range);
+    float sun = 0.0;
+    if (blockFace && SunDirectionStrength.w > 0.0 && shadowMaterial(material) == OPAQUE) {
+        ivec3 outside = ivec3(floor(start));
+        if (inVolume(outside)) {
+            float sky = float(voxel(outside) >> 4);
+            sun = SunDirectionStrength.w * smoothstep(8.0, 14.0, sky) * fade;
+        }
+    }
+#ifdef LANTERN_WET
+    float wet = 0.0;
+    float absorption = lanternGroundAbsorption(material, blockFace);
+    if (absorption > 0.0 && normal.y >= 0.0
+        && lanternRainExposed(fromCamera.xz - normal.xz * 0.025 + WetGround.xy,
+            float(receiver.y + VolumeOrigin.y))) {
+        wet = WetGround.z * fade;
+    }
+    if (wet == 0.0 && sun == 0.0) {
+        return false;
+    }
+#else
+    if (sun == 0.0) {
+        return false;
+    }
+#endif
+    color = texelFetch(SceneColor, pixel, 0).rgb;
+    if (sun > 0.0) {
+        color = shadeSun(color, surface, normal, axis, start, sun);
+    }
+#ifdef LANTERN_WET
+    if (wet > 0.0) {
+        color = lanternWetGround(color, fromCamera / range, normal, absorption, wet, skyPalette);
+    }
+#endif
     return true;
 }
 

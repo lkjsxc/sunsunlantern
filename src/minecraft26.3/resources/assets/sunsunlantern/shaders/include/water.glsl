@@ -11,7 +11,7 @@ layout(std140) uniform LanternWater {
     vec4 WaterRainOrigin;
 };
 uniform sampler2D LanternOpaqueDepth;
-uniform sampler2D LanternRainCover;
+#include <sunsunlantern:rain_cover.glsl>
 #ifndef OIT_ALPHA_ONLY
 uniform sampler2D LanternOpaqueColor;
 #endif
@@ -49,11 +49,6 @@ vec3 lanternWaterRipple(vec2 uv, bool flowing, vec3 dx, vec3 dy) {
     wave *= 1.0 - smoothstep(0.45, 2.7, footprint);
     detail *= 1.0 - smoothstep(0.15, 0.85, footprint);
     return wave * vec3(0.048, 0.0, 0.027) + detail * vec3(-0.020, 0.0, 0.026);
-}
-
-bool lanternRainExposed(vec2 column, float blockY) {
-    ivec2 pixel = ivec2(mod(floor(column), vec2(textureSize(LanternRainCover, 0))));
-    return blockY >= texelFetch(LanternRainCover, pixel, 0).r;
 }
 
 vec3 lanternRainHash(vec3 key) {

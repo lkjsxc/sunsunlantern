@@ -18,6 +18,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
+import io.github.lkjsxc.sunsunlantern.shadow.ShadowClient;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -83,7 +84,9 @@ public final class AtmosphereRenderer {
         var mc = Minecraft.getInstance();
         var camera = state.cameraRenderState;
         boolean skyEnabled = LanternOptions.skyEnabled() && drawSky;
-        if ((!skyEnabled && LanternOptions.water() == WaterMode.OFF)
+        boolean needsSkyFrame = LanternOptions.water() != WaterMode.OFF
+            || ShadowClient.wetness(state.worldPartialTicks) > 0.0f;
+        if ((!skyEnabled && !needsSkyFrame)
             || mc.level == null || mc.level.dimension() != Level.OVERWORLD
             || state.renderWireframeTerrain || camera.fogType != FogType.NONE
             || (mc.getCameraEntity() instanceof LivingEntity living
@@ -96,7 +99,7 @@ public final class AtmosphereRenderer {
         renderAtmosphere = skyEnabled && sunY > 0.0f && skyLight > 6
             && RenderSystem.getCompiledPipelineNullable(SKY) != null
             && RenderSystem.getCompiledPipelineNullable(HAZE) != null;
-        if (!renderAtmosphere && LanternOptions.water() == WaterMode.OFF) {
+        if (!renderAtmosphere && !needsSkyFrame) {
             return;
         }
         sunX = -Mth.sin(angle);

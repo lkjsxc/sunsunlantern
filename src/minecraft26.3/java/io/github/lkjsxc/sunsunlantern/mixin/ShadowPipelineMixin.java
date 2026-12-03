@@ -28,6 +28,8 @@ abstract class ShadowPipelineMixin {
     private static void lantern$registerShadowPipeline(CallbackInfo callback) {
         register(ShadowRenderer.PIPELINE);
         register(ShadowRenderer.ATMOSPHERE_PIPELINE);
+        register(ShadowRenderer.WET_PIPELINE);
+        register(ShadowRenderer.WET_ATMOSPHERE_PIPELINE);
         register(AtmosphereRenderer.SKY);
         register(AtmosphereRenderer.OPAQUE_SKY);
         register(AtmosphereRenderer.HAZE);

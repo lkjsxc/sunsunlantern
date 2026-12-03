@@ -1,4 +1,4 @@
-package io.github.lkjsxc.sunsunlantern.water;
+package io.github.lkjsxc.sunsunlantern.rain;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
@@ -18,8 +18,10 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.lwjgl.system.MemoryUtil;
 
-final class WaterRain {
-    // At this distance the projected rings are too small to resolve.
+public final class RainCover {
+    public static final RainCover SHARED = new RainCover();
+
+    // Water rings fade before the edge of this camera-local window. Wet terrain uses a shorter range.
     private static final int CHUNKS = 12;
     private static final int SIZE = CHUNKS * 16;
     private static final Heightmap.Types COVER = Heightmap.Types.MOTION_BLOCKING;
@@ -34,11 +36,9 @@ final class WaterRain {
     private ByteBuffer bytes;
     private FloatBuffer heights;
 
-    void prepare(CommandEncoder encoder, ClientLevel level, BlockPos camera, float rain) {
-        if (rain == 0.0f) {
-            invalidate();
-            return;
-        }
+    private RainCover() {}
+
+    public void prepare(CommandEncoder encoder, ClientLevel level, BlockPos camera) {
         int x = SectionPos.blockToSectionCoord(camera.getX()) - CHUNKS / 2;
         int z = SectionPos.blockToSectionCoord(camera.getZ()) - CHUNKS / 2;
         boolean reset = world == null || world.get() != level;
@@ -105,12 +105,12 @@ final class WaterRain {
         }
     }
 
-    static float atlasCoordinate(double coordinate) {
+    public static float atlasCoordinate(double coordinate) {
         return (float) (coordinate % SIZE);
     }
 
-    GpuTextureView view(GpuTextureView fallback) {
-        return world == null ? fallback : view;
+    public GpuTextureView view() {
+        return view;
     }
 
     private void invalidate() {
@@ -120,7 +120,7 @@ final class WaterRain {
         }
     }
 
-    void close() {
+    public void close() {
         invalidate();
         if (texture != null) {
             view.close();

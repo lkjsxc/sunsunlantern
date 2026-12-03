@@ -25,6 +25,7 @@ final class LanternSettingsScreen extends Screen {
     private CycleButton<Boolean> direct;
     private CycleButton<Boolean> sky;
     private CycleButton<WaterMode> water;
+    private CycleButton<Boolean> wetGround;
 
     LanternSettingsScreen(Screen parent) {
         super(TITLE);
@@ -64,6 +65,8 @@ final class LanternSettingsScreen extends Screen {
                     refreshValues();
                 }));
             water.active = !shaderBlocked;
+            wetGround = addToggle(rows, rowWidth, "wet_ground", LanternOptions.wetGroundEnabled(),
+                !shaderBlocked, LanternOptions::setWetGround);
         }
         if (shaderBlocked) {
             addNote(rows, rowWidth,
@@ -108,6 +111,7 @@ final class LanternSettingsScreen extends Screen {
         sky.setValue(LanternOptions.skyEnabled());
         if (water != null) {
             water.setValue(LanternOptions.water());
+            wetGround.setValue(LanternOptions.wetGroundEnabled());
         }
         if (presetDescription != null) {
             presetDescription.setMessage(current.description().copy().withStyle(ChatFormatting.GRAY));

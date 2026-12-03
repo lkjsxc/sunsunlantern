@@ -133,6 +133,22 @@ screen edges, loses depth support at silhouettes or exceeds its range. The Fast
 tier uses the sky for all reflections. The `water` setting is applied each frame.
 Distant Horizons continues to render its own far water.
 
+## Wet ground
+
+The 26.3 opaque terrain pass shades wet surfaces before aerial perspective and
+transparency. Fast and Full use the same sky sheen. They share the rain rings'
+precipitation height atlas and biome check. The wetness follows the world's interpolated
+rain level, building over about 20 seconds and drying over about 60 seconds at normal
+tick rate. It resets on world changes. The atlas stays active during drying.
+
+The terrain volume uses vanilla block tags and a small material table to distinguish
+porous and low-absorption blocks from ordinary solid terrain. The shadow trace treats
+those three classes as the same occluder. On exposed terrain, porous materials darken
+most, with a rough Fresnel sky sheen on upward faces. The pass covers nearby opaque
+terrain, including the inset tops of paths and mud, and gives leaves and solid ice a
+low-absorption treatment.
+The `wetGround` option applies live.
+
 ## Direction
 
 Extend the incremental GPU representation with face materials and versioned dirty regions. Use one shared world-space radiance cache or a

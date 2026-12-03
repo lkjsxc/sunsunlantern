@@ -11,6 +11,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
+import io.github.lkjsxc.sunsunlantern.rain.RainCover;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import java.nio.ByteBuffer;
@@ -29,7 +30,7 @@ public final class WaterRenderer {
     private static final Matrix4f WORLD_TO_CLIP = new Matrix4f();
     private static final SceneCopy DEPTH = new SceneCopy("Lantern opaque depth");
     private static final SceneCopy COLOR = new SceneCopy("Lantern opaque water color");
-    private static final WaterRain RAIN = new WaterRain();
+    private static GpuTextureView rainCover;
     private static GpuBufferSlice frame;
     private static boolean logged;
 
@@ -56,7 +57,11 @@ public final class WaterRenderer {
         var camera = state.cameraRenderState.pos;
         float rain = mc.level.getRainLevel(state.worldPartialTicks);
         float thunder = mc.level.getThunderLevel(state.worldPartialTicks);
-        RAIN.prepare(encoder, mc.level, state.cameraRenderState.blockPos, rain);
+        rainCover = DEPTH.view;
+        if (rain > 0.0f) {
+            RainCover.SHARED.prepare(encoder, mc.level, state.cameraRenderState.blockPos);
+            rainCover = RainCover.SHARED.view();
+        }
         // Express the periodic wave phase around the camera to retain precision at large coordinates.
         double ticks = mc.level.getGameTime() + state.worldPartialTicks;
         try (var stack = MemoryStack.stackPush()) {
@@ -70,7 +75,7 @@ public final class WaterRenderer {
                 .putFloat((float) (camera.z % 256.0)).putFloat((float) (ticks % 4096.0) / 4096.0f);
             bytes.putFloat(full ? 1.0f : 0.0f).putFloat((float) camera.y)
                 .putFloat(rain).putFloat(thunder);
-            bytes.putFloat(WaterRain.atlasCoordinate(camera.x)).putFloat(WaterRain.atlasCoordinate(camera.z))
+            bytes.putFloat(RainCover.atlasCoordinate(camera.x)).putFloat(RainCover.atlasCoordinate(camera.z))
                 .putFloat(0.0f).putFloat(0.0f).flip();
             frame = encoder.transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
@@ -98,7 +103,7 @@ public final class WaterRenderer {
         pass.setUniform("LanternWater", frame);
         var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         pass.setUniform("LanternOpaqueDepth", DEPTH.view, nearest);
-        pass.setUniform("LanternRainCover", RAIN.view(DEPTH.view), nearest);
+        pass.setUniform("LanternRainCover", rainCover, nearest);
         if (!alphaOnly) {
             pass.setUniform("LanternOpaqueColor", COLOR.view,
                 RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
@@ -107,13 +112,13 @@ public final class WaterRenderer {
 
     public static void end() {
         frame = null;
+        rainCover = null;
     }
 
     public static void close() {
         end();
         DEPTH.close();
         COLOR.close();
-        RAIN.close();
     }
 
     private static final class SceneCopy {

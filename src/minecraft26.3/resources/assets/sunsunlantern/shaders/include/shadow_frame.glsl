@@ -4,4 +4,7 @@ layout(std140) uniform ShadowFrame {
     ivec4 AtlasOffset;
     ivec4 VolumeOrigin;
     vec4 SunDirectionStrength;
+#ifdef LANTERN_WET
+    vec4 WetGround;
+#endif
 };

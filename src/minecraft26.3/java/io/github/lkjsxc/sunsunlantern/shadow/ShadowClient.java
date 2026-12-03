@@ -1,6 +1,8 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.core.GroundWetness;
+import io.github.lkjsxc.sunsunlantern.rain.RainCover;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import net.fabricmc.api.ClientModInitializer;
@@ -17,6 +19,8 @@ import net.minecraft.world.level.block.state.BlockState;
 public final class ShadowClient implements ClientModInitializer {
     private static ShadowClient instance;
     private final ShadowVolume volume = new ShadowVolume();
+    private final GroundWetness ground = new GroundWetness();
+    private ClientLevel wetnessLevel;
 
     @Override
     public void onInitializeClient() {
@@ -34,21 +38,40 @@ public final class ShadowClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             ShadowRenderer.close();
             WaterRenderer.close();
+            RainCover.SHARED.close();
         });
     }
 
     private void tick(Minecraft client) {
-        if (!LanternOptions.directEnabled() || client.level == null || client.level.dimension() != Level.OVERWORLD) {
+        ClientLevel level = client.level != null && client.level.dimension() == Level.OVERWORLD ? client.level : null;
+        if (level != wetnessLevel) {
+            wetnessLevel = level;
+            ground.reset();
+        }
+        if (level != null && !client.isPaused() && level.tickRateManager().runsNormally()) {
+            ground.tick(level.getRainLevel(1.0f));
+        }
+        if (level == null || !(LanternOptions.directEnabled()
+            || LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f))) {
             volume.clear();
             return;
         }
-        volume.tick(client.level, client.gameRenderer.mainCamera().blockPosition());
+        volume.tick(level, client.gameRenderer.mainCamera().blockPosition());
     }
 
     static ShadowVolume activeVolume() {
         var level = Minecraft.getInstance().level;
-        return instance != null && LanternOptions.directEnabled() && instance.volume.belongsTo(level)
+        return instance != null && instance.volume.belongsTo(level)
             ? instance.volume : null;
+    }
+
+    public static float wetness(float partialTick) {
+        var level = Minecraft.getInstance().level;
+        if (!LanternOptions.wetGroundEnabled() || instance == null || level == null
+            || level != instance.wetnessLevel) {
+            return 0.0f;
+        }
+        return instance.ground.sample(level.tickRateManager().runsNormally() ? partialTick : 1.0f);
     }
 
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
