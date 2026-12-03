@@ -20,9 +20,8 @@ Use Java 25 and choose the jar for your Minecraft version.
 
 Put the mod jar in the instance's `mods` directory. Open **Sunsun Lantern** in Video Settings
 or use **Configure** in Mod Menu. Settings apply live and save in
-`config/sunsunlantern.properties`. The **Full** preset enables direct sunlight, shadows
-and bounce on Minecraft 26.3. **Fast** keeps bounced sunlight and **Off** uses vanilla
-lighting. Minecraft 26.2 supports bounced sunlight.
+`config/sunsunlantern.properties`. On Minecraft 26.3, **Full** enables all three settings.
+**Fast** enables **Bounced sunlight** and **Sky and haze**. **Off** uses vanilla lighting.
 
 Use the settings screen to toggle bounced sunlight. **J** toggles direct sunlight and shadows
 on 26.3. You can assign optional shortcuts for bounced sunlight and the settings screen in

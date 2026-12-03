@@ -82,7 +82,7 @@ rain, thunder and receiver range fade the effect. Transparent terrain and featur
 afterward. Partial receivers and the far terrain require their own material data.
 
 Use **J** to toggle direct sunlight and sun shadows on 26.3. The binding is configurable in
-Controls and persists in `config/sunsunlantern-shadows.properties` as `sunShadows=true` or
+Controls and persists in `config/sunsunlantern.properties` as `sunShadows=true` or
 `sunShadows=false`.
 Iris and Vitrail own the terrain pass when installed.
 
@@ -99,6 +99,8 @@ projection including camera bob. Its daylight direction and colour curve come fr
 the existing direct-light shader. Rain and thunder desaturate the sky and increase
 extinction. Tint applies to the game's cloud faces after they are shaded by face and
 uses their existing mesh, opacity and transparency passes.
+The Sky and haze setting enables this pass and persists as `skyAndHaze` in
+`config/sunsunlantern.properties`.
 
 The same haze calculation uses camera-relative positions from near opaque depth and
 from the Distant Horizons 3.3.4 Blaze3D depth before its colour composite. Near

@@ -60,7 +60,7 @@ public final class LanternOptions {
         }
     }
 
-    public static void enableDirectSunlight() {
+    public static void enableAdvancedLighting() {
         direct = registerKey("key.sunsunlantern.shadow_toggle", InputConstants.KEY_J);
     }
 
@@ -131,7 +131,7 @@ public final class LanternOptions {
         return shaderRenderer;
     }
 
-    static boolean directSupported() {
+    static boolean advancedLightingSupported() {
         return direct != null;
     }
 
@@ -140,31 +140,44 @@ public final class LanternOptions {
     }
 
     public static boolean directEnabled() {
-        return !shadersInstalled() && directSupported() && settings.sunShadows();
+        return !shadersInstalled() && advancedLightingSupported() && settings.sunShadows();
+    }
+
+    public static boolean skyEnabled() {
+        return !shadersInstalled() && advancedLightingSupported() && settings.skyAndHaze();
     }
 
     static void setBounce(boolean enabled) {
-        update(new LanternSettings(enabled, settings.sunShadows()));
+        update(new LanternSettings(enabled, settings.sunShadows(), settings.skyAndHaze()));
     }
 
     static void setDirect(boolean enabled) {
-        update(new LanternSettings(settings.bouncedSunlight(), enabled));
+        update(new LanternSettings(settings.bouncedSunlight(), enabled, settings.skyAndHaze()));
+    }
+
+    static void setSky(boolean enabled) {
+        update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), enabled));
     }
 
     static Preset preset() {
-        if (directEnabled()) {
-            return bounceEnabled() ? Preset.FULL : Preset.CUSTOM;
+        if (!bounceEnabled() && !directEnabled() && !skyEnabled()) {
+            return Preset.OFF;
         }
-        return bounceEnabled() ? Preset.FAST : Preset.OFF;
+        if (bounceEnabled() && (skyEnabled() || !advancedLightingSupported())) {
+            return directEnabled() ? Preset.FULL : Preset.FAST;
+        }
+        return Preset.CUSTOM;
     }
 
     static List<Preset> availablePresets() {
-        return directSupported() ? List.of(Preset.FULL, Preset.FAST, Preset.OFF) : List.of(Preset.FAST, Preset.OFF);
+        return advancedLightingSupported()
+            ? List.of(Preset.FULL, Preset.FAST, Preset.OFF) : List.of(Preset.FAST, Preset.OFF);
     }
 
     static void setPreset(Preset preset) {
         update(new LanternSettings(preset != Preset.OFF,
-            directSupported() ? preset == Preset.FULL : settings.sunShadows()));
+            advancedLightingSupported() ? preset == Preset.FULL : settings.sunShadows(),
+            advancedLightingSupported() ? preset != Preset.OFF : settings.skyAndHaze()));
     }
 
     static void reset() {
@@ -191,6 +204,9 @@ public final class LanternOptions {
         }
 
         Component description() {
+            if (this == FAST && !advancedLightingSupported()) {
+                return Component.translatable("sunsunlantern.settings.description.fast_26_2");
+            }
             return Component.translatable("sunsunlantern.settings.description." + name().toLowerCase(Locale.ROOT));
         }
     }

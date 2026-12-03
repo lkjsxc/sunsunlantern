@@ -16,6 +16,7 @@ import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -79,7 +80,7 @@ public final class AtmosphereRenderer {
     public static void begin(LevelRenderState state, Matrix4fc projection, boolean drawSky) {
         var mc = Minecraft.getInstance();
         var camera = state.cameraRenderState;
-        if (!drawSky || mc.level == null || mc.level.dimension() != Level.OVERWORLD
+        if (!LanternOptions.skyEnabled() || !drawSky || mc.level == null || mc.level.dimension() != Level.OVERWORLD
             || state.renderWireframeTerrain || camera.fogType != FogType.NONE
             || (mc.getCameraEntity() instanceof LivingEntity living
                 && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS)))) {

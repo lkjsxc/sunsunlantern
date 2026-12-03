@@ -24,6 +24,7 @@ final class LanternSettingsScreen extends Screen {
     private MultiLineTextWidget presetDescription;
     private CycleButton<Boolean> bounce;
     private CycleButton<Boolean> direct;
+    private CycleButton<Boolean> sky;
 
     LanternSettingsScreen(Screen parent) {
         super(TITLE);
@@ -49,14 +50,17 @@ final class LanternSettingsScreen extends Screen {
         rows.addChild(new StringWidget(text("lighting"), font), position -> position.paddingTop(5));
         bounce = addToggle(rows, rowWidth, "bounce", LanternOptions.bounceEnabled(), !shaderBlocked,
             LanternOptions::setBounce);
+        boolean advancedLighting = LanternOptions.advancedLightingSupported();
         direct = addToggle(rows, rowWidth, "direct", LanternOptions.directEnabled(),
-            !shaderBlocked && LanternOptions.directSupported(), LanternOptions::setDirect);
+            !shaderBlocked && advancedLighting, LanternOptions::setDirect);
+        sky = addToggle(rows, rowWidth, "sky", LanternOptions.skyEnabled(),
+            !shaderBlocked && advancedLighting, LanternOptions::setSky);
         if (shaderBlocked) {
             addNote(rows, rowWidth,
                 Component.translatable("sunsunlantern.settings.disabled.shader", LanternOptions.shaderRenderer()));
         }
-        if (!LanternOptions.directSupported()) {
-            addNote(rows, rowWidth, text("disabled.direct"));
+        if (!advancedLighting) {
+            addNote(rows, rowWidth, text("disabled.advanced"));
         }
 
         var footer = layout.addToFooter(LinearLayout.horizontal().spacing(6));
@@ -91,6 +95,7 @@ final class LanternSettingsScreen extends Screen {
         preset.setValue(current);
         bounce.setValue(LanternOptions.bounceEnabled());
         direct.setValue(LanternOptions.directEnabled());
+        sky.setValue(LanternOptions.skyEnabled());
         if (presetDescription != null) {
             presetDescription.setMessage(current.description().copy().withStyle(ChatFormatting.GRAY));
             repositionElements();

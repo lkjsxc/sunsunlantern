@@ -8,19 +8,21 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 
-record LanternSettings(boolean bouncedSunlight, boolean sunShadows) {
-    static final LanternSettings DEFAULTS = new LanternSettings(true, true);
+record LanternSettings(boolean bouncedSunlight, boolean sunShadows, boolean skyAndHaze) {
+    static final LanternSettings DEFAULTS = new LanternSettings(true, true, true);
 
     private static final String FILE = "sunsunlantern.properties";
     private static final String LEGACY_FILE = "sunsunlantern-shadows.properties";
     private static final String BOUNCE = "bouncedSunlight";
     private static final String SHADOWS = "sunShadows";
+    private static final String SKY = "skyAndHaze";
 
     static LanternSettings load(Path directory) {
         Path file = directory.resolve(FILE);
         try {
             var properties = read(file);
-            boolean needsSave = !properties.containsKey(BOUNCE) || !properties.containsKey(SHADOWS);
+            boolean needsSave = !properties.containsKey(BOUNCE) || !properties.containsKey(SHADOWS)
+                || !properties.containsKey(SKY);
             boolean migrate = !properties.containsKey(SHADOWS) && Files.exists(directory.resolve(LEGACY_FILE));
             if (migrate) {
                 var legacy = read(directory.resolve(LEGACY_FILE));
@@ -28,7 +30,8 @@ record LanternSettings(boolean bouncedSunlight, boolean sunShadows) {
             }
             var settings = new LanternSettings(
                 Boolean.parseBoolean(properties.getProperty(BOUNCE, "true")),
-                Boolean.parseBoolean(properties.getProperty(SHADOWS, "true")));
+                Boolean.parseBoolean(properties.getProperty(SHADOWS, "true")),
+                Boolean.parseBoolean(properties.getProperty(SKY, "true")));
             if (needsSave) {
                 settings.save(directory);
             }
@@ -55,7 +58,8 @@ record LanternSettings(boolean bouncedSunlight, boolean sunShadows) {
             Files.createDirectories(directory);
             Path temporary = Files.createTempFile(directory, FILE, ".tmp");
             try {
-                Files.writeString(temporary, BOUNCE + "=" + bouncedSunlight + "\n" + SHADOWS + "=" + sunShadows + "\n");
+                Files.writeString(temporary, BOUNCE + "=" + bouncedSunlight + "\n" + SHADOWS + "=" + sunShadows
+                    + "\n" + SKY + "=" + skyAndHaze + "\n");
                 try {
                     Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 } catch (AtomicMoveNotSupportedException exception) {

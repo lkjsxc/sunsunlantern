@@ -19,7 +19,7 @@ public final class ShadowClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        LanternOptions.enableDirectSunlight();
+        LanternOptions.enableAdvancedLighting();
         if (LanternOptions.shadersInstalled()) {
             LanternClient.LOGGER.info("Sun shadows disabled because a shader-pack renderer is installed");
             return;
