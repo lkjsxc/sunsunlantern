@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
+import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
@@ -30,7 +31,10 @@ public final class ShadowClient implements ClientModInitializer {
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) ->
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> ShadowRenderer.close());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            ShadowRenderer.close();
+            WaterRenderer.close();
+        });
     }
 
     private void tick(Minecraft client) {

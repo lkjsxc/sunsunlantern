@@ -6,6 +6,7 @@ import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
+import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.GameRenderState;
@@ -33,6 +34,7 @@ abstract class AtmosphereFrameMixin {
         try {
             original.call(renderer, allocator, outline, camera, fog, fogColor, drawSky, postEffects);
         } finally {
+            WaterRenderer.end();
             AtmosphereRenderer.end();
         }
     }

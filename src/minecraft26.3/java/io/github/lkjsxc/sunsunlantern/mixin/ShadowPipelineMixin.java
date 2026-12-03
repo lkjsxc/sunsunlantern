@@ -4,6 +4,7 @@ import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.atmosphere.CloudTintPipelines;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
+import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
 import net.minecraft.client.renderer.RenderPipelines;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -18,6 +19,11 @@ abstract class ShadowPipelineMixin {
         throw new AssertionError();
     }
 
+    @Shadow
+    private static RenderPipeline registerOptional(RenderPipeline pipeline) {
+        throw new AssertionError();
+    }
+
     @Inject(method = "<clinit>", at = @At("RETURN"))
     private static void lantern$registerShadowPipeline(CallbackInfo callback) {
         register(ShadowRenderer.PIPELINE);
@@ -26,5 +32,6 @@ abstract class ShadowPipelineMixin {
         register(AtmosphereRenderer.OPAQUE_SKY);
         register(AtmosphereRenderer.HAZE);
         CloudTintPipelines.register(ShadowPipelineMixin::register);
+        WaterPipelines.registerStock(ShadowPipelineMixin::registerOptional);
     }
 }

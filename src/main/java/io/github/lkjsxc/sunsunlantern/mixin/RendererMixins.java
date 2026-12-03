@@ -20,13 +20,15 @@ public final class RendererMixins implements IMixinConfigPlugin {
                 .map(mod -> mod.getMetadata().getVersion().getFriendlyString().equals("3.3.4"))
                 .orElse(false);
         }
-        if (mixinClassName.endsWith(".SodiumTerrainMixin") || mixinClassName.endsWith(".SodiumMeshTimingMixin")) {
+        if (mixinClassName.endsWith(".SodiumTerrainMixin") || mixinClassName.endsWith(".SodiumMeshTimingMixin")
+            || mixinClassName.endsWith(".WaterSodiumTerrainMixin")) {
             return loader.isModLoaded("sodium");
         }
         if (mixinClassName.endsWith(".IndigoTerrainMixin")) {
             return !loader.isModLoaded("sodium") && loader.isModLoaded("fabric-renderer-indigo");
         }
-        if (mixinClassName.endsWith(".VanillaTerrainMixin") || mixinClassName.endsWith(".VanillaMeshTimingMixin")) {
+        if (mixinClassName.endsWith(".VanillaTerrainMixin") || mixinClassName.endsWith(".VanillaMeshTimingMixin")
+            || mixinClassName.endsWith(".WaterStockTerrainMixin")) {
             return !loader.isModLoaded("sodium");
         }
         return true;

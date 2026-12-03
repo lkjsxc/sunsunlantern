@@ -24,6 +24,7 @@ final class LanternSettingsScreen extends Screen {
     private CycleButton<Boolean> bounce;
     private CycleButton<Boolean> direct;
     private CycleButton<Boolean> sky;
+    private CycleButton<WaterMode> water;
 
     LanternSettingsScreen(Screen parent) {
         super(TITLE);
@@ -54,6 +55,16 @@ final class LanternSettingsScreen extends Screen {
             !shaderBlocked && advancedLighting, LanternOptions::setDirect);
         sky = addToggle(rows, rowWidth, "sky", LanternOptions.skyEnabled(),
             !shaderBlocked && advancedLighting, LanternOptions::setSky);
+        if (advancedLighting) {
+            water = rows.addChild(CycleButton.builder(WaterMode::label, LanternOptions.water())
+                .withValues(WaterMode.values())
+                .withTooltip(value -> Tooltip.create(text("water.tooltip." + value.key())))
+                .create(0, 0, rowWidth, 20, text("water"), (button, value) -> {
+                    LanternOptions.setWater(value);
+                    refreshValues();
+                }));
+            water.active = !shaderBlocked;
+        }
         if (shaderBlocked) {
             addNote(rows, rowWidth,
                 Component.translatable("sunsunlantern.settings.disabled.shader", LanternOptions.shaderRenderer()));
@@ -95,6 +106,9 @@ final class LanternSettingsScreen extends Screen {
         bounce.setValue(LanternOptions.bounceEnabled());
         direct.setValue(LanternOptions.directEnabled());
         sky.setValue(LanternOptions.skyEnabled());
+        if (water != null) {
+            water.setValue(LanternOptions.water());
+        }
         if (presetDescription != null) {
             presetDescription.setMessage(current.description().copy().withStyle(ChatFormatting.GRAY));
             repositionElements();

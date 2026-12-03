@@ -17,6 +17,7 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
+import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -48,6 +49,7 @@ public final class AtmosphereRenderer {
     private static float cameraHeight;
     private static float weather;
     private static GpuBufferSlice nearFrame;
+    private static boolean renderAtmosphere;
     private static boolean logged;
     private static boolean loggedDistant;
 
@@ -80,7 +82,9 @@ public final class AtmosphereRenderer {
     public static void begin(LevelRenderState state, Matrix4fc projection, boolean drawSky) {
         var mc = Minecraft.getInstance();
         var camera = state.cameraRenderState;
-        if (!LanternOptions.skyEnabled() || !drawSky || mc.level == null || mc.level.dimension() != Level.OVERWORLD
+        boolean skyEnabled = LanternOptions.skyEnabled() && drawSky;
+        if ((!skyEnabled && LanternOptions.water() == WaterMode.OFF)
+            || mc.level == null || mc.level.dimension() != Level.OVERWORLD
             || state.renderWireframeTerrain || camera.fogType != FogType.NONE
             || (mc.getCameraEntity() instanceof LivingEntity living
                 && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS)))) {
@@ -89,8 +93,10 @@ public final class AtmosphereRenderer {
         float angle = state.skyRenderState.sunAngle;
         sunY = Mth.cos(angle);
         int skyLight = mc.level.getBrightness(LightLayer.SKY, camera.blockPos);
-        if (sunY <= 0.0f || skyLight <= 6 || RenderSystem.getCompiledPipelineNullable(SKY) == null
-            || RenderSystem.getCompiledPipelineNullable(HAZE) == null) {
+        renderAtmosphere = skyEnabled && sunY > 0.0f && skyLight > 6
+            && RenderSystem.getCompiledPipelineNullable(SKY) != null
+            && RenderSystem.getCompiledPipelineNullable(HAZE) != null;
+        if (!renderAtmosphere && LanternOptions.water() == WaterMode.OFF) {
             return;
         }
         sunX = -Mth.sin(angle);
@@ -103,7 +109,7 @@ public final class AtmosphereRenderer {
         var device = RenderSystem.getDevice();
         nearFrame = upload(device.createCommandEncoder(), NEAR_CLIP_TO_WORLD,
             camera.fogData.renderDistanceStart, camera.fogData.renderDistanceEnd);
-        if (!logged) {
+        if (renderAtmosphere && !logged) {
             logged = true;
             LanternClient.LOGGER.info("Atmosphere pass ready on {}", device.getDeviceInfo().backendName());
         }
@@ -111,10 +117,11 @@ public final class AtmosphereRenderer {
 
     public static void end() {
         nearFrame = null;
+        renderAtmosphere = false;
     }
 
     public static boolean active() {
-        return nearFrame != null;
+        return renderAtmosphere;
     }
 
     public static boolean replacesSky() {
@@ -132,6 +139,14 @@ public final class AtmosphereRenderer {
 
     public static void bind(RenderPass pass) {
         pass.setUniform(UNIFORM, nearFrame);
+    }
+
+    public static GpuBufferSlice frame() {
+        return nearFrame;
+    }
+
+    public static Matrix4fc clipToWorld() {
+        return NEAR_CLIP_TO_WORLD;
     }
 
     public static void drawHaze(GpuTextureView color, GpuTextureView depth) {

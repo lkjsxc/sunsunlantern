@@ -78,24 +78,40 @@ public final class LanternOptions {
         return !shadersInstalled() && advancedLightingSupported() && settings.skyAndHaze();
     }
 
+    public static WaterMode water() {
+        return shadersInstalled() || !advancedLightingSupported() ? WaterMode.OFF : settings.water();
+    }
+
     static void setBounce(boolean enabled) {
-        update(new LanternSettings(enabled, settings.sunShadows(), settings.skyAndHaze()));
+        update(new LanternSettings(enabled, settings.sunShadows(), settings.skyAndHaze(), settings.water()));
     }
 
     static void setDirect(boolean enabled) {
-        update(new LanternSettings(settings.bouncedSunlight(), enabled, settings.skyAndHaze()));
+        update(new LanternSettings(settings.bouncedSunlight(), enabled, settings.skyAndHaze(), settings.water()));
     }
 
     static void setSky(boolean enabled) {
-        update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), enabled));
+        update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), enabled, settings.water()));
+    }
+
+    static void setWater(WaterMode water) {
+        update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), settings.skyAndHaze(), water));
     }
 
     static Preset preset() {
-        if (!bounceEnabled() && !directEnabled() && !skyEnabled()) {
+        if (!bounceEnabled() && !directEnabled() && !skyEnabled() && water() == WaterMode.OFF) {
             return Preset.OFF;
         }
-        if (bounceEnabled() && (skyEnabled() || !advancedLightingSupported())) {
-            return directEnabled() ? Preset.FULL : Preset.FAST;
+        if (bounceEnabled() && !advancedLightingSupported()) {
+            return Preset.FAST;
+        }
+        if (bounceEnabled() && skyEnabled()) {
+            if (directEnabled() && water() == WaterMode.FULL) {
+                return Preset.FULL;
+            }
+            if (!directEnabled() && water() == WaterMode.FAST) {
+                return Preset.FAST;
+            }
         }
         return Preset.CUSTOM;
     }
@@ -108,7 +124,8 @@ public final class LanternOptions {
     static void setPreset(Preset preset) {
         update(new LanternSettings(preset != Preset.OFF,
             advancedLightingSupported() ? preset == Preset.FULL : settings.sunShadows(),
-            advancedLightingSupported() ? preset != Preset.OFF : settings.skyAndHaze()));
+            advancedLightingSupported() ? preset != Preset.OFF : settings.skyAndHaze(),
+            advancedLightingSupported() ? WaterMode.valueOf(preset.name()) : settings.water()));
     }
 
     static void reset() {

@@ -10,6 +10,7 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
+import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.function.Consumer;
@@ -38,7 +39,7 @@ abstract class ShadowPassMixin {
     private void lantern$deferClassicTransparency(LevelRenderer renderer, ChunkSectionsToRender chunks,
         PreparedFrame features, RenderPass pass, Operation<Void> original,
         @Share("lanternClassic") LocalRef<Consumer<RenderPass>> classic) {
-        if (AtmosphereRenderer.active() || ShadowRenderer.shouldDraw(levelRenderState)) {
+        if (AtmosphereRenderer.active() || WaterRenderer.eligible() || ShadowRenderer.shouldDraw(levelRenderState)) {
             // Depth becomes shader-readable when the opaque pass closes.
             classic.set(next -> original.call(renderer, chunks, features, next));
         } else {
@@ -52,7 +53,7 @@ abstract class ShadowPassMixin {
         PreparedFrame features, boolean gizmos, boolean crosshair, CallbackInfo callback,
         @Share("lanternClassic") LocalRef<Consumer<RenderPass>> classic) {
         boolean drawShadows = ShadowRenderer.shouldDraw(levelRenderState);
-        if (classic.get() == null && !AtmosphereRenderer.active() && !(oit && drawShadows)) {
+        if (classic.get() == null && !AtmosphereRenderer.active() && !WaterRenderer.eligible() && !(oit && drawShadows)) {
             return;
         }
         RenderTarget target = targets.main.get();
@@ -60,6 +61,7 @@ abstract class ShadowPassMixin {
         if (!shadedHaze) {
             AtmosphereRenderer.drawHaze(target.getColorTextureView(), target.getDepthTextureView());
         }
+        WaterRenderer.prepare(target, levelRenderState);
         if (classic.get() != null) {
             try (var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                 () -> "Classic terrain transparency", target.getColorTextureView(), Optional.empty(),
