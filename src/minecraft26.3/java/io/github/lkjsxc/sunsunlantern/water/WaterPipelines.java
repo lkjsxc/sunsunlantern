@@ -26,6 +26,7 @@ public final class WaterPipelines extends RenderPipeline {
     private static final BindGroupLayout MATERIAL_LAYOUT = BindGroupLayout.builder()
         .withUniform("LanternWater", UniformType.UNIFORM_BUFFER)
         .withUniform("LanternOpaqueDepth", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("LanternRainCover", UniformType.COMBINED_IMAGE_SAMPLER)
         .build();
     private static final BindGroupLayout COLOR_LAYOUT = BindGroupLayout.builder()
         .withUniform("LanternOpaqueColor", UniformType.COMBINED_IMAGE_SAMPLER)

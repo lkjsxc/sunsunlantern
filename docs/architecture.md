@@ -120,14 +120,18 @@ stitched atlas bounds. The same material shader runs in both terrain renderers.
 It reads opaque depth captured before transparency to estimate the path to the
 bed and attenuates the copied bed color by wavelength. A Fresnel term and two
 animated normal waves shape the sun glint and reflections of the shared sky along
-the reflected ray. The game handles visibility, sorting and transparent blending,
-including its optional order-independent transparency path.
+the reflected ray. Perpendicular depth reduces extinction and moves the strongest
+shallow-water reflection toward grazing angles. During rain, a local texture of
+the client's precipitation heights gates procedural rings and softens reflections
+on exposed water. Thunder raises the impact density. The game handles visibility,
+sorting and transparent blending, including its optional order-independent
+transparency path.
 
 Full water also traces against the scene depth for nearby terrain reflections.
-It samples the same lit color copy and fades back to the sky at screen
-edges and when it cannot resolve a hit. The Fast tier uses the sky for all
-reflections. The `water` setting is applied each frame. Distant Horizons continues
-to render its own far water.
+It samples the same lit color copy and fades back to the sky as the ray nears
+screen edges, loses depth support at silhouettes or exceeds its range. The Fast
+tier uses the sky for all reflections. The `water` setting is applied each frame.
+Distant Horizons continues to render its own far water.
 
 ## Direction
 
