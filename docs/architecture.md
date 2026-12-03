@@ -154,10 +154,13 @@ covers the inset tops of paths and mud and crossed plant geometry.
 World-space depressions form from two bands of noise on eligible upward faces. The
 same rain exposure and accumulated wetness raise or lower the water line within each
 depression. The local column also gates standing water at solid roofs. Separate
-thresholds govern dirt and gravel, stone and planks, and brick. The wet rim follows
-the water line, and the alpha.9 ring function supplies rain impacts. Fast reflects
-the shared sky and sun. Full also uses the water depth trace against the original
-opaque scene color and tapers back to the sky where the trace loses support.
+thresholds govern dirt and gravel, stone and planks, and brick. A soaked band
+follows the water line. The flat water film softens the underlying texture and
+carries a brown sediment tint on dirt, paths and gravel. The alpha.9 ring function
+supplies rain crests on the film. Fast reflects the shared sky and sun with
+Fresnel reflectance. Full also uses the water depth trace against the original
+opaque scene color, with tighter sampling for posts and other narrow features.
+The trace tapers back to the sky where it loses depth support.
 The `wetGround` option applies live, and the Water tier selects the reflection method
 when Wet ground is on.
 

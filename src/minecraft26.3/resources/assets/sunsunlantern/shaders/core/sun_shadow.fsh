@@ -236,7 +236,7 @@ vec3 shadeSun(vec3 terrain, vec3 surface, vec3 normal, vec3 axis, vec3 start, fl
 #include <sunsunlantern:wet_ground.glsl>
 #endif
 
-bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, float footprint, out vec3 color) {
+bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, float footprint, float heightStep, out vec3 color) {
     vec3 surface = CameraInVolume.xyz + fromCamera;
     vec3 fromBoundary = abs(surface - round(surface));
     vec3 axis = vec3(0, 0, 1);
@@ -249,13 +249,21 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, float footprint, ou
     bool blockFace = dot(axis, fromBoundary) <= 0.018;
     ivec3 receiver = ivec3(floor(surface - normal * 0.025));
 #ifdef LANTERN_WET
-    // Dirt paths and mud have inset top faces at 15/16 and 14/16 of a block.
+    // A flat inset face can cross a block edge. Check its height before treating the edge as a side.
     float height = fract(surface.y);
-    bool insetTop = !blockFace && fromCamera.y < 0.0
-        && min(abs(height - 0.9375), abs(height - 0.875)) <= 0.018;
-    if (insetTop) {
-        normal = vec3(0, 1, 0);
-        receiver = ivec3(floor(surface - normal * 0.025));
+    bool insetTop = false;
+    if (fromCamera.y < 0.0 && heightStep < 0.003 + 0.035 * footprint
+        && min(abs(height - 0.9375), abs(height - 0.875)) <= 0.012) {
+        ivec3 insetReceiver = ivec3(floor(surface));
+        if (inVolume(insetReceiver)) {
+            int insetMaterial = blockMaterial(voxel(insetReceiver));
+            insetTop = insetMaterial == POROUS_PARTIAL || insetMaterial == PUDDLE_EARTH;
+            if (insetTop) {
+                blockFace = false;
+                normal = vec3(0, 1, 0);
+                receiver = insetReceiver;
+            }
+        }
     }
     if (!blockFace && !insetTop) {
         // Crossed plant cards have no axis-aligned block face.
@@ -323,16 +331,20 @@ void main() {
     vec4 relative = clipToWorld * vec4(clipXY, depth, 1.0);
     vec3 fromCamera = relative.xyz / relative.w;
     float footprint = 0.0;
+    float heightStep = 0.0;
 #ifdef LANTERN_WET
     // Take derivatives before branching by depth or receiver material.
-    footprint = max(length(dFdx(fromCamera)), length(dFdy(fromCamera)));
+    vec3 dx = dFdx(fromCamera);
+    vec3 dy = dFdy(fromCamera);
+    footprint = max(length(dx), length(dy));
+    heightStep = max(abs(dx.y), abs(dy.y));
 #endif
     if (sky) {
         discard;
     }
     float range = length(fromCamera);
     vec3 color;
-    bool shaded = range <= TRACE_RANGE && shadeSurface(fromCamera, range, pixel, footprint, color);
+    bool shaded = range <= TRACE_RANGE && shadeSurface(fromCamera, range, pixel, footprint, heightStep, color);
 #ifdef LANTERN_HAZE
     if (range > 24.0) {
         if (!shaded) {

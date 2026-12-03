@@ -71,7 +71,7 @@ float lanternPuddleThreshold(int material) {
 }
 
 vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, vec3 surface,
-                   vec2 column, float blockY, float cover, float fade, float footprint, float threshold) {
+                   vec2 column, float blockY, float cover, float fade, float footprint, float threshold, bool muddy) {
     float film = fade * smoothstep(0.0, 0.19, WetGround.z);
     // Wetness raises the water line from the deepest parts of the depressions.
     float waterline = threshold + 0.34 * (1.0 - cover) + 0.22 * (1.0 - sqrt(WetGround.z));
@@ -83,47 +83,51 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
     float detail = lanternPuddleNoise(surface.xz + vec2(0.73, 0.38), int(blockY), 2);
     float basin = mix(coarse, detail, 0.23) - waterline;
     float edge = 0.035 + 0.08 * min(footprint, 0.6);
-    float rim = smoothstep(-0.055, 0.025, basin);
-    vec3 bed = mix(wetGround, ground * 0.88, film * rim);
+    float soak = film * smoothstep(-0.055, 0.015, basin);
+    vec3 bed = wetGround * (1.0 - 0.045 * soak);
     float water = film * smoothstep(-0.012, edge, basin);
     if (water <= 0.0) {
         return bed;
     }
 
-    vec3 calmRay = vec3(viewRay.x, -viewRay.y, viewRay.z);
-    vec3 ring = vec3(0.0);
+    vec3 reflectedRay = vec3(viewRay.x, -viewRay.y, viewRay.z);
+    float crest = 0.0;
     float ringDetail = 1.0 - smoothstep(0.065, 0.28, footprint);
     if (WetGround.w > 0.0 && ringDetail > 0.0) {
         vec2 dropOffset;
         vec3 drop = lanternRainRing(surface.xz + PuddleRain.xy, PuddleRain.z, PuddleRain.w, footprint, dropOffset);
         if (drop.z > 0.0) {
             float exposed = lanternColumnExposure(floor(column - dropOffset), blockY);
-            ring = drop * (exposed * WetGround.w * ringDetail);
+            crest = drop.z * exposed * WetGround.w * ringDetail;
         }
     }
 
-    // Trace the flat reflection while rain moves only the reflected sky and glint.
-    vec3 rippleNormal = normalize(vec3(ring.x, 1.0, ring.y));
-    vec3 reflectedRay = reflect(viewRay, rippleNormal);
     vec3 horizon = lanternHorizon(reflectedRay.x, max(length(reflectedRay.xz), 0.001), skyPalette);
     vec3 sky = lanternSky(reflectedRay.y, horizon, skyPalette);
     float day = AtmosphereSun.w;
     vec3 reflected = mix(vec3(0.12, 0.18, 0.25), sky, day);
-    float grazing = pow(1.0 - clamp(calmRay.y, 0.0, 1.0), 2.7);
-    float fresnel = 0.055 + 0.86 * grazing;
+    float grazing = 1.0 - clamp(reflectedRay.y, 0.0, 1.0);
+    float fresnel = 0.02 + 0.98 * pow(grazing, 5.0);
 #ifdef LANTERN_PUDDLE_REFLECTIONS
-    float traceWeight = smoothstep(0.08, 0.26, water * fresnel);
+    float traceWeight = smoothstep(0.015, 0.04, water * fresnel);
     if (traceWeight > 0.0) {
-        vec4 hit = lanternSceneReflection(fromCamera + vec3(0.0, 0.045, 0.0), calmRay,
+        vec4 hit = lanternSceneReflection(fromCamera + vec3(0.0, 0.025, 0.0), reflectedRay,
             worldToClip, clipToWorld, SceneDepth, SceneColor);
-        reflected = mix(reflected, hit.rgb, hit.a * traceWeight * 0.86);
+        reflected = mix(reflected, hit.rgb, hit.a * traceWeight);
     }
 #endif
     float lightAngle = max(dot(reflectedRay, vec3(AtmosphereSun.xy, 0.0)), 0.0);
     float glint = (0.16 * pow(lightAngle, 28.0) + 0.70 * pow(lightAngle, 230.0))
         * day * mix(1.0, 0.22, lanternOvercast());
-    vec3 puddle = mix(ground * 0.92, reflected, fresnel);
-    puddle += (lanternSunTint() * glint + vec3(0.13, 0.17, 0.19) * ring.z * mix(0.2, 1.0, day))
+    // Suspended sediment and the water film preserve broad color while suppressing bed texture.
+    float luma = dot(ground, vec3(0.2126, 0.7152, 0.0722));
+    vec3 body = muddy
+        ? (0.048 + 0.24 * luma) * vec3(1.16, 0.80, 0.56)
+        : vec3(0.16 + 0.34 * luma) + (ground - luma) * 0.40;
+    body = max(body, vec3(0.0)) * smoothstep(0.0, 0.23, luma);
+    // Approximate linear light for the Fresnel blend on the game's normalized color target.
+    vec3 puddle = sqrt(mix(body * body, reflected * reflected, fresnel));
+    puddle += (lanternSunTint() * glint + vec3(0.13, 0.17, 0.19) * crest * mix(0.2, 1.0, day))
         * (1.0 - puddle);
     return mix(bed, puddle, water);
 }
@@ -150,5 +154,6 @@ vec3 lanternWetGround(vec3 terrain, vec3 fromCamera, vec3 normal, int material, 
     if (threshold >= 1.0 || cover <= 0.0) {
         return wetGround;
     }
-    return lanternPuddle(wetGround, ground, fromCamera, viewRay, surface, column, blockY, cover, fade, footprint, threshold);
+    bool muddy = material == PUDDLE_EARTH || material == POROUS_PARTIAL;
+    return lanternPuddle(wetGround, ground, fromCamera, viewRay, surface, column, blockY, cover, fade, footprint, threshold, muddy);
 }
