@@ -2,17 +2,17 @@
 
 ## Target and boundary
 
-Start with the Minecraft Java 26.3 client, Java 25, Fabric Loader 0.20.1 and Fabric API
-0.168.0+26.3. Deliver one client jar and keep the transport calculation independent of the game
-and loader. NeoForge, other Minecraft releases, dedicated servers and non-Linux clients are
-outside the first verification matrix.
-[Fabric 26.3 development notes](https://fabricmc.net/2026/09/15/263.html).
+Build separate Fabric jars for Minecraft Java 26.3 and 26.2 with Java 25. Pin Fabric Loader
+0.20.1 and Fabric API 0.168.0+26.3 for 26.3. Pin Loader 0.19.5 and Fabric API 0.161.0+26.2
+for 26.2. Both clients expose the terrain hook signatures used by the mod. NeoForge, other
+Minecraft releases, dedicated servers and macOS remain outside the first verification matrix.
+[Fabric 26.3 development notes](https://fabricmc.net/2026/09/15/263.html) ·
+[Fabric 26.2 development notes](https://fabricmc.net/2026/06/15/262.html).
 
 Use the game's existing terrain meshes and material passes on OpenGL and native Vulkan.
 In the 26.3 client, RenderPearl's `GpuDevice` abstracts resource creation and render-pipeline
-compilation across `GlDevice` and `VulkanDevice`. Its public device interface exposes render
-pipelines, with no public compute-pipeline creation in the 26.3 interface. A GPU voxelizer would require additional
-backend work. This slice computes bounded, camera-local one-bounce lighting from client block data
+compilation across `GlDevice` and `VulkanDevice`. The public 26.3 device interface exposes render-pipeline creation.
+Compute-pipeline creation would require additional backend work. This slice computes bounded, camera-local one-bounce lighting from client block data
 and writes it into existing terrain vertex lighting. Fresh cavern launches reproduced the effect
 with both backends and both near-terrain renderers. It needs no custom GPU resource or raw GL.
 
@@ -36,16 +36,40 @@ versions unqualified until tested. [Sodium release](https://modrinth.com/mod/sod
 
 Snapshot local client occupancy on the client thread, then calculate a compact immutable
 irradiance field off-thread. Find exposed opaque faces, trace donor-to-sun and donor-to-receiver
-visibility through loaded voxels, and transfer diffuse energy once. Missing space is treated
-conservatively. Use deterministic samples tied to world cells so a stationary scene has no
-frame-to-frame sampling noise. Use a bounded local field and discard stale results on world
+visibility through loaded voxels, and transfer diffuse energy once. Five fixed daylight directions
+approximate the average visibility of each donor. Write the result to the sky-light coordinate,
+retaining its four fractional bits. Minecraft's lightmap supplies time-of-day and weather;
+neither triggers a terrain rebuild. Missing space occludes the ray. Deterministic world samples
+avoid frame-to-frame sampling noise. Use a bounded local field and discard stale results on world
 changes. The client samples six rows per tick across a 48³ volume. Nearby block edits,
-chunk arrivals or unloads, snapped camera movement and daylight changes invalidate the snapshot.
-Only changed face-light sections are scheduled for new meshes. Add a local config toggle and an in-game
-key for paired captures. Limit this slice to full-block receivers and neutral bounce carried by
+chunk arrivals or unloads and snapped camera movement invalidate the snapshot. Only changed
+face-light sections are scheduled for new meshes. The local config and the B key provide
+paired captures. Limit this slice to full-block receivers and neutral bounce carried by
 the terrain lightmap. Texture albedo, color bleeding, translucent transport and far-field
 lighting need their own representation and tests.
 
 Verify the recreated cavern and outdoor control in the copied software harness. Software
 launches establish function and visual evidence. Timing claims require matched off/on runs on
 the leased Radeon 780M.
+
+## Direction
+
+Maintain an incremental GPU representation of loaded chunks with world-aligned occupancy,
+face materials and versioned dirty regions. Use one shared world-space radiance cache or a
+probe grid for near-terrain indirect diffuse light. Keep donor visibility independent of
+camera submissions. Update only affected cache regions, and feed the same material contract
+to the terrain and later to dedicated adapters for distant terrain.
+
+Start with a rasterized reference using ordinary RenderPearl render passes and texture
+atlases for world data. It gives OpenGL and Vulkan the same result and a portable fallback.
+Compare it against a small backend extension that exposes the same compute contract through
+`GlDevice` and `VulkanDevice` where available. Keep capability checks, storage-image formats
+and synchronization in those adapters, and qualify both engines against the reference.
+Keep the render-pass implementation for devices without the required compute support,
+including an OpenGL 4.1 path if it meets the visual and frame budget.
+
+Add physical terrain materials and renderer-owned sky, clouds and water after establishing
+linear light and fog contracts. Use shared aerial perspective across near terrain, distant
+terrain and water. Introduce temporal upscaling after feeding world, camera and material motion
+into disocclusion and reactive masks. Compare quality and total cost against the same scene at
+native resolution on each backend.

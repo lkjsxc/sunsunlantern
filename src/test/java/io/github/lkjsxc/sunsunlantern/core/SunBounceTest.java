@@ -10,17 +10,18 @@ class SunBounceTest {
     @Test
     void openSunlitDonorLightsShadedSurfaceDeterministically() {
         var terrain = fixture();
-        var midday = SunBounce.calculate(terrain, 0, 1);
-        assertTrue(receiver(terrain, midday) > 0);
-        assertArrayEquals(midday, SunBounce.calculate(terrain, 0, 1));
-        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain, 180, 1)));
+        var daylight = SunBounce.calculate(terrain);
+        assertTrue(receiver(terrain, daylight) > 0);
+        assertArrayEquals(daylight, SunBounce.calculate(terrain));
     }
 
     @Test
     void shutterBlocksSunlightBeforeTheDonor() {
         var terrain = fixture();
-        terrain.set(5, 5, 5, VoxelVolume.OBSTACLE);
-        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain, 0, 1)));
+        for (int x = 1; x < 10; x++) {
+            terrain.set(x, 5, 5, VoxelVolume.OBSTACLE);
+        }
+        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain)));
     }
 
     @Test
@@ -29,18 +30,18 @@ class SunBounceTest {
         for (int y = 0; y < 10; y++) {
             terrain.set(7, y, 5, VoxelVolume.OBSTACLE);
         }
-        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain, 0, 1)));
+        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain)));
     }
 
     @Test
     void unknownCellsOccludeBounce() {
         var terrain = fixture();
         terrain.set(7, 3, 5, (byte) 0);
-        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain, 0, 1)));
+        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain)));
     }
 
     private static int receiver(VoxelVolume terrain, byte[] lighting) {
-        return lighting[terrain.index(9, 4, 5) * SunBounce.FACES + 4];
+        return Byte.toUnsignedInt(lighting[terrain.index(9, 4, 5) * SunBounce.FACES + 4]);
     }
 
     private static VoxelVolume fixture() {

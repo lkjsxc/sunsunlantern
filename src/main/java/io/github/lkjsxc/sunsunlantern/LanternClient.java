@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import io.github.lkjsxc.sunsunlantern.core.SunBounce;
 import io.github.lkjsxc.sunsunlantern.core.VoxelVolume;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.io.IOException;
@@ -24,7 +25,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.LightCoordsUtil;
-import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
@@ -34,8 +34,6 @@ public final class LanternClient implements ClientModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger("Sunsun Lantern");
 
     private static final int ANCHOR_STEP = 8;
-    private static final int ANGLE_STEP = 4;
-    private static final int RAIN_STEPS = 4;
     private static volatile TerrainField lighting = TerrainField.EMPTY;
     private static LanternClient instance;
 
@@ -77,8 +75,8 @@ public final class LanternClient implements ClientModInitializer {
             loader.isModLoaded("sodium") ? "Sodium" : "stock");
     }
 
-    public static void blockChanged(ClientLevel level, BlockPos pos) {
-        if (instance != null) {
+    public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
+        if (instance != null && TerrainSnapshot.affectsLighting(before, after)) {
             instance.terrainChanged(level, pos.getX(), pos.getZ(), 0);
         }
     }
@@ -91,9 +89,10 @@ public final class LanternClient implements ClientModInitializer {
     }
 
     public static int applyLight(int packed, int bounce) {
-        int block = LightCoordsUtil.smoothBlock(packed);
-        int lifted = block + ((240 - block) * bounce + 7) / 15;
-        return LightCoordsUtil.smoothPack(lifted, LightCoordsUtil.smoothSky(packed));
+        int sky = LightCoordsUtil.smoothSky(packed);
+        int remaining = Math.max(0, SunBounce.MAX_SKY_COORD - sky);
+        int lift = (remaining * bounce + SunBounce.MAX_SKY_COORD / 2) / SunBounce.MAX_SKY_COORD;
+        return LightCoordsUtil.smoothPack(LightCoordsUtil.smoothBlock(packed), sky + lift);
     }
 
     private void tick(Minecraft client) {
@@ -116,18 +115,7 @@ public final class LanternClient implements ClientModInitializer {
 
         var camera = client.gameRenderer.mainCamera().blockPosition();
         var anchor = new BlockPos(snap(camera.getX()), snap(camera.getY()), snap(camera.getZ()));
-        float sun = world.environmentAttributes().getValue(EnvironmentAttributes.SUN_ANGLE, camera);
-        int angle = Math.round(sun / ANGLE_STEP) * ANGLE_STEP;
-        int rain = Math.round(world.getRainLevel(1) * RAIN_STEPS);
-        var request = new Request(anchor, angle, rain, occupancyRevision, worldRevision);
-        if (Math.cos(Math.toRadians(angle)) < 0.18) {
-            if (!request.equals(requested)) {
-                requested = request;
-                snapshot = null;
-                publish(client, TerrainField.EMPTY, true);
-            }
-            return;
-        }
+        var request = new Request(anchor, occupancyRevision, worldRevision);
 
         if (!solving && snapshot == null && !request.equals(requested)) {
             snapshot = new TerrainSnapshot(anchor);
@@ -149,8 +137,7 @@ public final class LanternClient implements ClientModInitializer {
     private void submit(Minecraft client, Request request, TerrainSnapshot complete) {
         solving = true;
         requested = request;
-        float strength = 1.0f - 0.8f * request.rain / RAIN_STEPS;
-        CompletableFuture.supplyAsync(() -> complete.calculate(request.angle, strength), worker)
+        CompletableFuture.supplyAsync(complete::calculate, worker)
             .whenComplete((result, failure) -> client.execute(() -> {
                 solving = false;
                 if (failure != null) {
@@ -237,5 +224,5 @@ public final class LanternClient implements ClientModInitializer {
         }
     }
 
-    private record Request(BlockPos anchor, int angle, int rain, long occupancyRevision, long worldRevision) {}
+    private record Request(BlockPos anchor, long occupancyRevision, long worldRevision) {}
 }

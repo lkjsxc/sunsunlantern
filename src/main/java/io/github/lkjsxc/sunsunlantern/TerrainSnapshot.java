@@ -4,6 +4,7 @@ import io.github.lkjsxc.sunsunlantern.core.SunBounce;
 import io.github.lkjsxc.sunsunlantern.core.VoxelVolume;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -42,13 +43,7 @@ final class TerrainSnapshot {
                 for (int localY = 0; localY < SIZE; localY++) {
                     int y = origin.getY() + localY;
                     var state = chunk.getBlockState(cursor.set(x, y, z));
-                    byte type = VoxelVolume.AIR;
-                    if (state.isSolidRender()) {
-                        type = VoxelVolume.OPAQUE;
-                    } else if (state.canOcclude() || !state.getFluidState().isEmpty()) {
-                        type = VoxelVolume.OBSTACLE;
-                    }
-                    voxels.set(localX, localY, nextRow, type);
+                    voxels.set(localX, localY, nextRow, occupancy(state));
                 }
             }
             nextRow++;
@@ -56,7 +51,19 @@ final class TerrainSnapshot {
         return nextRow == SIZE;
     }
 
-    TerrainField calculate(int angle, float strength) {
-        return TerrainField.from(SunBounce.calculate(voxels, angle, strength), origin, SIZE, SIZE, SIZE);
+    static boolean affectsLighting(BlockState before, BlockState after) {
+        var blocksHorizon = Heightmap.Types.MOTION_BLOCKING.isOpaque();
+        return occupancy(before) != occupancy(after) || blocksHorizon.test(before) != blocksHorizon.test(after);
+    }
+
+    private static byte occupancy(BlockState state) {
+        if (state.isSolidRender()) {
+            return VoxelVolume.OPAQUE;
+        }
+        return state.canOcclude() || !state.getFluidState().isEmpty() ? VoxelVolume.OBSTACLE : VoxelVolume.AIR;
+    }
+
+    TerrainField calculate() {
+        return TerrainField.from(SunBounce.calculate(voxels), origin, SIZE, SIZE, SIZE);
     }
 }

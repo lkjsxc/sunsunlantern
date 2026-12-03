@@ -41,7 +41,7 @@ final class TerrainField {
 
     int light(BlockPos pos, int face) {
         byte[] section = sections.get(SectionPos.blockToSection(pos.asLong()));
-        return section == null ? 0 : section[index(pos.getX(), pos.getY(), pos.getZ()) + face];
+        return section == null ? 0 : Byte.toUnsignedInt(section[index(pos.getX(), pos.getY(), pos.getZ()) + face]);
     }
 
     private static int index(int x, int y, int z) {
