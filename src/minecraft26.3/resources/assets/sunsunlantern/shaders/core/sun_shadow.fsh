@@ -198,26 +198,35 @@ void main() {
     }
 
     float sky = float(voxel(outside) >> 4);
-    vec3 sun = SunDirectionStrength.xyz;
-    float exposure = smoothstep(8.0, 14.0, sky) * smoothstep(0.04, 0.23, dot(normal, sun));
+    float exposure = smoothstep(8.0, 14.0, sky);
     if (exposure == 0.0) {
         discard;
     }
 
-    vec3 across = vec3(0, 0, 1);
-    vec3 up = cross(across, sun);
-    float phase = rayPhase(surface, axis);
-    vec3 rimX = cos(phase) * across + sin(phase) * up;
-    vec3 rimY = cross(rimX, sun);
-    vec2 loss = trace(start, normalize(sun + 0.025 * rimX));
-    loss += trace(start, normalize(sun + 0.025 * (-0.5 * rimX + 0.866 * rimY)));
-    loss += trace(start, normalize(sun + 0.025 * (-0.5 * rimX - 0.866 * rimY)));
-    float shadow = loss.x;
-    if (loss.y > 0.0) {
-        shadow += loss.y * canopyCoverage(start, sun);
+    vec3 sun = SunDirectionStrength.xyz;
+    float sunFacing = smoothstep(0.0, 0.10, dot(normal, sun));
+    vec2 occlusion = vec2(0);
+    if (sunFacing > 0.0) {
+        vec3 across = vec3(0, 0, 1);
+        vec3 up = cross(across, sun);
+        float phase = rayPhase(surface, axis);
+        vec3 rimX = cos(phase) * across + sin(phase) * up;
+        vec3 rimY = cross(rimX, sun);
+        occlusion = trace(start, normalize(sun + 0.025 * rimX));
+        occlusion += trace(start, normalize(sun + 0.025 * (-0.5 * rimX + 0.866 * rimY)));
+        occlusion += trace(start, normalize(sun + 0.025 * (-0.5 * rimX - 0.866 * rimY)));
+        occlusion /= 3.0;
+    }
+
+    float faceShade = mix(1.0, occlusion.x, sunFacing);
+    float leafShade = 0.0;
+    if (occlusion.y > 0.0) {
+        leafShade = sunFacing * occlusion.y * canopyCoverage(start, sun);
     }
     float distanceFade = 1.0 - smoothstep(38.0, 52.0, range);
-    float amount = shadow * (SunDirectionStrength.w / 3.0) * exposure * distanceFade;
-    // The blend uses these as loss fractions. Cooler wavelengths retain more sky fill.
-    fragColor = vec4(amount * vec3(1.08, 0.91, 0.64), 0.0);
+    // The blend multiplies the existing terrain color by the remaining light.
+    vec3 loss = faceShade * vec3(1.08, 0.91, 0.64);
+    vec3 leafTint = mix(vec3(0.74, 0.72, 0.67), vec3(1.02, 0.93, 0.78), axis.y);
+    loss += leafShade * leafTint;
+    fragColor = vec4(loss * SunDirectionStrength.w * exposure * distanceFade, 0.0);
 }

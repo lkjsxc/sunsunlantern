@@ -22,8 +22,12 @@ in `config/sunsunlantern.properties` as `bouncedSunlight=true` or
 `bouncedSunlight=false`. The binding is configurable in Minecraft's Controls menu. Try it on
 a shaded rock face near a sunlit opening and allow a moment for terrain meshes to rebuild.
 
-Sodium is optional. Remove Iris or Vitrail from the instance to see the effect. Turning off
-their installed shader pack leaves the effect disabled. Distant terrain keeps its own lighting.
+On Minecraft 26.3, **J** toggles sun shadows. A tree or building can cast a shadow from
+outside the view. Shadows are on by default and the setting is saved in
+`config/sunsunlantern-shadows.properties`. The binding is configurable in Controls.
+
+Sodium is optional. An installation of Iris or Vitrail disables both Lantern effects.
+Distant terrain keeps its own lighting.
 
 The effect covers nearby opaque Overworld terrain, using a short bounce distance and neutral
 material reflectance. The mod bakes daylight-averaged bounce visibility into smooth skylight

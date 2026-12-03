@@ -68,8 +68,11 @@ After the main opaque pass, the shadow shader reconstructs camera-relative posit
 and the live projection and view matrices. It identifies full-block faces and traces toward the
 Overworld sun. World-aligned blue-noise phases the ray offsets, and a growing footprint
 smooths grazing contact with exposed voxel edges. Leaf density varies by block, with a
-world-aligned porosity pattern along the sun direction. The pass retains more blue sky fill
-under shadows and runs before translucent terrain and features. Sky light limits the effect in interiors,
+world-aligned porosity pattern along the sun direction. Faces turned away from the sun retain
+sky fill with full direct-sun loss, and grazing faces transition over the first few degrees.
+The pass multiplies the existing terrain color by the retained light. Leaf shadows apply
+subtler tint and lower contrast on vertical faces. The pass runs before translucent terrain
+and features. Sky light limits the effect in interiors,
 and low sun, rain and receiver range fade its strength. The receiver approximation covers
 full-block faces. Partial blocks, thin cutouts and far terrain need explicit material data for
 accurate coverage.
