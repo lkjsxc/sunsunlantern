@@ -28,9 +28,8 @@ public final class WaterRenderer {
     private static final Identifier OVERLAY = Identifier.withDefaultNamespace("block/water_overlay");
     private static final Matrix4f WORLD_TO_CLIP = new Matrix4f();
     private static final SceneCopy DEPTH = new SceneCopy("Lantern opaque depth");
-    private static final SceneCopy COLOR = new SceneCopy("Lantern opaque water reflection color");
+    private static final SceneCopy COLOR = new SceneCopy("Lantern opaque water color");
     private static GpuBufferSlice frame;
-    private static GpuTextureView reflectionColor;
     private static boolean logged;
 
     private WaterRenderer() {}
@@ -51,10 +50,7 @@ public final class WaterRenderer {
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
         DEPTH.copy(encoder, target.getDepthTexture());
-        if (full) {
-            COLOR.copy(encoder, target.getColorTexture());
-        }
-        reflectionColor = full ? COLOR.view : atlas.getTextureView();
+        COLOR.copy(encoder, target.getColorTexture());
 
         var camera = state.cameraRenderState.pos;
         // Express the periodic wave phase around the camera to retain precision at large coordinates.
@@ -96,14 +92,13 @@ public final class WaterRenderer {
         pass.setUniform("LanternWater", frame);
         pass.setUniform("LanternOpaqueDepth", DEPTH.view, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
         if (!alphaOnly) {
-            pass.setUniform("LanternReflectionColor", reflectionColor,
+            pass.setUniform("LanternOpaqueColor", COLOR.view,
                 RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
         }
     }
 
     public static void end() {
         frame = null;
-        reflectionColor = null;
     }
 
     public static void close() {

@@ -11,7 +11,7 @@ layout(std140) uniform LanternWater {
 };
 uniform sampler2D LanternOpaqueDepth;
 #ifndef OIT_ALPHA_ONLY
-uniform sampler2D LanternReflectionColor;
+uniform sampler2D LanternOpaqueColor;
 #endif
 
 bool lanternWaterSprite(vec2 uv, vec4 rect) {
@@ -45,11 +45,13 @@ vec3 lanternWaterNormal(vec2 uv, bool flowing, vec3 eyeRay) {
         wavePos -= flow * (sign(determinant) * WaterPhase.w * 2.0 / max(length(flow), 1e-15));
     }
     const float TAU = 6.2831853;
-    float wave = sin(TAU * (dot(wavePos, vec3(47.0, 19.0, 23.0)) - WaterPhase.w * 19.0));
-    float detail = sin(TAU * (dot(wavePos, vec3(-72.0, 27.0, 93.0)) + WaterPhase.w * 13.0));
-    vec3 ripple = vec3(0.031 * wave + 0.009 * detail, 0.012 * detail, 0.019 * wave - 0.019 * detail);
     float footprint = max(length(dx), length(dy));
-    return normalize(normal + ripple * (1.0 - smoothstep(0.18, 1.2, footprint)));
+    float wave = sin(TAU * (dot(wavePos, vec3(25.0, 0.0, 14.0)) - WaterPhase.w * 96.0));
+    float detail = sin(TAU * (dot(wavePos, vec3(-58.0, 0.0, 74.0)) + WaterPhase.w * 61.0));
+    wave *= 1.0 - smoothstep(0.45, 2.7, footprint);
+    detail *= 1.0 - smoothstep(0.15, 0.85, footprint);
+    vec3 ripple = wave * vec3(0.048, 0.0, 0.027) + detail * vec3(-0.020, 0.0, 0.026);
+    return normalize(normal + ripple);
 }
 
 #ifndef OIT_ALPHA_ONLY
@@ -102,7 +104,7 @@ vec4 lanternWaterReflection(vec3 direction) {
             border = min(uv, 1.0 - uv);
             float edge = smoothstep(0.018, 0.09, min(border.x, border.y));
             float range = 1.0 - smoothstep(17.0, 40.0, high);
-            return vec4(texture(LanternReflectionColor, uv).rgb, edge * range * alignment);
+            return vec4(texture(LanternOpaqueColor, uv).rgb, edge * range * alignment);
         }
         previousDistance = distance;
     }
@@ -119,16 +121,17 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
     vec3 normal = lanternWaterNormal(uv, flowing, eyeRay);
     float facing = clamp(-dot(eyeRay, normal), 0.0, 1.0);
     float fresnel = 0.025 + 0.975 * pow(1.0 - facing, 4.3);
-    float sceneDepth = texelFetch(LanternOpaqueDepth, ivec2(gl_FragCoord.xy), 0).r;
-    float path = 20.0;
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    float sceneDepth = texelFetch(LanternOpaqueDepth, pixel, 0).r;
+    float path = 32.0;
     if (sceneDepth > 0.0) {
         vec4 clip = WaterWorldToClip * vec4(lanternSurface, 1.0);
         vec3 bed = lanternWaterPosition(clip.xy / clip.w, sceneDepth);
         path = max(0.0, dot(bed - lanternSurface, eyeRay));
     }
-    float absorption = 1.0 - exp2(-0.23 * path);
-    float scatter = 0.09 + 0.80 * absorption;
-    float alpha = fresnel + (1.0 - fresnel) * scatter;
+    // Red light is absorbed quickest, followed by green and blue.
+    vec3 transmission = exp2(-vec3(0.42, 0.20, 0.098) * path);
+    float alpha = 1.0 - (1.0 - fresnel) * transmission.r;
 #ifdef OIT_ALPHA_ONLY
     return vec4(vanilla.rgb, alpha);
 #else
@@ -146,13 +149,17 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
     float lightAngle = max(0.0, dot(reflectionRay, sunDirection));
     float glint = (0.13 * pow(lightAngle, 22.0) + 0.82 * pow(lightAngle, 430.0))
         * day * (1.0 - lanternOvercast());
-    vec3 shallow = vec3(0.25, 0.57, 0.57);
-    vec3 deep = vec3(0.074, 0.29, 0.34);
-    vec3 volume = mix(shallow, deep, absorption) * mix(0.63, 1.0, day);
-    vec3 color = (reflected * fresnel + volume * scatter * (1.0 - fresnel)) / alpha;
-    color += lanternSunTint() * glint * (1.0 - color) / alpha;
+    vec3 volume = vec3(0.060, 0.185, 0.235) * (1.0 - transmission) * mix(0.63, 1.0, day);
+    if (sceneDepth > 0.0) {
+        // The blend already transmits the red fraction of the destination in every channel.
+        // Supply the remaining green and blue from the opaque bed before transparency.
+        volume += texelFetch(LanternOpaqueColor, pixel, 0).rgb * (transmission - transmission.r);
+    }
     float distanceToCamera = length(lanternSurface);
-    vec4 haze = lanternHazeOverlay(lanternSurface, max(distanceToCamera, 0.01), palette);
-    return vec4(mix(color, haze.rgb, haze.a), alpha);
+    float haze = lanternHaze(lanternSurface, distanceToCamera);
+    vec3 body = mix(volume * (1.0 - fresnel), horizon * (alpha - fresnel), haze);
+    vec3 color = (reflected * fresnel + body) / alpha;
+    color += lanternSunTint() * glint * (1.0 - color) / alpha;
+    return vec4(color, alpha);
 #endif
 }

@@ -27,8 +27,8 @@ public final class WaterPipelines extends RenderPipeline {
         .withUniform("LanternWater", UniformType.UNIFORM_BUFFER)
         .withUniform("LanternOpaqueDepth", UniformType.COMBINED_IMAGE_SAMPLER)
         .build();
-    private static final BindGroupLayout REFLECTION_LAYOUT = BindGroupLayout.builder()
-        .withUniform("LanternReflectionColor", UniformType.COMBINED_IMAGE_SAMPLER)
+    private static final BindGroupLayout COLOR_LAYOUT = BindGroupLayout.builder()
+        .withUniform("LanternOpaqueColor", UniformType.COMBINED_IMAGE_SAMPLER)
         .build();
 
     private final boolean alphaOnly;
@@ -90,7 +90,7 @@ public final class WaterPipelines extends RenderPipeline {
         layouts.add(AtmosphereRenderer.FRAME_LAYOUT);
         layouts.add(MATERIAL_LAYOUT);
         if (!alphaOnly) {
-            layouts.add(REFLECTION_LAYOUT);
+            layouts.add(COLOR_LAYOUT);
         }
         return layouts;
     }

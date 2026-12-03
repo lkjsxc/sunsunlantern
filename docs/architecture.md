@@ -118,12 +118,13 @@ The 26.3 Overworld water pass uses the existing stock and Sodium translucent
 terrain geometry. It recognizes still, flowing and overlay water sprites by their
 stitched atlas bounds. The same material shader runs in both terrain renderers.
 It reads opaque depth captured before transparency to estimate the path to the
-bed. A Fresnel term, shared sky palette and two animated wave normals provide
-reflection, depth tint and a sun glint. The game handles visibility, sorting and
-transparent blending, including its optional order-independent transparency path.
+bed and attenuates the copied bed color by wavelength. A Fresnel term and two
+animated normal waves shape the sun glint and reflections of the shared sky along
+the reflected ray. The game handles visibility, sorting and transparent blending,
+including its optional order-independent transparency path.
 
-Full water also takes a copy of the lit opaque scene. It traces against that
-frame's depth for nearby terrain reflections and fades back to the sky at screen
+Full water also traces against the scene depth for nearby terrain reflections.
+It samples the same lit color copy and fades back to the sky at screen
 edges and when it cannot resolve a hit. The Fast tier uses the sky for all
 reflections. The `water` setting is applied each frame. Distant Horizons continues
 to render its own far water.
