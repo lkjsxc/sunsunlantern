@@ -1,7 +1,8 @@
 # Sunsun Lantern
 
-Sunsun Lantern is an experimental Minecraft Java client mod. Its first effect brings bounced
-sunlight into caves and interiors. It reads nearby loaded blocks, traces which opaque surfaces
+Warm sunlight, soft bounced light and leaf-dappled shadows for Minecraft, built into the renderer. Works with Sodium and Distant Horizons.
+
+Bounced sunlight reaches caves and interiors. Lantern reads nearby loaded blocks, traces which opaque surfaces
 receive sun, then estimates how much of that light reaches shaded faces. A wall can block either
 path, and a sunlit surface can contribute even when it is outside the view.
 
@@ -17,15 +18,16 @@ Use Java 25 and choose the jar for your Minecraft version.
 | 26.3 | 0.20.1 | 0.168.0+26.3 |
 | 26.2 | 0.19.5 | 0.161.0+26.2 |
 
-Put the mod jar in the instance's `mods` directory. **B** toggles bounced sunlight and saves the setting
-in `config/sunsunlantern.properties` as `bouncedSunlight=true` or
-`bouncedSunlight=false`. The binding is configurable in Minecraft's Controls menu. Try it on
-a shaded rock face near a sunlit opening and allow a moment for terrain meshes to rebuild.
+Put the mod jar in the instance's `mods` directory. Open **Sunsun Lantern** in Video Settings
+or use **Configure** in Mod Menu. Settings apply live and save in
+`config/sunsunlantern.properties`. The **Full** preset enables direct sunlight, shadows
+and bounce on Minecraft 26.3. **Fast** keeps bounced sunlight and **Off** uses vanilla
+lighting. Minecraft 26.2 supports bounced sunlight.
 
-On Minecraft 26.3, **J** toggles direct sunlight and sun shadows. The turning sun brightens
-nearby terrain and can cast shadows from trees and buildings outside the view. The effect is
-on by default and the setting is saved in `config/sunsunlantern-shadows.properties`.
-The binding is configurable in Controls.
+Use the settings screen to toggle bounced sunlight. **J** toggles direct sunlight and shadows
+on 26.3. You can assign optional shortcuts for bounced sunlight and the settings screen in
+the **Sunsun Lantern** Controls category. Try bounce on a shaded rock face near a sunlit
+opening and allow a moment for terrain meshes to rebuild.
 
 Sodium is optional. An installation of Iris or Vitrail disables both Lantern effects.
 Distant terrain keeps its own lighting.

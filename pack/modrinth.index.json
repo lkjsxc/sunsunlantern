@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "game": "minecraft",
-  "versionId": "0.1.0-alpha.4",
+  "versionId": "0.1.0-alpha.5",
   "name": "Sunsun Lantern Pack",
   "summary": "Sun shadows, bounced sunlight and distant terrain for Minecraft Java.",
   "dependencies": {
@@ -34,6 +34,18 @@
       "fileSize": 1875408
     },
     {
+      "path": "mods/modmenu-21.0.2.jar",
+      "hashes": {
+        "sha1": "6c28c979161e173bf4225acf61c9d67813e02402",
+        "sha512": "981670d772d33c463f817d7c93b2197ff3aad482a891795c12ce1d58f9415df436844f6ac8ebad48c15ec450e52c35964dd303aef8bcd53ff773104e0760688d"
+      },
+      "env": {"client": "required", "server": "unsupported"},
+      "downloads": [
+        "https://cdn.modrinth.com/data/mOgUt4GM/versions/Gu63yAGP/modmenu-21.0.2.jar"
+      ],
+      "fileSize": 864098
+    },
+    {
       "path": "mods/sodium-fabric-0.9.2+mc26.3.jar",
       "hashes": {
         "sha1": "9acfe851e36f4fb27d7c5baa224e8bd4e0334283",
@@ -46,16 +58,16 @@
       "fileSize": 1908068
     },
     {
-      "path": "mods/sunsunlantern-mc26.3-0.1.0-alpha.4.jar",
+      "path": "mods/sunsunlantern-mc26.3-0.1.0-alpha.5.jar",
       "hashes": {
-        "sha1": "f9d355fc102b82507bb75554d8fd71a3d2e435f0",
-        "sha512": "45af8154b761e6c31306dc12c454f3d8442c1884669980134f1f04e8485beb2ac81c3afa9b2b3414a936ef55ecbcadd5919b3b739e4d80166174bd4f9d8d3a6f"
+        "sha1": "7cf4cbf23d333b10fe87d89f2d81a2b25646ecc4",
+        "sha512": "12f2f565fb690780e19ef2812eecc677e0d4abe6cd6ef70d714e82e985ec33bdc3da14cc99ca44fada4cfb34de7e2f8556f21f8b171d3c7c46bc35cb9349193f"
       },
       "env": {"client": "required", "server": "unsupported"},
       "downloads": [
-        "https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.4/sunsunlantern-mc26.3-0.1.0-alpha.4.jar"
+        "https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.5/sunsunlantern-mc26.3-0.1.0-alpha.5.jar"
       ],
-      "fileSize": 63979
+      "fileSize": 77857
     }
   ]
 }

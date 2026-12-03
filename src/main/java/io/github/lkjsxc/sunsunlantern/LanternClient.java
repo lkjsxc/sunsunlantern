@@ -1,29 +1,22 @@
 package io.github.lkjsxc.sunsunlantern;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import io.github.lkjsxc.sunsunlantern.core.SunBounce;
 import io.github.lkjsxc.sunsunlantern.core.VoxelVolume;
+import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
-import net.minecraft.network.chat.Component;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -43,9 +36,6 @@ public final class LanternClient implements ClientModInitializer {
         return thread;
     });
 
-    private Path config;
-    private boolean enabled;
-    private KeyMapping toggle;
     private ClientLevel world;
     private long worldRevision;
     private long occupancyRevision;
@@ -58,21 +48,24 @@ public final class LanternClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         var loader = FabricLoader.getInstance();
-        if (loader.isModLoaded("iris") || loader.isModLoaded("vitrail")) {
+        LanternOptions.initialize();
+        if (LanternOptions.shadersInstalled()) {
             LOGGER.info("Bounced sunlight disabled because a shader-pack renderer is installed");
             return;
         }
 
-        config = loader.getConfigDir().resolve("sunsunlantern.properties");
-        enabled = readEnabled();
         instance = this;
-        toggle = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-            "key.sunsunlantern.toggle", InputConstants.KEY_B, KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
         LOGGER.info("Bounced sunlight terrain integration ready ({})",
             loader.isModLoaded("sodium") ? "Sodium" : "stock");
+    }
+
+    public static void bouncedSunlightChanged(Minecraft client) {
+        if (instance != null) {
+            instance.reset(client, client.level, true);
+        }
     }
 
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
@@ -99,17 +92,7 @@ public final class LanternClient implements ClientModInitializer {
         if (world != client.level) {
             reset(client, client.level, false);
         }
-        while (toggle.consumeClick()) {
-            enabled = !enabled;
-            writeEnabled();
-            reset(client, world, true);
-            String key = enabled ? "message.sunsunlantern.on" : "message.sunsunlantern.off";
-            if (client.player != null) {
-                client.player.sendOverlayMessage(Component.translatable(key));
-            }
-            LOGGER.info("Bounced sunlight toggled {}", enabled ? "on" : "off");
-        }
-        if (!enabled || world == null || world.dimension() != Level.OVERWORLD || client.player == null) {
+        if (!LanternOptions.bounceEnabled() || world == null || world.dimension() != Level.OVERWORLD || client.player == null) {
             return;
         }
 
@@ -195,7 +178,7 @@ public final class LanternClient implements ClientModInitializer {
     }
 
     private void terrainChanged(ClientLevel level, int x, int z, int margin) {
-        if (level != world || !enabled) {
+        if (level != world || !LanternOptions.bounceEnabled()) {
             return;
         }
         // The sun travels along the X axis, so occluders need a wider X range.
@@ -210,27 +193,6 @@ public final class LanternClient implements ClientModInitializer {
 
     private static int snap(int coordinate) {
         return Math.floorDiv(coordinate + ANCHOR_STEP / 2, ANCHOR_STEP) * ANCHOR_STEP;
-    }
-
-    private boolean readEnabled() {
-        var settings = new Properties();
-        if (Files.exists(config)) {
-            try (var reader = Files.newBufferedReader(config)) {
-                settings.load(reader);
-            } catch (IOException | IllegalArgumentException exception) {
-                LOGGER.warn("Could not read {}", config, exception);
-            }
-        }
-        return Boolean.parseBoolean(settings.getProperty("bouncedSunlight", "true"));
-    }
-
-    private void writeEnabled() {
-        try {
-            Files.createDirectories(config.getParent());
-            Files.writeString(config, "bouncedSunlight=" + enabled + "\n");
-        } catch (IOException exception) {
-            LOGGER.warn("Could not save {}", config, exception);
-        }
     }
 
     private record Request(BlockPos anchor, long occupancyRevision, long worldRevision) {}

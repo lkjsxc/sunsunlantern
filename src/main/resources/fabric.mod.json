@@ -3,7 +3,8 @@
   "id": "sunsunlantern",
   "version": "${version}",
   "name": "Sunsun Lantern",
-  "description": "World-space bounced sunlight for Minecraft terrain.",
+  "description": "Warm sunlight, soft bounced light and leaf-dappled shadows for Minecraft, built into the renderer. Works with Sodium and Distant Horizons.",
+  "icon": "assets/sunsunlantern/icon.png",
   "authors": ["lkjsxc"],
   "contact": {
     "sources": "https://github.com/lkjsxc/sunsunlantern",
@@ -11,7 +12,11 @@
   },
   "license": "Apache-2.0",
   "environment": "client",
-  "entrypoints": {"client": ["io.github.lkjsxc.sunsunlantern.LanternClient"]},
+  "entrypoints": {
+    "client": ["io.github.lkjsxc.sunsunlantern.LanternClient"],
+    "modmenu": ["io.github.lkjsxc.sunsunlantern.settings.ModMenuSettings"],
+    "sodium:config_api_user": ["io.github.lkjsxc.sunsunlantern.settings.SodiumSettings"]
+  },
   "mixins": ["sunsunlantern.mixins.json"],
   "depends": {
     "minecraft": "${minecraftVersion}",
