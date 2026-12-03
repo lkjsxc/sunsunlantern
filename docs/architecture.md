@@ -11,9 +11,10 @@ outside the first verification matrix.
 Use the game's existing terrain meshes and material passes on OpenGL and native Vulkan.
 In the 26.3 client, RenderPearl's `GpuDevice` abstracts resource creation and render-pipeline
 compilation across `GlDevice` and `VulkanDevice`. Its public device interface exposes render
-pipelines, with no public compute-pipeline creation. A GPU voxelizer would require additional
+pipelines, with no public compute-pipeline creation in the 26.3 interface. A GPU voxelizer would require additional
 backend work. This slice computes bounded, camera-local one-bounce lighting from client block data
-and writes it into existing terrain vertex lighting. It needs no custom GPU resource or raw GL.
+and writes it into existing terrain vertex lighting. Fresh cavern launches reproduced the effect
+with both backends and both near-terrain renderers. It needs no custom GPU resource or raw GL.
 
 | Route | First-slice boundary | Evidence used for the decision |
 | --- | --- | --- |
@@ -38,7 +39,9 @@ irradiance field off-thread. Find exposed opaque faces, trace donor-to-sun and d
 visibility through loaded voxels, and transfer diffuse energy once. Missing space is treated
 conservatively. Use deterministic samples tied to world cells so a stationary scene has no
 frame-to-frame sampling noise. Use a bounded local field and discard stale results on world
-changes. Restrict mesh rebuilds to affected sections. Add a local config toggle and an in-game
+changes. The client samples six rows per tick across a 48³ volume. Nearby block edits,
+chunk arrivals or unloads, snapped camera movement and daylight changes invalidate the snapshot.
+Only changed face-light sections are scheduled for new meshes. Add a local config toggle and an in-game
 key for paired captures. Limit this slice to full-block receivers and neutral bounce carried by
 the terrain lightmap. Texture albedo, color bleeding, translucent transport and far-field
 lighting need their own representation and tests.
