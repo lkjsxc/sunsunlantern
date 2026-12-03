@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "package": "io.github.lkjsxc.sunsunlanthanum.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "io.github.lkjsxc.sunsunlanthanum.mixin.RendererMixins",
+  "client": ["ClientLevelMixin", "VanillaTerrainMixin", "IndigoTerrainMixin", "SodiumTerrainMixin"],
+  "injectors": {"defaultRequire": 1}
+}
