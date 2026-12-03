@@ -23,7 +23,7 @@ the bounce effect.
 | Fabric with the stock renderer | Apply to near opaque terrain when section meshes are built. | The 26.3 client builds that terrain through `SectionCompiler` and `ModelBlockRenderer`. |
 | Fabric with Sodium 0.9.2 | Apply the same field in Sodium's near-terrain mesher. Load its hook only when Sodium is installed. | The pinned jar uses its own `ChunkBuilderMeshingTask` and `BlockRenderer`, bypassing the stock terrain mesher. |
 | Sodium + Iris 1.11.7 | Detect the installation, log the decision once and leave the effect off. | Iris's jar patches Sodium's block renderer, chunk vertex format and chunk shader path. Its pinned OpenGL route has loaded in the earlier software harness. |
-| Distant Horizons 3.3.4 | Allow its own rendering. Sample only loaded, full-resolution chunks. | The pinned DH jar has its own LOD rendering path and light-texture hooks. Prior launches displayed far terrain on GL and Vulkan. |
+| Distant Horizons 3.3.4 | Share daytime haze with its Blaze3D renderer. Sample only loaded, full-resolution chunks for lighting. | The pinned DH jar keeps its own LOD colour, depth and lighting. |
 | Voxy 0.2.20-beta | Allow supported GL routes. Sample only loaded, full-resolution chunks. | Voxy has its own LOD mesh pipeline and shader interface. Prior runs passed on GL 4.6 via Mesa Zink. That jar rejects native Vulkan and failed on llvmpipe GL 4.5. |
 | Vitrail 0.13.0-beta | Detect the installation, log the decision once and leave the effect off. | Its jar patches Sodium's block renderer, chunk format and renderer initialization. The pinned Vulkan path has loaded with DH in the earlier harness. |
 
@@ -91,6 +91,25 @@ a worker solve, client remesh scheduling and a stock or Sodium mesh job. On 26.3
 records world render starts and durations. The event is disabled by default. The `sections`
 field counts dirty requests for remesh events. The mesh events measure complete jobs, including
 vanilla or Sodium work that would run with bounce disabled.
+
+## Daytime atmosphere
+
+The 26.3 sky pass draws the atmosphere behind the sun, moon and stars, using the world
+projection including camera bob. Its daylight direction and colour curve come from
+the existing direct-light shader. Rain and thunder desaturate the sky and increase
+extinction. Tint applies to the game's cloud faces after they are shaded by face and
+uses their existing mesh, opacity and transparency passes.
+
+The same haze calculation uses camera-relative positions from near opaque depth and
+from the Distant Horizons 3.3.4 Blaze3D depth before its colour composite. Near
+terrain shares its opaque pass with direct light when both effects are active. Haze
+starts at 24 blocks and weights density by altitude along the ray. It preserves
+target alpha so the LOD fade can blend the two renderers as usual. The Distant
+Horizons adapter replaces its fog during Lantern daylight frames. The pack retains
+vanilla clouds and selects the Blaze3D LOD engine.
+Existing skylight at the camera fades the atmosphere under cover and preserves
+enclosed caves. Night and non-Overworld dimensions use the game's atmosphere. Near translucent
+materials draw after the near haze, and water keeps its existing lighting.
 
 ## Direction
 

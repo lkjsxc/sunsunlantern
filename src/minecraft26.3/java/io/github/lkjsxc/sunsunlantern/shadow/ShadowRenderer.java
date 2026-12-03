@@ -14,6 +14,7 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
@@ -24,23 +25,8 @@ import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 
 public final class ShadowRenderer {
-    public static final RenderPipeline PIPELINE = RenderPipeline.builder()
-        .withLocation(Identifier.fromNamespaceAndPath("sunsunlantern", "pipeline/sun_shadow"))
-        .withVertexShader(Identifier.fromNamespaceAndPath("sunsunlantern", "core/sun_shadow"))
-        .withFragmentShader(Identifier.fromNamespaceAndPath("sunsunlantern", "core/sun_shadow"))
-        .withBindGroupLayout(BindGroupLayout.builder()
-            .withUniform("Projection", UniformType.UNIFORM_BUFFER)
-            .withUniform("ShadowFrame", UniformType.UNIFORM_BUFFER)
-            .withUniform("SceneColor", UniformType.COMBINED_IMAGE_SAMPLER)
-            .withUniform("SceneDepth", UniformType.COMBINED_IMAGE_SAMPLER)
-            .withUniform("WorldBlocks", UniformType.COMBINED_IMAGE_SAMPLER)
-            .build())
-        .withColorTargetState(new ColorTargetState(
-            Optional.empty(),
-            GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_COLOR))
-        .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-        .withCull(false)
-        .build();
+    public static final RenderPipeline PIPELINE = pipeline("sun_shadow", false);
+    public static final RenderPipeline ATMOSPHERE_PIPELINE = pipeline("sun_shadow_haze", true);
 
     private static final int FRAME_BYTES = 128;
     private static GpuTexture sceneColor;
@@ -50,6 +36,30 @@ public final class ShadowRenderer {
 
     private ShadowRenderer() {}
 
+    private static RenderPipeline pipeline(String name, boolean atmosphere) {
+        var shader = Identifier.fromNamespaceAndPath("sunsunlantern", "core/sun_shadow");
+        var builder = RenderPipeline.builder()
+            .withLocation(Identifier.fromNamespaceAndPath("sunsunlantern", "pipeline/" + name))
+            .withVertexShader(shader)
+            .withFragmentShader(shader)
+            .withBindGroupLayout(BindGroupLayout.builder()
+                .withUniform("Projection", UniformType.UNIFORM_BUFFER)
+                .withUniform("ShadowFrame", UniformType.UNIFORM_BUFFER)
+                .withUniform("SceneColor", UniformType.COMBINED_IMAGE_SAMPLER)
+                .withUniform("SceneDepth", UniformType.COMBINED_IMAGE_SAMPLER)
+                .withUniform("WorldBlocks", UniformType.COMBINED_IMAGE_SAMPLER)
+                .build())
+            .withColorTargetState(new ColorTargetState(Optional.empty(),
+                GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_COLOR))
+            .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+            .withCull(false);
+        if (atmosphere) {
+            builder.withShaderDefine("LANTERN_HAZE")
+                .withBindGroupLayout(AtmosphereRenderer.FRAME_LAYOUT);
+        }
+        return builder.build();
+    }
+
     public static boolean shouldDraw(LevelRenderState state) {
         var volume = ShadowClient.activeVolume();
         return volume != null && state.cameraRenderState.fogType == FogType.NONE
@@ -57,12 +67,14 @@ public final class ShadowRenderer {
             && RenderSystem.getCompiledPipelineNullable(PIPELINE) != null;
     }
 
-    public static void draw(LevelRenderState state, RenderTarget target) {
+    public static boolean draw(LevelRenderState state, RenderTarget target) {
         var volume = ShadowClient.activeVolume();
         var origin = volume.origin();
         var camera = state.cameraRenderState;
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
+        var atmosphere = AtmosphereRenderer.active()
+            ? RenderSystem.getCompiledPipelineNullable(ATMOSPHERE_PIPELINE) : null;
         if (atlas == null) {
             int tile = ShadowVolume.TILE_SIZE;
             atlas = device.createTexture("Sunsun Lantern world occupancy",
@@ -97,7 +109,12 @@ public final class ShadowRenderer {
             var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             try (var pass = encoder.createRenderPass(() -> "Sunsun Lantern direct sunlight",
                 target.getColorTextureView(), Optional.empty())) {
-                pass.setPipeline(RenderSystem.getCompiledPipeline(PIPELINE));
+                if (atmosphere == null) {
+                    pass.setPipeline(RenderSystem.getCompiledPipeline(PIPELINE));
+                } else {
+                    pass.setPipeline(atmosphere);
+                    AtmosphereRenderer.bind(pass);
+                }
                 pass.setUniform("Projection", RenderSystem.getProjectionMatrixBuffer());
                 pass.setUniform("ShadowFrame", frame);
                 pass.setUniform("SceneColor", sceneColorView, nearest);
@@ -106,6 +123,7 @@ public final class ShadowRenderer {
                 pass.draw(3, 1, 0, 0);
             }
         }
+        return atmosphere != null;
     }
 
     private static void copySceneColor(CommandEncoder encoder, RenderTarget target) {

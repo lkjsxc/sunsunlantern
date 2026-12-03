@@ -8,6 +8,7 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
+import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -37,7 +38,7 @@ abstract class ShadowPassMixin {
     private void lantern$deferClassicTransparency(LevelRenderer renderer, ChunkSectionsToRender chunks,
         PreparedFrame features, RenderPass pass, Operation<Void> original,
         @Share("lanternClassic") LocalRef<Consumer<RenderPass>> classic) {
-        if (ShadowRenderer.shouldDraw(levelRenderState)) {
+        if (AtmosphereRenderer.active() || ShadowRenderer.shouldDraw(levelRenderState)) {
             // Depth becomes shader-readable when the opaque pass closes.
             classic.set(next -> original.call(renderer, chunks, features, next));
         } else {
@@ -50,11 +51,15 @@ abstract class ShadowPassMixin {
     private void lantern$drawShadows(GpuBufferSlice fog, boolean oit, ChunkSectionsToRender chunks,
         PreparedFrame features, boolean gizmos, boolean crosshair, CallbackInfo callback,
         @Share("lanternClassic") LocalRef<Consumer<RenderPass>> classic) {
-        if (classic.get() == null && !(oit && ShadowRenderer.shouldDraw(levelRenderState))) {
+        boolean drawShadows = ShadowRenderer.shouldDraw(levelRenderState);
+        if (classic.get() == null && !AtmosphereRenderer.active() && !(oit && drawShadows)) {
             return;
         }
         RenderTarget target = targets.main.get();
-        ShadowRenderer.draw(levelRenderState, target);
+        boolean shadedHaze = drawShadows && ShadowRenderer.draw(levelRenderState, target);
+        if (!shadedHaze) {
+            AtmosphereRenderer.drawHaze(target.getColorTextureView(), target.getDepthTextureView());
+        }
         if (classic.get() != null) {
             try (var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                 () -> "Classic terrain transparency", target.getColorTextureView(), Optional.empty(),

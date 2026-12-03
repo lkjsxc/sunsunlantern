@@ -41,6 +41,9 @@ dependencies {
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric.api}+${minecraftVersion}"
     compileOnly "maven.modrinth:sodium:mc${minecraftVersion}-0.9.2-fabric"
     compileOnly("com.terraformersmc:modmenu:${fabric.modMenu}") { transitive = false }
+    if (minecraftVersion == '26.3') {
+        compileOnly "maven.modrinth:distanthorizons:TGgEbP9A"
+    }
 
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'

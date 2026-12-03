@@ -29,8 +29,13 @@ on 26.3. You can assign optional shortcuts for bounced sunlight and the settings
 the **Sunsun Lantern** Controls category. Try bounce on a shaded rock face near a sunlit
 opening and allow a moment for terrain meshes to rebuild.
 
-Sodium is optional. An installation of Iris or Vitrail disables both Lantern effects.
-Distant terrain keeps its own lighting.
+Minecraft 26.3 also has a daytime atmosphere with a blue zenith, a directional sunset,
+height-dependent distance haze and tinted block clouds. Distant Horizons 3.3.4 shares
+the haze when its Blaze3D rendering engine is selected. The pack selects this engine
+and uses the game's clouds.
+
+Sodium is optional. An installation of Iris or Vitrail gives the shader-pack renderer
+control of lighting and atmosphere. The 26.2 jar provides bounced sunlight.
 
 The effect covers nearby opaque Overworld terrain, using a short bounce distance and neutral
 material reflectance. The mod bakes daylight-averaged bounce visibility into smooth skylight

@@ -3,6 +3,10 @@
   "package": "io.github.lkjsxc.sunsunlantern.mixin",
   "compatibilityLevel": "JAVA_25",
   "plugin": "io.github.lkjsxc.sunsunlantern.mixin.RendererMixins",
-  "client": ["ShadowPipelineMixin", "ShadowPassMixin", "ShadowBlocksMixin", "ShadowSkylightMixin", "ShadowFrameTimingMixin"],
+  "client": [
+    "ShadowPipelineMixin", "ShadowPassMixin", "ShadowBlocksMixin", "ShadowSkylightMixin", "ShadowFrameTimingMixin",
+    "AtmosphereFrameMixin", "AtmosphereSkyMixin", "AtmosphereCloudMixin",
+    "DistantHorizonsAtmosphereMixin", "DistantHorizonsFogMixin"
+  ],
   "injectors": {"defaultRequire": 1}
 }

@@ -18,7 +18,8 @@ Open the settings from Video Settings → Sunsun Lantern or from Configure in Mo
 Direct sunlight, sun shadows and bounced sunlight are on by default. Press **J** to compare
 direct sunlight and shadows near a tree or building. Use the settings screen to compare bounced
 sunlight near a sunlit cave opening. Allow terrain to rebuild when toggling bounce. Distant Horizons
-supplies far terrain.
+supplies far terrain and shares the daytime haze with nearby terrain. The pack uses the
+game's block clouds.
 
 ## Downloads and licences
 

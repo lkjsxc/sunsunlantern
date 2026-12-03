@@ -3,3 +3,5 @@ preferredGraphicsBackend:"vulkan"
 graphicsPreset:"custom"
 renderDistance:8
 simulationDistance:5
+renderClouds:"true"
+improvedTransparency:false

@@ -3,7 +3,7 @@
   "game": "minecraft",
   "versionId": "0.1.0-alpha.5",
   "name": "Sunsun Lantern Pack",
-  "summary": "Sun shadows, bounced sunlight and distant terrain for Minecraft Java.",
+  "summary": "Daytime atmosphere, sun shadows, bounced sunlight and distant terrain for Minecraft Java.",
   "dependencies": {
     "minecraft": "26.3",
     "fabric-loader": "0.20.1"

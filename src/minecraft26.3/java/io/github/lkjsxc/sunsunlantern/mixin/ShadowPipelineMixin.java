@@ -1,6 +1,8 @@
 package io.github.lkjsxc.sunsunlantern.mixin;
 
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
+import io.github.lkjsxc.sunsunlantern.atmosphere.CloudTintPipelines;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
 import net.minecraft.client.renderer.RenderPipelines;
 import org.spongepowered.asm.mixin.Mixin;
@@ -19,5 +21,10 @@ abstract class ShadowPipelineMixin {
     @Inject(method = "<clinit>", at = @At("RETURN"))
     private static void lantern$registerShadowPipeline(CallbackInfo callback) {
         register(ShadowRenderer.PIPELINE);
+        register(ShadowRenderer.ATMOSPHERE_PIPELINE);
+        register(AtmosphereRenderer.SKY);
+        register(AtmosphereRenderer.OPAQUE_SKY);
+        register(AtmosphereRenderer.HAZE);
+        CloudTintPipelines.register(ShadowPipelineMixin::register);
     }
 }

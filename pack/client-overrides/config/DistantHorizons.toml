@@ -1,5 +1,14 @@
 [client.advanced.autoUpdater]
 enableAutoUpdater = false
 
+[client.advanced.graphics]
+overrideVanillaGraphicsSettings = false
+
+[client.advanced.graphics.experimental]
+renderingEngine = "BLAZE_3D"
+
+[client.advanced.graphics.genericRendering]
+enableCloudRendering = false
+
 [client.advanced.graphics.quality]
 lodChunkRenderDistanceRadius = 24

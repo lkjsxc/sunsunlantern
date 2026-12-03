@@ -2,6 +2,11 @@
 #extension GL_ARB_separate_shader_objects : require
 
 #include <sunsunlantern:shadow_frame.glsl>
+#ifdef LANTERN_HAZE
+#include <sunsunlantern:atmosphere.glsl>
+#else
+#include <sunsunlantern:sun_light.glsl>
+#endif
 
 uniform sampler2D SceneColor;
 uniform sampler2D SceneDepth;
@@ -9,6 +14,9 @@ uniform sampler2D WorldBlocks;
 
 layout(location = 0) in vec2 clipXY;
 layout(location = 1) flat in mat4 clipToWorld;
+#ifdef LANTERN_HAZE
+layout(location = 5) flat in mat3 skyPalette;
+#endif
 layout(location = 0) out vec4 fragColor;
 
 const ivec3 SECTION_COUNTS = ivec3(8, 6, 8);
@@ -163,22 +171,7 @@ vec2 trace(vec3 start, vec3 direction) {
     return vec2(solid, (1.0 - solid) * canopy);
 }
 
-void main() {
-    ivec2 pixel = ivec2(gl_FragCoord.xy);
-    float depth = texelFetch(SceneDepth, pixel, 0).r;
-    if (depth == 0.0) {
-        discard;
-    }
-#ifndef RENDERPEARL_DEPTH_IS_ZERO_TO_ONE
-    depth = depth * 2.0 - 1.0;
-#endif
-    vec4 relative = clipToWorld * vec4(clipXY, depth, 1.0);
-    vec3 fromCamera = relative.xyz / relative.w;
-    float range = length(fromCamera);
-    if (range > 52.0) {
-        discard;
-    }
-
+bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
     vec3 surface = CameraInVolume.xyz + fromCamera;
     vec3 fromBoundary = abs(surface - round(surface));
     vec3 axis = vec3(0, 0, 1);
@@ -189,20 +182,20 @@ void main() {
     }
     float distanceToFace = dot(axis, fromBoundary);
     if (distanceToFace > 0.018) {
-        discard;
+        return false;
     }
     vec3 normal = axis * sign(dot(axis, -fromCamera));
     vec3 start = surface + normal * 0.025;
     ivec3 receiver = ivec3(floor(surface - normal * 0.025));
     ivec3 outside = ivec3(floor(start));
     if (!inVolume(receiver) || !inVolume(outside) || (voxel(receiver) & MATERIAL_MASK) != OPAQUE) {
-        discard;
+        return false;
     }
 
     float sky = float(voxel(outside) >> 4);
     float exposure = smoothstep(8.0, 14.0, sky);
     if (exposure == 0.0) {
-        discard;
+        return false;
     }
 
     vec3 sun = SunDirectionStrength.xyz;
@@ -237,17 +230,41 @@ void main() {
     vec3 leafTint = mix(vec3(0.64, 0.59, 0.51), vec3(1.08, 0.96, 0.73), axis.y);
     vec3 skyFill = terrain * (1.0 - 0.42 * amount * (faceShade * shadeTint + leafShade * leafTint));
 
-    float midday = smoothstep(0.93, 1.0, sun.y);
-    float daylight = smoothstep(0.08, 0.64, sun.y);
-    vec3 warmDaylight = mix(vec3(1.0, 0.62, 0.34), vec3(1.0, 0.94, 0.68), daylight);
-    // Lower the gain near zenith and keep a warm bias as the green channel approaches its shoulder.
-    vec3 overheadDaylight = mix(warmDaylight, vec3(0.76, 0.75, 0.50), midday);
-    float aboveSunset = smoothstep(0.35, 0.57, sun.y);
-    vec3 sunLight = mix(vec3(1.45, 0.57, 0.05), overheadDaylight, aboveSunset);
-    vec3 gain = 2.05 * incidence * sunLight;
+    vec3 gain = 2.05 * incidence * lanternSunLight(sun.y);
 
     // A quadratic shoulder keeps the slope at white, preserving bright texture levels.
     vec3 headroom = 1.0 - terrain;
     vec3 direct = terrain * headroom * headroom * gain;
-    fragColor = vec4(skyFill + direct * amount * visibility, 0.0);
+    color = skyFill + direct * amount * visibility;
+    return true;
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    float depth = texelFetch(SceneDepth, pixel, 0).r;
+    if (depth == 0.0) {
+        discard;
+    }
+#ifndef RENDERPEARL_DEPTH_IS_ZERO_TO_ONE
+    depth = depth * 2.0 - 1.0;
+#endif
+    vec4 relative = clipToWorld * vec4(clipXY, depth, 1.0);
+    vec3 fromCamera = relative.xyz / relative.w;
+    float range = length(fromCamera);
+    vec3 color;
+    bool shaded = range <= 52.0 && shadeSurface(fromCamera, range, pixel, color);
+#ifdef LANTERN_HAZE
+    if (range > 24.0) {
+        if (!shaded) {
+            color = texelFetch(SceneColor, pixel, 0).rgb;
+        }
+        vec4 haze = lanternHazeOverlay(fromCamera, range, skyPalette);
+        fragColor = vec4(mix(color, haze.rgb, haze.a), 0.0);
+        return;
+    }
+#endif
+    if (!shaded) {
+        discard;
+    }
+    fragColor = vec4(color, 0.0);
 }

@@ -14,6 +14,12 @@ public final class RendererMixins implements IMixinConfigPlugin {
         if (loader.isModLoaded("iris") || loader.isModLoaded("vitrail")) {
             return false;
         }
+        if (mixinClassName.endsWith(".DistantHorizonsAtmosphereMixin")
+            || mixinClassName.endsWith(".DistantHorizonsFogMixin")) {
+            return loader.getModContainer("distanthorizons")
+                .map(mod -> mod.getMetadata().getVersion().getFriendlyString().equals("3.3.4"))
+                .orElse(false);
+        }
         if (mixinClassName.endsWith(".SodiumTerrainMixin") || mixinClassName.endsWith(".SodiumMeshTimingMixin")) {
             return loader.isModLoaded("sodium");
         }

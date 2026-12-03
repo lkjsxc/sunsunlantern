@@ -1,0 +1,172 @@
+package io.github.lkjsxc.sunsunlantern.atmosphere;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.BlendFactor;
+import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.UniformType;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+import io.github.lkjsxc.sunsunlantern.LanternClient;
+import java.util.Optional;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.material.FogType;
+import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
+import org.lwjgl.system.MemoryStack;
+
+public final class AtmosphereRenderer {
+    static final String UNIFORM = "LanternAtmosphere";
+    public static final BindGroupLayout FRAME_LAYOUT = BindGroupLayout.builder()
+        .withUniform(UNIFORM, UniformType.UNIFORM_BUFFER)
+        .build();
+    public static final RenderPipeline SKY = pipeline("sky", true, false);
+    public static final RenderPipeline OPAQUE_SKY = pipeline("opaque_sky", true, true);
+    public static final RenderPipeline HAZE = pipeline("haze", false, false);
+
+    private static final Matrix4f NEAR_CLIP_TO_WORLD = new Matrix4f();
+    private static float sunX;
+    private static float sunY;
+    private static float daylight;
+    private static float cameraHeight;
+    private static float weather;
+    private static GpuBufferSlice nearFrame;
+    private static boolean logged;
+    private static boolean loggedDistant;
+
+    private AtmosphereRenderer() {}
+
+    private static RenderPipeline pipeline(String name, boolean sky, boolean opaque) {
+        var shader = Identifier.fromNamespaceAndPath("sunsunlantern", "core/atmosphere");
+        var blend = opaque ? Optional.<BlendFunction>empty()
+            : Optional.of(new BlendFunction(BlendFactor.SRC_ALPHA, BlendFactor.ONE_MINUS_SRC_ALPHA));
+        var builder = RenderPipeline.builder()
+            .withLocation(Identifier.fromNamespaceAndPath("sunsunlantern", "pipeline/" + name))
+            .withVertexShader(shader)
+            .withFragmentShader(shader)
+            .withBindGroupLayout(FRAME_LAYOUT)
+            .withColorTargetState(new ColorTargetState(blend, GpuFormat.RGBA8_UNORM,
+                opaque ? ColorTargetState.WRITE_ALL : ColorTargetState.WRITE_COLOR))
+            .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+            .withCull(false);
+        if (sky) {
+            builder.withShaderDefine("LANTERN_SKY")
+                .withDepthStencilState(Optional.ofNullable(RenderPipelines.SKY.getDepthStencilState()));
+        } else {
+            builder.withBindGroupLayout(BindGroupLayout.builder()
+                .withUniform("AtmosphereDepth", UniformType.COMBINED_IMAGE_SAMPLER)
+                .build());
+        }
+        return builder.build();
+    }
+
+    public static void begin(LevelRenderState state, Matrix4fc projection, boolean drawSky) {
+        var mc = Minecraft.getInstance();
+        var camera = state.cameraRenderState;
+        if (!drawSky || mc.level == null || mc.level.dimension() != Level.OVERWORLD
+            || state.renderWireframeTerrain || camera.fogType != FogType.NONE
+            || (mc.getCameraEntity() instanceof LivingEntity living
+                && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS)))) {
+            return;
+        }
+        float angle = state.skyRenderState.sunAngle;
+        sunY = Mth.cos(angle);
+        int skyLight = mc.level.getBrightness(LightLayer.SKY, camera.blockPos);
+        if (sunY <= 0.0f || skyLight <= 6 || RenderSystem.getCompiledPipelineNullable(SKY) == null
+            || RenderSystem.getCompiledPipelineNullable(HAZE) == null) {
+            return;
+        }
+        sunX = -Mth.sin(angle);
+        float openAir = Mth.smoothstep(Mth.clamp((skyLight - 6) / 6.0f, 0.0f, 1.0f));
+        daylight = openAir * Mth.smoothstep(Mth.clamp(sunY / 0.14f, 0.0f, 1.0f));
+        cameraHeight = (float) camera.pos.y;
+        float rain = 1.0f - state.skyRenderState.rainBrightness;
+        weather = Mth.clamp(rain * 0.75f + mc.level.getThunderLevel(state.worldPartialTicks) * 0.25f, 0.0f, 1.0f);
+        projection.mul(camera.viewRotationMatrix, NEAR_CLIP_TO_WORLD).invert();
+        var device = RenderSystem.getDevice();
+        nearFrame = upload(device.createCommandEncoder(), NEAR_CLIP_TO_WORLD,
+            camera.fogData.renderDistanceStart, camera.fogData.renderDistanceEnd);
+        if (!logged) {
+            logged = true;
+            LanternClient.LOGGER.info("Atmosphere pass ready on {}", device.getDeviceInfo().backendName());
+        }
+    }
+
+    public static void end() {
+        nearFrame = null;
+    }
+
+    public static boolean active() {
+        return nearFrame != null;
+    }
+
+    public static boolean replacesSky() {
+        return active() && daylight == 1.0f && RenderSystem.getCompiledPipelineNullable(OPAQUE_SKY) != null;
+    }
+
+    public static void drawSky(RenderPass pass) {
+        if (!active()) {
+            return;
+        }
+        pass.setPipeline(RenderSystem.getCompiledPipeline(replacesSky() ? OPAQUE_SKY : SKY));
+        bind(pass);
+        pass.draw(3, 1, 0, 0);
+    }
+
+    public static void bind(RenderPass pass) {
+        pass.setUniform(UNIFORM, nearFrame);
+    }
+
+    public static void drawHaze(GpuTextureView color, GpuTextureView depth) {
+        if (active()) {
+            drawHaze(RenderSystem.getDevice().createCommandEncoder(), color, depth, nearFrame);
+        }
+    }
+
+    public static void drawDistantHaze(GpuTextureView color, GpuTextureView depth, Matrix4fc clipToWorld) {
+        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        drawHaze(encoder, color, depth, upload(encoder, clipToWorld, Float.MAX_VALUE, Float.MAX_VALUE));
+        if (!loggedDistant) {
+            loggedDistant = true;
+            LanternClient.LOGGER.info("Atmosphere applied to Distant Horizons terrain");
+        }
+    }
+
+    private static void drawHaze(CommandEncoder encoder, GpuTextureView color, GpuTextureView depth,
+        GpuBufferSlice frame) {
+        try (var pass = encoder.createRenderPass(() -> "Sunsun Lantern aerial perspective", color, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(HAZE));
+            pass.setUniform(UNIFORM, frame);
+            pass.setUniform("AtmosphereDepth", depth, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
+            pass.draw(3, 1, 0, 0);
+        }
+    }
+
+    private static GpuBufferSlice upload(CommandEncoder encoder, Matrix4fc clipToWorld, float fogStart, float fogEnd) {
+        try (var stack = MemoryStack.stackPush()) {
+            var bytes = stack.malloc(96);
+            clipToWorld.get(bytes);
+            bytes.position(64);
+            bytes.putFloat(sunX).putFloat(sunY).putFloat(0).putFloat(daylight);
+            bytes.putFloat(cameraHeight).putFloat(weather).putFloat(fogStart).putFloat(fogEnd).flip();
+            return encoder.transientMemory().uploadGpu(bytes,
+                RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
+        }
+    }
+}
