@@ -1,4 +1,4 @@
-package io.github.lkjsxc.sunsunlanthanum.mixin;
+package io.github.lkjsxc.sunsunlantern.mixin;
 
 import java.util.List;
 import java.util.Set;

@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "id": "sunsunlanthanum",
+  "id": "sunsunlantern",
   "version": "${version}",
-  "name": "Sunsun Lanthanum",
+  "name": "Sunsun Lantern",
   "description": "World-space bounced sunlight for Minecraft terrain.",
   "authors": ["lkjsxc"],
   "contact": {
-    "sources": "https://github.com/lkjsxc/sunsunlanthanum",
-    "issues": "https://github.com/lkjsxc/sunsunlanthanum/issues"
+    "sources": "https://github.com/lkjsxc/sunsunlantern",
+    "issues": "https://github.com/lkjsxc/sunsunlantern/issues"
   },
   "license": "Apache-2.0",
   "environment": "client",
-  "entrypoints": {"client": ["io.github.lkjsxc.sunsunlanthanum.LanthanumClient"]},
-  "mixins": ["sunsunlanthanum.mixins.json"],
+  "entrypoints": {"client": ["io.github.lkjsxc.sunsunlantern.LanternClient"]},
+  "mixins": ["sunsunlantern.mixins.json"],
   "depends": {
     "minecraft": "26.3",
     "java": ">=25",

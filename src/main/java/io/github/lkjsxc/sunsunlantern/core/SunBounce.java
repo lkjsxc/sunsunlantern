@@ -1,4 +1,4 @@
-package io.github.lkjsxc.sunsunlanthanum.core;
+package io.github.lkjsxc.sunsunlantern.core;
 
 import java.util.ArrayList;
 import java.util.List;

@@ -1,4 +1,4 @@
-package io.github.lkjsxc.sunsunlanthanum.core;
+package io.github.lkjsxc.sunsunlantern.core;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;

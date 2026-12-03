@@ -1,4 +1,4 @@
-package io.github.lkjsxc.sunsunlanthanum.core;
+package io.github.lkjsxc.sunsunlantern.core;
 
 /** Local terrain occupancy with a wider, per-column horizon for sun rays. */
 public final class VoxelVolume {

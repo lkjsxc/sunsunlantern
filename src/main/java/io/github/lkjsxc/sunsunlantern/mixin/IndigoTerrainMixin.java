@@ -1,6 +1,6 @@
-package io.github.lkjsxc.sunsunlanthanum.mixin;
+package io.github.lkjsxc.sunsunlantern.mixin;
 
-import io.github.lkjsxc.sunsunlanthanum.LanthanumClient;
+import io.github.lkjsxc.sunsunlantern.LanternClient;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.MutableQuadView;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
@@ -19,14 +19,14 @@ abstract class IndigoTerrainMixin {
     @Shadow private BlockState blockState;
 
     @Inject(method = "transform", at = @At("RETURN"))
-    private void lanthanum$applyBounce(MutableQuadView quad, CallbackInfoReturnable<Boolean> callback) {
+    private void lantern$applyBounce(MutableQuadView quad, CallbackInfoReturnable<Boolean> callback) {
         if (!callback.getReturnValueZ() || quad.emissive() || !(level instanceof RenderSectionRegion)) {
             return;
         }
-        int bounce = LanthanumClient.faceLight(pos, blockState, quad.lightFace());
+        int bounce = LanternClient.faceLight(pos, blockState, quad.lightFace());
         if (bounce != 0) {
             for (int vertex = 0; vertex < 4; vertex++) {
-                quad.lightmap(vertex, LanthanumClient.applyLight(quad.lightmap(vertex), bounce));
+                quad.lightmap(vertex, LanternClient.applyLight(quad.lightmap(vertex), bounce));
             }
         }
     }

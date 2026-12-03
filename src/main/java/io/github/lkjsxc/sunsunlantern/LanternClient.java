@@ -1,7 +1,7 @@
-package io.github.lkjsxc.sunsunlanthanum;
+package io.github.lkjsxc.sunsunlantern;
 
 import com.mojang.blaze3d.platform.InputConstants;
-import io.github.lkjsxc.sunsunlanthanum.core.VoxelVolume;
+import io.github.lkjsxc.sunsunlantern.core.VoxelVolume;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -30,17 +30,17 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public final class LanthanumClient implements ClientModInitializer {
-    public static final Logger LOGGER = LoggerFactory.getLogger("Sunsun Lanthanum");
+public final class LanternClient implements ClientModInitializer {
+    public static final Logger LOGGER = LoggerFactory.getLogger("Sunsun Lantern");
 
     private static final int ANCHOR_STEP = 8;
     private static final int ANGLE_STEP = 4;
     private static final int RAIN_STEPS = 4;
     private static volatile TerrainField lighting = TerrainField.EMPTY;
-    private static LanthanumClient instance;
+    private static LanternClient instance;
 
     private final Executor worker = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "Sunsun Lanthanum lighting");
+        Thread thread = new Thread(task, "Sunsun Lantern lighting");
         thread.setDaemon(true);
         return thread;
     });
@@ -65,11 +65,11 @@ public final class LanthanumClient implements ClientModInitializer {
             return;
         }
 
-        config = loader.getConfigDir().resolve("sunsunlanthanum.properties");
+        config = loader.getConfigDir().resolve("sunsunlantern.properties");
         enabled = readEnabled();
         instance = this;
         toggle = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-            "key.sunsunlanthanum.toggle", InputConstants.KEY_B, KeyMapping.Category.MISC));
+            "key.sunsunlantern.toggle", InputConstants.KEY_B, KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
@@ -104,7 +104,7 @@ public final class LanthanumClient implements ClientModInitializer {
             enabled = !enabled;
             writeEnabled();
             reset(client, world, true);
-            String key = enabled ? "message.sunsunlanthanum.on" : "message.sunsunlanthanum.off";
+            String key = enabled ? "message.sunsunlantern.on" : "message.sunsunlantern.off";
             if (client.player != null) {
                 client.player.sendOverlayMessage(Component.translatable(key));
             }

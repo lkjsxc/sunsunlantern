@@ -1,4 +1,4 @@
-# Sunsun Lanthanum
+# Sunsun Lantern
 
 - Keep the client terrain integration separate from the loader-independent lighting calculation.
 - Run `gradle --no-daemon build` on JDK 25. It compiles the mod, runs the transport tests and packages LICENSE and NOTICE.

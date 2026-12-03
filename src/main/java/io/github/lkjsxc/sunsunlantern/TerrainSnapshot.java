@@ -1,7 +1,7 @@
-package io.github.lkjsxc.sunsunlanthanum;
+package io.github.lkjsxc.sunsunlantern;
 
-import io.github.lkjsxc.sunsunlanthanum.core.SunBounce;
-import io.github.lkjsxc.sunsunlanthanum.core.VoxelVolume;
+import io.github.lkjsxc.sunsunlantern.core.SunBounce;
+import io.github.lkjsxc.sunsunlantern.core.VoxelVolume;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.chunk.LevelChunk;

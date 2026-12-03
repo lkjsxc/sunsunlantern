@@ -1,6 +1,6 @@
-package io.github.lkjsxc.sunsunlanthanum.mixin;
+package io.github.lkjsxc.sunsunlantern.mixin;
 
-import io.github.lkjsxc.sunsunlanthanum.LanthanumClient;
+import io.github.lkjsxc.sunsunlantern.LanternClient;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
@@ -12,10 +12,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(ClientLevel.class)
 abstract class ClientLevelMixin {
     @Inject(method = "setBlock", at = @At("RETURN"))
-    private void lanthanum$onBlockChanged(BlockPos pos, BlockState state, int flags, int recursionLimit,
+    private void lantern$onBlockChanged(BlockPos pos, BlockState state, int flags, int recursionLimit,
                                            CallbackInfoReturnable<Boolean> callback) {
         if (callback.getReturnValueZ()) {
-            LanthanumClient.blockChanged((ClientLevel) (Object) this, pos);
+            LanternClient.blockChanged((ClientLevel) (Object) this, pos);
         }
     }
 }

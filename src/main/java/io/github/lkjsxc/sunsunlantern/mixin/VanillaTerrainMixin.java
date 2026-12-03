@@ -1,7 +1,7 @@
-package io.github.lkjsxc.sunsunlanthanum.mixin;
+package io.github.lkjsxc.sunsunlantern.mixin;
 
 import com.mojang.blaze3d.vertex.QuadInstance;
-import io.github.lkjsxc.sunsunlanthanum.LanthanumClient;
+import io.github.lkjsxc.sunsunlantern.LanternClient;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
 import net.minecraft.client.renderer.block.ModelBlockRenderer;
@@ -22,16 +22,16 @@ abstract class VanillaTerrainMixin {
 
     @Inject(method = "putQuadWithTint", at = @At(value = "INVOKE", target =
         "Lnet/minecraft/client/renderer/block/BlockQuadOutput;put(FFFLnet/minecraft/client/resources/model/geometry/BakedQuad;Lcom/mojang/blaze3d/vertex/QuadInstance;)V"))
-    private void lanthanum$applyBounce(BlockQuadOutput output, float x, float y, float z,
+    private void lantern$applyBounce(BlockQuadOutput output, float x, float y, float z,
                                       BlockAndTintGetter level, BlockState state, BlockPos pos,
                                       BakedQuad quad, CallbackInfo callback) {
         if (!(level instanceof RenderSectionRegion)) {
             return;
         }
-        int bounce = LanthanumClient.faceLight(pos, state, quad.direction());
+        int bounce = LanternClient.faceLight(pos, state, quad.direction());
         if (bounce != 0) {
             for (int vertex = 0; vertex < 4; vertex++) {
-                quadInstance.setLightCoords(vertex, LanthanumClient.applyLight(quadInstance.getLightCoords(vertex), bounce));
+                quadInstance.setLightCoords(vertex, LanternClient.applyLight(quadInstance.getLightCoords(vertex), bounce));
             }
         }
     }

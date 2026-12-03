@@ -1,6 +1,6 @@
-package io.github.lkjsxc.sunsunlanthanum;
+package io.github.lkjsxc.sunsunlantern;
 
-import io.github.lkjsxc.sunsunlanthanum.core.SunBounce;
+import io.github.lkjsxc.sunsunlantern.core.SunBounce;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
