@@ -23,11 +23,11 @@ void main() {
     float underside = 1.0 - step(0.75, faceShade);
     float dusk = lanternDusk();
     vec3 gold = mix(vec3(1.0, 0.71, 0.68), lanternSunTint(), 0.28);
-    vec3 topTint = mix(vec3(0.99, 0.97, 0.92), vec3(1.0, 0.90, 0.81), dusk);
+    vec3 topTint = mix(vec3(1.0, 0.99, 0.97), vec3(1.0, 0.90, 0.81), dusk);
     vec3 bottomTint = mix(vec3(0.74, 0.80, 0.87), gold, dusk);
     vec3 sideTint = mix(vec3(0.80, 0.85, 0.92), vec3(0.77, 0.73, 0.87), dusk);
     vec3 tint = mix(mix(sideTint, bottomTint, underside), topTint, top);
-    tint = mix(tint, vec3(0.53, 0.56, 0.60) * (0.6 + 0.4 * faceShade), AtmosphereWeather.y);
+    tint = mix(tint, vec3(0.58, 0.59, 0.61) * (0.6 + 0.4 * faceShade), lanternOvercast());
     vec4 color = vec4(mix(vertexColor.rgb, tint, AtmosphereSun.w),
         vertexColor.a * (1.0 - linear_fog_value(vertexDistance, 0.0, FogCloudsEnd)));
 #ifdef OIT_ACCUMULATE
