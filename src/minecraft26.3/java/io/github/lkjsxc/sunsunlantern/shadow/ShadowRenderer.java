@@ -6,8 +6,6 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
-import com.mojang.renderpearl.api.pipeline.BlendFactor;
-import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
@@ -17,6 +15,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import java.util.Optional;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
@@ -32,17 +31,20 @@ public final class ShadowRenderer {
         .withBindGroupLayout(BindGroupLayout.builder()
             .withUniform("Projection", UniformType.UNIFORM_BUFFER)
             .withUniform("ShadowFrame", UniformType.UNIFORM_BUFFER)
+            .withUniform("SceneColor", UniformType.COMBINED_IMAGE_SAMPLER)
             .withUniform("SceneDepth", UniformType.COMBINED_IMAGE_SAMPLER)
             .withUniform("WorldBlocks", UniformType.COMBINED_IMAGE_SAMPLER)
             .build())
         .withColorTargetState(new ColorTargetState(
-            Optional.of(new BlendFunction(BlendFactor.ZERO, BlendFactor.ONE_MINUS_SRC_COLOR)),
+            Optional.empty(),
             GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_COLOR))
         .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
         .withCull(false)
         .build();
 
     private static final int FRAME_BYTES = 128;
+    private static GpuTexture sceneColor;
+    private static GpuTextureView sceneColorView;
     private static GpuTexture atlas;
     private static GpuTextureView atlasView;
 
@@ -74,6 +76,7 @@ public final class ShadowRenderer {
                 info.backendName(), info.name(), info.driverInfo());
         }
         upload(encoder, volume);
+        copySceneColor(encoder, target);
 
         try (var stack = MemoryStack.stackPush()) {
             var bytes = stack.malloc(FRAME_BYTES);
@@ -92,16 +95,30 @@ public final class ShadowRenderer {
             var frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
                 GpuBuffer.USAGE_UNIFORM);
             var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-            try (var pass = encoder.createRenderPass(() -> "Sunsun Lantern sun shadows",
+            try (var pass = encoder.createRenderPass(() -> "Sunsun Lantern direct sunlight",
                 target.getColorTextureView(), Optional.empty())) {
                 pass.setPipeline(RenderSystem.getCompiledPipeline(PIPELINE));
                 pass.setUniform("Projection", RenderSystem.getProjectionMatrixBuffer());
                 pass.setUniform("ShadowFrame", frame);
+                pass.setUniform("SceneColor", sceneColorView, nearest);
                 pass.setUniform("SceneDepth", target.getDepthTextureView(), nearest);
                 pass.setUniform("WorldBlocks", atlasView, nearest);
                 pass.draw(3, 1, 0, 0);
             }
         }
+    }
+
+    private static void copySceneColor(CommandEncoder encoder, RenderTarget target) {
+        var source = target.getColorTexture();
+        if (sceneColor == null || sceneColor.getWidth(0) != target.width || sceneColor.getHeight(0) != target.height) {
+            closeSceneColor();
+            var device = RenderSystem.getDevice();
+            sceneColor = device.createTexture("Sunsun Lantern opaque scene",
+                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, source.getFormat(),
+                target.width, target.height, 1, 1);
+            sceneColorView = device.createTextureView(sceneColor);
+        }
+        encoder.copyTextureToTexture(source, sceneColor, 0, 0, 0, 0, 0, target.width, target.height);
     }
 
     private static void upload(CommandEncoder encoder, ShadowVolume volume) {
@@ -127,11 +144,22 @@ public final class ShadowRenderer {
 
     private static float strength(LevelRenderState state) {
         float height = Mth.cos(state.skyRenderState.sunAngle);
-        return 0.42f * Mth.smoothstep(Mth.clamp((height - 0.025f) / 0.17f, 0.0f, 1.0f))
-            * state.skyRenderState.rainBrightness;
+        float thunder = Minecraft.getInstance().level.getThunderLevel(state.worldPartialTicks);
+        return Mth.smoothstep(Mth.clamp(height / 0.18f, 0.0f, 1.0f))
+            * state.skyRenderState.rainBrightness * (1.0f - 0.7f * thunder);
+    }
+
+    private static void closeSceneColor() {
+        if (sceneColor != null) {
+            sceneColorView.close();
+            sceneColor.close();
+            sceneColorView = null;
+            sceneColor = null;
+        }
     }
 
     static void close() {
+        closeSceneColor();
         if (atlas != null) {
             atlasView.close();
             atlas.close();

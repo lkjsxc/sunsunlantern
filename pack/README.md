@@ -1,6 +1,6 @@
 # Sunsun Lantern Pack
 
-Download [Sunsun Lantern Pack 0.1.0-alpha.3](https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.3/sunsunlantern-0.1.0-alpha.3.mrpack)
+Download [Sunsun Lantern Pack 0.1.0-alpha.4](https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.4/sunsunlantern-0.1.0-alpha.4.mrpack)
 from GitHub and import the `.mrpack` as a new instance. Use Java 25.
 
 - **Modrinth App** — Choose **Create instance** → **Upload a modpack** and select the file.
@@ -14,8 +14,8 @@ The pack targets Minecraft Java 26.3 with Fabric Loader 0.20.1 and starts with V
 8 chunks of normal render distance and 24 chunks of Distant Horizons render distance.
 The Sunsun Lantern mod was made primarily with generative AI.
 
-Sun shadows and bounced sunlight are on by default. Press **J** to compare sun shadows near
-a tree or building. Press **B** to compare bounced sunlight in a shaded cave near a sunlit
+Direct sunlight, sun shadows and bounced sunlight are on by default. Press **J** to compare
+direct sunlight and shadows near a tree or building. Press **B** to compare bounced sunlight in a shaded cave near a sunlit
 opening. Allow terrain to rebuild when toggling bounce. Distant Horizons supplies far terrain.
 
 ## Downloads and licences
@@ -29,7 +29,7 @@ and SHA-512 hashes, and the default settings.
 | Fabric API | 0.168.0+26.3 | Apache-2.0 | [Modrinth](https://modrinth.com/version/MkVuWdxf) · [Source](https://github.com/FabricMC/fabric-api) |
 | Sodium | 0.9.2 for Fabric 26.3 | PolyForm Shield 1.0.0 | [Modrinth](https://modrinth.com/version/bAZQdGpg) · [Source](https://github.com/CaffeineMC/sodium) |
 | Distant Horizons | 3.3.4 for 26.3 | LGPL-3.0-only | [Modrinth](https://modrinth.com/version/TGgEbP9A) · [Source](https://gitlab.com/distant-horizons-team/distant-horizons) |
-| Sunsun Lantern | 0.1.0-alpha.3 for 26.3 | Apache-2.0 | [GitHub release](https://github.com/lkjsxc/sunsunlantern/releases/tag/v0.1.0-alpha.3) · [Source](https://github.com/lkjsxc/sunsunlantern/tree/v0.1.0-alpha.3) |
+| Sunsun Lantern | 0.1.0-alpha.4 for 26.3 | Apache-2.0 | [GitHub release](https://github.com/lkjsxc/sunsunlantern/releases/tag/v0.1.0-alpha.4) · [Source](https://github.com/lkjsxc/sunsunlantern/tree/v0.1.0-alpha.4) |
 
 The pack's files are available under [Apache-2.0](../LICENSE). See [NOTICE](../NOTICE).
 

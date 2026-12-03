@@ -3,6 +3,7 @@
 
 #include <sunsunlantern:shadow_frame.glsl>
 
+uniform sampler2D SceneColor;
 uniform sampler2D SceneDepth;
 uniform sampler2D WorldBlocks;
 
@@ -66,15 +67,15 @@ float canopyNoise(ivec2 projectedBlock, vec2 subBlock, int frequency) {
     return mix(lower, higher, blend.y);
 }
 
-float canopyCoverage(vec3 start, vec3 sun) {
+float canopyTransmission(vec3 start, vec3 sun) {
     // Project along the sun so openings stay correlated between successive leaf cells.
     float worldHeight = start.y + float(VolumeOrigin.y);
     vec2 projection = start.xz - sun.xz * (worldHeight / max(sun.y, 0.14));
     ivec2 projectedBlock = VolumeOrigin.xz + ivec2(floor(projection));
     vec2 subBlock = fract(projection);
-    float porosity = 0.76 * canopyNoise(projectedBlock, subBlock, 2)
-        + 0.24 * canopyNoise(projectedBlock, subBlock, 5);
-    return mix(0.14, 1.0, smoothstep(0.30, 0.65, porosity));
+    float porosity = canopyNoise(projectedBlock, subBlock, 3);
+    // Dense leaf paths retain diffuse transmission, with brighter flecks at aligned gaps.
+    return mix(0.16, 0.46, smoothstep(0.60, 0.80, porosity));
 }
 
 float rayPhase(vec3 surface, vec3 axis) {
@@ -117,7 +118,7 @@ vec2 trace(vec3 start, vec3 direction) {
     ivec3 lastSection = ivec3(-1);
     float distance = 0.0;
     float solid = 0.0;
-    float canopy = 0.0;
+    float leafPath = 0.0;
     for (int i = 0; i < 96 && distance < TRACE_RANGE && inVolume(cell); ++i) {
         ivec3 section = cell & ~15;
         if (any(notEqual(section, lastSection))) {
@@ -150,8 +151,7 @@ vec2 trace(vec3 start, vec3 direction) {
                     break;
                 }
             } else {
-                float opacity = mix(0.24, 0.55, unitHash(VolumeOrigin.xyz + cell));
-                canopy += (1.0 - canopy) * opacity * hit;
+                leafPath += hit * (exitDistance - distance);
             }
         }
         distance = exitDistance;
@@ -159,11 +159,13 @@ vec2 trace(vec3 start, vec3 direction) {
         cell += stride * ivec3(crossed);
         next += mix(vec3(0), delta, crossed);
     }
+    float canopy = smoothstep(0.03, 1.45, leafPath);
     return vec2(solid, (1.0 - solid) * canopy);
 }
 
 void main() {
-    float depth = texelFetch(SceneDepth, ivec2(gl_FragCoord.xy), 0).r;
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    float depth = texelFetch(SceneDepth, pixel, 0).r;
     if (depth == 0.0) {
         discard;
     }
@@ -204,7 +206,8 @@ void main() {
     }
 
     vec3 sun = SunDirectionStrength.xyz;
-    float sunFacing = smoothstep(0.0, 0.10, dot(normal, sun));
+    float incidence = max(dot(normal, sun), 0.0);
+    float sunFacing = smoothstep(0.0, 0.10, incidence);
     vec2 occlusion = vec2(0);
     if (sunFacing > 0.0) {
         vec3 across = vec3(0, 0, 1);
@@ -219,14 +222,28 @@ void main() {
     }
 
     float faceShade = mix(1.0, occlusion.x, sunFacing);
-    float leafShade = 0.0;
-    if (occlusion.y > 0.0) {
-        leafShade = sunFacing * occlusion.y * canopyCoverage(start, sun);
+    float leafShade = sunFacing * occlusion.y;
+    float transmission = 0.0;
+    if (leafShade > 0.0) {
+        transmission = canopyTransmission(start, sun);
     }
+    float visibility = max(0.0, 1.0 - occlusion.x - occlusion.y * (1.0 - transmission));
     float distanceFade = 1.0 - smoothstep(38.0, 52.0, range);
-    // The blend multiplies the existing terrain color by the remaining light.
-    vec3 loss = faceShade * vec3(1.08, 0.91, 0.64);
-    vec3 leafTint = mix(vec3(0.74, 0.72, 0.67), vec3(1.02, 0.93, 0.78), axis.y);
-    loss += leafShade * leafTint;
-    fragColor = vec4(loss * SunDirectionStrength.w * exposure * distanceFade, 0.0);
+    float amount = SunDirectionStrength.w * exposure * distanceFade;
+    vec3 terrain = texelFetch(SceneColor, pixel, 0).rgb;
+
+    // Retain the game's textured sky and block-light result under the sun term.
+    vec3 shadeTint = vec3(1.08, 0.91, 0.64);
+    vec3 leafTint = mix(vec3(0.64, 0.59, 0.51), vec3(1.08, 0.96, 0.73), axis.y);
+    vec3 skyFill = terrain * (1.0 - 0.42 * amount * (faceShade * shadeTint + leafShade * leafTint));
+
+    // A quadratic shoulder keeps the slope at white, preserving bright texture levels.
+    float midday = smoothstep(0.93, 1.0, sun.y);
+    float daylight = smoothstep(0.08, 0.64, sun.y);
+    vec3 warmWhite = mix(vec3(1.0, 0.94, 0.68), vec3(1.0), midday);
+    vec3 sunColor = mix(vec3(1.0, 0.62, 0.34), warmWhite, daylight);
+    vec3 gain = 2.05 * incidence * sunColor;
+    vec3 headroom = 1.0 - terrain;
+    vec3 direct = terrain * headroom * headroom * gain;
+    fragColor = vec4(skyFill + direct * amount * visibility, 0.0);
 }

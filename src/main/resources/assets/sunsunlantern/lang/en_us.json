@@ -2,7 +2,7 @@
   "key.sunsunlantern.toggle": "Toggle bounced sunlight",
   "message.sunsunlantern.on": "Bounced sunlight on",
   "message.sunsunlantern.off": "Bounced sunlight off",
-  "key.sunsunlantern.shadow_toggle": "Toggle sun shadows",
-  "message.sunsunlantern.shadows_on": "Sun shadows on",
-  "message.sunsunlantern.shadows_off": "Sun shadows off"
+  "key.sunsunlantern.shadow_toggle": "Toggle direct sunlight",
+  "message.sunsunlantern.shadows_on": "Direct sunlight on",
+  "message.sunsunlantern.shadows_off": "Direct sunlight off"
 }

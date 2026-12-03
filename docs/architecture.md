@@ -64,21 +64,25 @@ unloads, block edits and sky-light changes invalidate sections. The client reads
 over several ticks and uploads tiles whose bytes changed. Full opaque blocks stop sunlight.
 Leaf blocks attenuate it, and missing tiles contribute no occlusion.
 
-After the main opaque pass, the shadow shader reconstructs camera-relative position from depth
-and the live projection and view matrices. It identifies full-block faces and traces toward the
-Overworld sun. World-aligned blue-noise phases the ray offsets, and a growing footprint
-smooths grazing contact with exposed voxel edges. Leaf density varies by block, with a
-world-aligned porosity pattern along the sun direction. Faces turned away from the sun retain
-sky fill with full direct-sun loss, and grazing faces transition over the first few degrees.
-The pass multiplies the existing terrain color by the retained light. Leaf shadows apply
-subtler tint and lower contrast on vertical faces. The pass runs before translucent terrain
-and features. Sky light limits the effect in interiors,
-and low sun, rain and receiver range fade its strength. The receiver approximation covers
-full-block faces. Partial blocks, thin cutouts and far terrain need explicit material data for
-accurate coverage.
+After the main opaque pass, copy the opaque color and reconstruct camera-relative positions
+from depth and the live projection and view matrices. The shader identifies full-block faces
+and traces three rays toward the same sun direction the Overworld sky renderer uses.
+World-aligned blue noise phases the samples, and their growing footprint smooths grazing
+hits while keeping contacts sharp. The length of each path through leaves controls its
+transmission. Dense paths transmit around one fifth of the direct light, with occasional
+brighter flecks aligned along the sun direction.
 
-Use **J** to toggle sun shadows on 26.3. The binding is configurable in Controls and persists in
-`config/sunsunlantern-shadows.properties` as `sunShadows=true` or `sunShadows=false`.
+Keep a cool sky fill in shade and add direct sunlight in proportion to face incidence and
+transmission. The color moves from neutral overhead to gold-orange at low elevation. The direct
+term fits smoothly into the remaining color headroom to retain bright texture detail. This
+pass composites from the already lit opaque render target. Its receiver and exposure tests
+limit work to nearby terrain with skylight, and the pass switches off at night. Sun elevation,
+rain, thunder and receiver range fade the effect. Transparent terrain and features draw
+afterward. Partial receivers and the far terrain require their own material data.
+
+Use **J** to toggle direct sunlight and sun shadows on 26.3. The binding is configurable in
+Controls and persists in `config/sunsunlantern-shadows.properties` as `sunShadows=true` or
+`sunShadows=false`.
 Iris and Vitrail own the terrain pass when installed.
 
 Optional JDK Flight Recorder event `sunsunlantern.TerrainWork` measures a snapshot tick,

@@ -22,9 +22,10 @@ in `config/sunsunlantern.properties` as `bouncedSunlight=true` or
 `bouncedSunlight=false`. The binding is configurable in Minecraft's Controls menu. Try it on
 a shaded rock face near a sunlit opening and allow a moment for terrain meshes to rebuild.
 
-On Minecraft 26.3, **J** toggles sun shadows. A tree or building can cast a shadow from
-outside the view. Shadows are on by default and the setting is saved in
-`config/sunsunlantern-shadows.properties`. The binding is configurable in Controls.
+On Minecraft 26.3, **J** toggles direct sunlight and sun shadows. The turning sun brightens
+nearby terrain and can cast shadows from trees and buildings outside the view. The effect is
+on by default and the setting is saved in `config/sunsunlantern-shadows.properties`.
+The binding is configurable in Controls.
 
 Sodium is optional. An installation of Iris or Vitrail disables both Lantern effects.
 Distant terrain keeps its own lighting.
