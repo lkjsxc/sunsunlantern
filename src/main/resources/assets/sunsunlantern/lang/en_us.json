@@ -21,7 +21,7 @@
   "sunsunlantern.settings.sky.tooltip": "Colours the sky, far haze and clouds from the sun's height, so dawn, dusk and rain match the light on the ground.",
   "sunsunlantern.settings.water": "Water",
   "sunsunlantern.settings.water.tooltip.off": "Uses Minecraft's own water.",
-  "sunsunlantern.settings.water.tooltip.fast": "Reflects the sky and sun, with moving ripples, depth colour and clear shallows.",
+  "sunsunlantern.settings.water.tooltip.fast": "Reflects the sky and sun, with moving ripples, rain rings, depth colour and clear shallows.",
   "sunsunlantern.settings.water.tooltip.full": "Also reflects the land and trees that are on screen.",
   "sunsunlantern.settings.disabled.shader": "Off because %s is installed: shader packs replace Lantern's lighting.",
   "sunsunlantern.settings.disabled.advanced": "Direct sunlight, sky and haze are available in Minecraft 26.3.",

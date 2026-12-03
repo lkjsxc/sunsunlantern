@@ -64,7 +64,7 @@ vec3 lanternRainHash(vec3 key) {
 
 // Return the horizontal normal perturbation and the crest envelope.
 vec3 lanternRainRing(vec2 column, float blockY, float footprint) {
-    const float CELLS = 192.0;
+    const float CELLS = 512.0;
     const float CYCLES = 160.0;
     const float SCALE = CELLS / 256.0;
     vec2 grid = (lanternSurface.xz + WaterPhase.xz) * SCALE;
