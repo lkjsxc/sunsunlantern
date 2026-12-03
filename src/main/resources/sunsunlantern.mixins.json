@@ -3,6 +3,6 @@
   "package": "io.github.lkjsxc.sunsunlantern.mixin",
   "compatibilityLevel": "JAVA_25",
   "plugin": "io.github.lkjsxc.sunsunlantern.mixin.RendererMixins",
-  "client": ["ClientLevelMixin", "VanillaTerrainMixin", "IndigoTerrainMixin", "SodiumTerrainMixin"],
+  "client": ["ClientLevelMixin", "VanillaTerrainMixin", "IndigoTerrainMixin", "SodiumTerrainMixin", "VanillaMeshTimingMixin", "SodiumMeshTimingMixin"],
   "injectors": {"defaultRequire": 1}
 }

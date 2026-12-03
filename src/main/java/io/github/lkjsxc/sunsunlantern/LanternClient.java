@@ -128,7 +128,11 @@ public final class LanternClient implements ClientModInitializer {
             snapshot = null;
             return;
         }
-        if (snapshot.capture(world)) {
+        boolean complete;
+        try (var timing = TerrainTiming.start("snapshot")) {
+            complete = snapshot.capture(world);
+        }
+        if (complete) {
             submit(client, capturing, snapshot);
             snapshot = null;
         }
@@ -171,12 +175,17 @@ public final class LanternClient implements ClientModInitializer {
         if (!remesh) {
             return;
         }
-        var sections = new LongOpenHashSet(previous.sections.keySet());
-        sections.addAll(next.sections.keySet());
-        for (long key : sections) {
-            if (!Arrays.equals(previous.sections.get(key), next.sections.get(key))) {
-                var pos = SectionPos.of(key);
-                client.levelExtractor.setSectionDirty(pos.x(), pos.y(), pos.z());
+        try (var timing = TerrainTiming.start("remesh")) {
+            var sections = new LongOpenHashSet(previous.sections.keySet());
+            sections.addAll(next.sections.keySet());
+            for (long key : sections) {
+                if (!Arrays.equals(previous.sections.get(key), next.sections.get(key))) {
+                    var pos = SectionPos.of(key);
+                    client.levelExtractor.setSectionDirty(pos.x(), pos.y(), pos.z());
+                    if (timing != null) {
+                        timing.sections++;
+                    }
+                }
             }
         }
     }

@@ -14,6 +14,10 @@ def fabric = fabricByMinecraft[minecraftVersion]
 if (fabric == null) {
     throw new GradleException("Unsupported Minecraft version: ${minecraftVersion}")
 }
+if (minecraftVersion == '26.3') {
+    sourceSets.main.java.srcDir('src/minecraft26.3/java')
+    sourceSets.main.resources.srcDir('src/minecraft26.3/resources')
+}
 base {
     archivesName = "sunsunlantern-mc${minecraftVersion}"
 }
@@ -46,7 +50,15 @@ processResources {
     def metadata = [version: project.version, minecraftVersion: minecraftVersion,
                     loaderVersion: fabric.loader, apiVersion: fabric.api]
     inputs.properties metadata
-    filesMatching('fabric.mod.json') { expand metadata }
+    filesMatching('fabric.mod.json') {
+        expand metadata
+        if (minecraftVersion == '26.3') {
+            filter { line ->
+                line.replace('LanternClient"]', 'LanternClient", "io.github.lkjsxc.sunsunlantern.shadow.ShadowClient"]')
+                    .replace('sunsunlantern.mixins.json"]', 'sunsunlantern.mixins.json", "sunsunlantern.shadows.mixins.json"]')
+            }
+        }
+    }
 }
 
 jar {

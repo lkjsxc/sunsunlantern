@@ -13,10 +13,10 @@ Use the game's existing terrain meshes and material passes on OpenGL and native 
 In the 26.3 client, RenderPearl's `GpuDevice` abstracts resource creation and render-pipeline
 compilation across `GlDevice` and `VulkanDevice`. The public 26.3 device interface exposes
 render-pipeline creation. Compute-pipeline creation would require additional backend work.
-This slice computes bounded, camera-local one-bounce lighting from client block data and
-writes it into existing terrain vertex lighting. The stock and Sodium terrain paths each
-reproduced the effect on OpenGL and native Vulkan in 26.3. The effect uses the game's existing
-GPU resources.
+The bounce effect computes bounded, camera-local lighting from client block data and writes
+it into existing terrain vertex lighting. On 26.3, a separate RenderPearl pass samples the
+same world through a GPU occupancy atlas. Minecraft 26.2 uses the older Blaze3D API and builds
+the bounce effect.
 
 | Route | First-slice boundary | Evidence used for the decision |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ versions unqualified until tested. [Sodium release](https://modrinth.com/mod/sod
 [Voxy release](https://modrinth.com/mod/voxy/version/iIrM8ZKQ) ·
 [Vitrail release](https://modrinth.com/mod/vitrail-shaders/version/Q3nKuPKJ).
 
-## Prototype
+## Bounced sunlight
 
 Snapshot local client occupancy on the client thread, then calculate a compact immutable
 irradiance field off-thread. Find exposed opaque faces, trace donor-to-sun and donor-to-receiver
@@ -54,17 +54,44 @@ Verify the recreated cavern and outdoor control in the copied software harness. 
 launches establish function and visual evidence. Timing claims require matched off/on runs on
 the leased Radeon 780M.
 
+## Sun shadows
+
+The 26.3 client stores a 128 × 96 × 128 block window in a 1.5 MiB R8 atlas. Each texel
+packs material occupancy and sky light. The first texel also marks sections containing
+occluders, so rays can skip empty sections. Each 16³ section owns a fixed 64 × 64 tile, wrapped
+by world section coordinates. Moving the window preserves overlapping tiles. Chunk arrivals,
+unloads, block edits and sky-light changes invalidate sections. The client reads dirty tiles
+over several ticks and uploads tiles whose bytes changed. Full opaque blocks stop sunlight.
+Leaf blocks attenuate it, and missing tiles contribute no occlusion.
+
+After the main opaque pass, the shadow shader reconstructs camera-relative position from depth
+and the live projection and view matrices. It identifies full-block faces and traces toward the
+Overworld sun. World-aligned blue-noise phases the ray offsets, and a growing footprint
+smooths grazing contact with exposed voxel edges. Leaf density varies by block, with a
+world-aligned porosity pattern along the sun direction. The pass retains more blue sky fill
+under shadows and runs before translucent terrain and features. Sky light limits the effect in interiors,
+and low sun, rain and receiver range fade its strength. The receiver approximation covers
+full-block faces. Partial blocks, thin cutouts and far terrain need explicit material data for
+accurate coverage.
+
+Use **J** to toggle sun shadows on 26.3. The binding is configurable in Controls and persists in
+`config/sunsunlantern-shadows.properties` as `sunShadows=true` or `sunShadows=false`.
+Iris and Vitrail own the terrain pass when installed.
+
+Optional JDK Flight Recorder event `sunsunlantern.TerrainWork` measures a snapshot tick,
+a worker solve, client remesh scheduling and a stock or Sodium mesh job. On 26.3 it also
+records world render starts and durations. The event is disabled by default. The `sections`
+field counts dirty requests for remesh events. The mesh events measure complete jobs, including
+vanilla or Sodium work that would run with bounce disabled.
+
 ## Direction
 
-Maintain an incremental GPU representation of loaded chunks with world-aligned occupancy,
-face materials and versioned dirty regions. Use one shared world-space radiance cache or a
+Extend the incremental GPU representation with face materials and versioned dirty regions. Use one shared world-space radiance cache or a
 probe grid for near-terrain indirect diffuse light. Keep donor visibility independent of
 camera submissions. Update only affected cache regions, and feed the same material contract
 to the terrain and later to dedicated adapters for distant terrain.
 
-Start with a rasterized reference using ordinary RenderPearl render passes and texture
-atlases for world data. It gives OpenGL and Vulkan the same result and a portable fallback.
-Compare it against a small backend extension that exposes the same compute contract through
+Compare the RenderPearl raster pass against a small backend extension that exposes the same compute contract through
 `GlDevice` and `VulkanDevice` where available. Keep capability checks, storage-image formats
 and synchronization in those adapters, and qualify both engines against the reference.
 Keep the render-pass implementation for devices without the required compute support,

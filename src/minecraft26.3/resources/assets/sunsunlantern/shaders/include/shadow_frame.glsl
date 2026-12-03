@@ -1,0 +1,7 @@
+layout(std140) uniform ShadowFrame {
+    mat4 WorldToView;
+    vec4 CameraInVolume;
+    ivec4 AtlasOffset;
+    ivec4 VolumeOrigin;
+    vec4 SunDirectionStrength;
+};

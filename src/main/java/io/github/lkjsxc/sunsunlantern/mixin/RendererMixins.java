@@ -14,13 +14,13 @@ public final class RendererMixins implements IMixinConfigPlugin {
         if (loader.isModLoaded("iris") || loader.isModLoaded("vitrail")) {
             return false;
         }
-        if (mixinClassName.endsWith(".SodiumTerrainMixin")) {
+        if (mixinClassName.endsWith(".SodiumTerrainMixin") || mixinClassName.endsWith(".SodiumMeshTimingMixin")) {
             return loader.isModLoaded("sodium");
         }
         if (mixinClassName.endsWith(".IndigoTerrainMixin")) {
             return !loader.isModLoaded("sodium") && loader.isModLoaded("fabric-renderer-indigo");
         }
-        if (mixinClassName.endsWith(".VanillaTerrainMixin")) {
+        if (mixinClassName.endsWith(".VanillaTerrainMixin") || mixinClassName.endsWith(".VanillaMeshTimingMixin")) {
             return !loader.isModLoaded("sodium");
         }
         return true;

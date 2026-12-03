@@ -12,43 +12,72 @@ import net.minecraft.world.level.levelgen.Heightmap;
 final class TerrainSnapshot {
     static final int SIZE = 48;
     private static final int ROWS_PER_TICK = 6;
+    private static final int FIRST_COLUMN = -VoxelVolume.SUN_RANGE;
+    private static final int END_COLUMN = SIZE + VoxelVolume.SUN_RANGE;
+    private static final long CAPTURE_BUDGET_NS = 900_000;
 
     private final BlockPos origin;
     private final VoxelVolume voxels = new VoxelVolume(SIZE, SIZE, SIZE);
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
     private int nextRow;
+    private int nextColumn = FIRST_COLUMN;
 
     TerrainSnapshot(BlockPos anchor) {
         origin = anchor.offset(-SIZE / 2, -20, -SIZE / 2);
     }
 
     boolean capture(ClientLevel level) {
+        long deadline = System.nanoTime() + CAPTURE_BUDGET_NS;
         int limit = Math.min(nextRow + ROWS_PER_TICK, SIZE);
         while (nextRow < limit) {
             int z = origin.getZ() + nextRow;
-            LevelChunk chunk = null;
-            for (int localX = -VoxelVolume.SUN_RANGE; localX < SIZE + VoxelVolume.SUN_RANGE; localX++) {
-                int x = origin.getX() + localX;
-                if (localX == -VoxelVolume.SUN_RANGE || (x & 15) == 0) {
-                    chunk = level.getChunkSource().getChunk(x >> 4, z >> 4, ChunkStatus.FULL, false);
+            int x = origin.getX() + nextColumn;
+            LevelChunk chunk = level.getChunkSource().getChunk(x >> 4, z >> 4, ChunkStatus.FULL, false);
+            int columns = Math.min(END_COLUMN - nextColumn, Math.min(4, 16 - (x & 15)));
+            for (int i = 0; i < columns; i++) {
+                if (chunk != null) {
+                    captureColumn(chunk, x + i, z, nextColumn);
                 }
-                if (chunk == null) {
-                    continue;
-                }
-                int top = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x & 15, z & 15);
-                voxels.setHighestBlock(localX, nextRow, top - origin.getY());
-                if (localX < 0 || localX >= SIZE) {
-                    continue;
-                }
-                for (int localY = 0; localY < SIZE; localY++) {
-                    int y = origin.getY() + localY;
-                    var state = chunk.getBlockState(cursor.set(x, y, z));
-                    voxels.set(localX, localY, nextRow, occupancy(state));
-                }
+                nextColumn++;
             }
-            nextRow++;
+            if (nextColumn == END_COLUMN) {
+                nextColumn = FIRST_COLUMN;
+                nextRow++;
+            }
+            if (System.nanoTime() >= deadline) {
+                break;
+            }
         }
         return nextRow == SIZE;
+    }
+
+    private void captureColumn(LevelChunk chunk, int x, int z, int localX) {
+        int top = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x & 15, z & 15);
+        voxels.setHighestBlock(localX, nextRow, top - origin.getY());
+        if (localX < 0 || localX >= SIZE) {
+            return;
+        }
+        if (chunk.getLevel().isDebug()) {
+            for (int localY = 0; localY < SIZE; localY++) {
+                var state = chunk.getBlockState(cursor.set(x, origin.getY() + localY, z));
+                voxels.set(localX, localY, nextRow, occupancy(state));
+            }
+            return;
+        }
+        var sections = chunk.getSections();
+        int localY = 0;
+        while (localY < SIZE) {
+            int y = origin.getY() + localY;
+            int index = chunk.getSectionIndex(y);
+            var section = index >= 0 && index < sections.length ? sections[index] : null;
+            boolean empty = section == null || section.hasOnlyAir();
+            int end = Math.min(localY + 16 - (y & 15), SIZE);
+            while (localY < end) {
+                byte voxel = empty ? VoxelVolume.AIR : occupancy(section.getBlockState(x & 15, y & 15, z & 15));
+                voxels.set(localX, localY++, nextRow, voxel);
+                y++;
+            }
+        }
     }
 
     static boolean affectsLighting(BlockState before, BlockState after) {
@@ -64,6 +93,8 @@ final class TerrainSnapshot {
     }
 
     TerrainField calculate() {
-        return TerrainField.from(SunBounce.calculate(voxels), origin, SIZE, SIZE, SIZE);
+        try (var timing = TerrainTiming.start("solve")) {
+            return TerrainField.from(SunBounce.calculate(voxels), origin, SIZE, SIZE, SIZE);
+        }
     }
 }

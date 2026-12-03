@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "package": "io.github.lkjsxc.sunsunlantern.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "io.github.lkjsxc.sunsunlantern.mixin.RendererMixins",
+  "client": ["ShadowPipelineMixin", "ShadowPassMixin", "ShadowBlocksMixin", "ShadowSkylightMixin", "ShadowFrameTimingMixin"],
+  "injectors": {"defaultRequire": 1}
+}

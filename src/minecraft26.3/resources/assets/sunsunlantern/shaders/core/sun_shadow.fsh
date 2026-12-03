@@ -1,0 +1,223 @@
+#version 330
+#extension GL_ARB_separate_shader_objects : require
+
+#include <sunsunlantern:shadow_frame.glsl>
+
+uniform sampler2D SceneDepth;
+uniform sampler2D WorldBlocks;
+
+layout(location = 0) in vec2 clipXY;
+layout(location = 1) flat in mat4 clipToWorld;
+layout(location = 0) out vec4 fragColor;
+
+const ivec3 SECTION_COUNTS = ivec3(8, 6, 8);
+const int MATERIAL_MASK = 7;
+const int HAS_CASTERS = 8;
+const int OPAQUE = 2;
+const int LEAVES = 3;
+const float TRACE_RANGE = 52.0;
+
+bool inVolume(ivec3 cell) {
+    return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, 16 * SECTION_COUNTS));
+}
+
+int voxel(ivec3 cell) {
+    ivec3 section = ((cell >> 4) + AtlasOffset.xyz) % SECTION_COUNTS;
+    ivec3 local = cell & 15;
+    int slot = section.x + SECTION_COUNTS.x * (section.z + SECTION_COUNTS.z * section.y);
+    ivec2 tile = ivec2(slot & 15, slot >> 4) << 6;
+    ivec2 texel = tile + ivec2(local.x + ((local.y & 3) << 4), local.z + ((local.y >> 2) << 4));
+    return int(texelFetch(WorldBlocks, texel, 0).r * 255.0 + 0.5);
+}
+
+// A toroidal void-and-cluster rank tile indexes fixed samples on each block face.
+const int BLUE_NOISE[64] = int[64](
+     7, 43,  5, 34, 13, 47,  3, 55,
+    29, 49, 19, 62, 27, 51, 21, 36,
+    15, 37, 10, 44,  2, 32, 11, 60,
+     1, 56, 24, 54, 16, 57, 39, 46,
+    20, 31, 41,  6, 35, 22,  4, 28,
+     8, 48, 61, 17, 50, 45, 63, 52,
+    38, 12, 26,  0, 30,  9, 14, 33,
+    59, 23, 53, 40, 58, 25, 42, 18
+);
+
+uint hashWorld(ivec3 position) {
+    uvec3 cell = uvec3(position);
+    uint hash = (cell.x * 0x8da6b343u) ^ (cell.y * 0xd8163841u) ^ (cell.z * 0xcb1ab31fu);
+    hash ^= hash >> 16;
+    hash *= 0x7feb352du;
+    hash ^= hash >> 15;
+    return hash;
+}
+
+float unitHash(ivec3 position) {
+    return float(hashWorld(position) & 65535u) / 65535.0;
+}
+
+float canopyNoise(ivec2 projectedBlock, vec2 subBlock, int frequency) {
+    vec2 scaled = subBlock * float(frequency);
+    ivec2 base = projectedBlock * frequency + ivec2(floor(scaled));
+    vec2 blend = smoothstep(vec2(0), vec2(1), fract(scaled));
+    float lower = mix(unitHash(ivec3(base, frequency)),
+        unitHash(ivec3(base + ivec2(1, 0), frequency)), blend.x);
+    float higher = mix(unitHash(ivec3(base + ivec2(0, 1), frequency)),
+        unitHash(ivec3(base + ivec2(1, 1), frequency)), blend.x);
+    return mix(lower, higher, blend.y);
+}
+
+float canopyCoverage(vec3 start, vec3 sun) {
+    // Project along the sun so openings stay correlated between successive leaf cells.
+    float worldHeight = start.y + float(VolumeOrigin.y);
+    vec2 projection = start.xz - sun.xz * (worldHeight / max(sun.y, 0.14));
+    ivec2 projectedBlock = VolumeOrigin.xz + ivec2(floor(projection));
+    vec2 subBlock = fract(projection);
+    float porosity = 0.76 * canopyNoise(projectedBlock, subBlock, 2)
+        + 0.24 * canopyNoise(projectedBlock, subBlock, 5);
+    return mix(0.14, 1.0, smoothstep(0.30, 0.65, porosity));
+}
+
+float rayPhase(vec3 surface, vec3 axis) {
+    ivec3 cell = ivec3(floor(fract(surface) * 8.0));
+    ivec2 face = axis.x > 0.0 ? cell.zy : axis.y > 0.0 ? cell.xz : cell.xy;
+    return (float(BLUE_NOISE[face.x + 8 * face.y]) / 63.0 - 0.5) * 0.65;
+}
+
+// A ray represents part of the sun disc. Smooth grazing hits across the exposed
+// faces of a voxel, but keep shared faces of the same material fully connected.
+float coverage(ivec3 cell, int block, vec3 enter, vec3 exit, float radius) {
+    vec3 low = max(enter, exit);
+    vec3 high = 1.0 - min(enter, exit);
+    float result = 1.0;
+    for (int axis = 0; axis < 3; ++axis) {
+        ivec3 neighbor = ivec3(0);
+        neighbor[axis] = 1;
+        if (low[axis] < radius) {
+            ivec3 side = cell - neighbor;
+            if (!inVolume(side) || (voxel(side) & MATERIAL_MASK) != block) {
+                result *= smoothstep(0.0, radius, low[axis]);
+            }
+        }
+        if (high[axis] < radius) {
+            ivec3 side = cell + neighbor;
+            if (!inVolume(side) || (voxel(side) & MATERIAL_MASK) != block) {
+                result *= smoothstep(0.0, radius, high[axis]);
+            }
+        }
+    }
+    return result;
+}
+
+vec2 trace(vec3 start, vec3 direction) {
+    ivec3 cell = ivec3(floor(start));
+    bvec3 positive = greaterThan(direction, vec3(0));
+    ivec3 stride = ivec3(mix(vec3(-1), vec3(1), positive));
+    vec3 delta = 1.0 / max(abs(direction), vec3(0.00001));
+    vec3 next = mix(fract(start), 1.0 - fract(start), positive) * delta;
+    ivec3 lastSection = ivec3(-1);
+    float distance = 0.0;
+    float solid = 0.0;
+    float canopy = 0.0;
+    for (int i = 0; i < 96 && distance < TRACE_RANGE && inVolume(cell); ++i) {
+        ivec3 section = cell & ~15;
+        if (any(notEqual(section, lastSection))) {
+            lastSection = section;
+            if ((voxel(section) & HAS_CASTERS) == 0) {
+                ivec3 edge = section + ivec3(mix(vec3(0), vec3(15), positive));
+                vec3 boundary = next + vec3(abs(edge - cell)) * delta;
+                distance = min(boundary.x, min(boundary.y, boundary.z));
+                if (distance >= TRACE_RANGE) {
+                    break;
+                }
+                bvec3 crossed = lessThanEqual(boundary, vec3(distance));
+                ivec3 atBoundary = ivec3(floor(start + direction * distance));
+                cell = ivec3(mix(vec3(atBoundary), vec3(edge + stride), crossed));
+                next = (vec3(cell) + vec3(positive) - start) * vec3(stride) * delta;
+                continue;
+            }
+        }
+        int block = voxel(cell) & MATERIAL_MASK;
+        float exitDistance = min(next.x, min(next.y, next.z));
+        if (block == OPAQUE || block == LEAVES) {
+            float radius = clamp(distance * 0.022, 0.005, 0.45);
+            vec3 enter = start + direction * distance - vec3(cell);
+            vec3 exit = start + direction * exitDistance - vec3(cell);
+            float weight = 1.0 - smoothstep(35.0, TRACE_RANGE, distance);
+            float hit = weight * coverage(cell, block, enter, exit, radius);
+            if (block == OPAQUE) {
+                solid += (1.0 - solid) * hit;
+                if (solid > 0.97) {
+                    break;
+                }
+            } else {
+                float opacity = mix(0.24, 0.55, unitHash(VolumeOrigin.xyz + cell));
+                canopy += (1.0 - canopy) * opacity * hit;
+            }
+        }
+        distance = exitDistance;
+        bvec3 crossed = lessThanEqual(next, vec3(distance));
+        cell += stride * ivec3(crossed);
+        next += mix(vec3(0), delta, crossed);
+    }
+    return vec2(solid, (1.0 - solid) * canopy);
+}
+
+void main() {
+    float depth = texelFetch(SceneDepth, ivec2(gl_FragCoord.xy), 0).r;
+    if (depth == 0.0) {
+        discard;
+    }
+#ifndef RENDERPEARL_DEPTH_IS_ZERO_TO_ONE
+    depth = depth * 2.0 - 1.0;
+#endif
+    vec4 relative = clipToWorld * vec4(clipXY, depth, 1.0);
+    vec3 fromCamera = relative.xyz / relative.w;
+    float range = length(fromCamera);
+    if (range > 52.0) {
+        discard;
+    }
+
+    vec3 surface = CameraInVolume.xyz + fromCamera;
+    vec3 fromBoundary = abs(surface - round(surface));
+    vec3 axis = vec3(0, 0, 1);
+    if (fromBoundary.x <= min(fromBoundary.y, fromBoundary.z)) {
+        axis = vec3(1, 0, 0);
+    } else if (fromBoundary.y <= fromBoundary.z) {
+        axis = vec3(0, 1, 0);
+    }
+    float distanceToFace = dot(axis, fromBoundary);
+    if (distanceToFace > 0.018) {
+        discard;
+    }
+    vec3 normal = axis * sign(dot(axis, -fromCamera));
+    vec3 start = surface + normal * 0.025;
+    ivec3 receiver = ivec3(floor(surface - normal * 0.025));
+    ivec3 outside = ivec3(floor(start));
+    if (!inVolume(receiver) || !inVolume(outside) || (voxel(receiver) & MATERIAL_MASK) != OPAQUE) {
+        discard;
+    }
+
+    float sky = float(voxel(outside) >> 4);
+    vec3 sun = SunDirectionStrength.xyz;
+    float exposure = smoothstep(8.0, 14.0, sky) * smoothstep(0.04, 0.23, dot(normal, sun));
+    if (exposure == 0.0) {
+        discard;
+    }
+
+    vec3 across = vec3(0, 0, 1);
+    vec3 up = cross(across, sun);
+    float phase = rayPhase(surface, axis);
+    vec3 rimX = cos(phase) * across + sin(phase) * up;
+    vec3 rimY = cross(rimX, sun);
+    vec2 loss = trace(start, normalize(sun + 0.025 * rimX));
+    loss += trace(start, normalize(sun + 0.025 * (-0.5 * rimX + 0.866 * rimY)));
+    loss += trace(start, normalize(sun + 0.025 * (-0.5 * rimX - 0.866 * rimY)));
+    float shadow = loss.x;
+    if (loss.y > 0.0) {
+        shadow += loss.y * canopyCoverage(start, sun);
+    }
+    float distanceFade = 1.0 - smoothstep(38.0, 52.0, range);
+    float amount = shadow * (SunDirectionStrength.w / 3.0) * exposure * distanceFade;
+    // The blend uses these as loss fractions. Cooler wavelengths retain more sky fill.
+    fragColor = vec4(amount * vec3(1.08, 0.91, 0.64), 0.0);
+}
