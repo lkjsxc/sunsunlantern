@@ -1,32 +1,23 @@
 package io.github.lkjsxc.sunsunlantern.settings;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.VideoSettingsScreen;
-import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 
 public final class LanternOptions {
     private static Path directory;
     private static LanternSettings settings = LanternSettings.DEFAULTS;
     private static String shaderRenderer;
-    private static KeyMapping.Category category;
-    private static KeyMapping open;
-    private static KeyMapping bounce;
-    private static KeyMapping direct;
+    private static boolean advancedLighting;
 
     private LanternOptions() {}
 
@@ -40,11 +31,6 @@ public final class LanternOptions {
             shaderRenderer = "Vitrail";
         }
 
-        category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("sunsunlantern", "settings"));
-        // The old name can retain a saved B binding, so use a new name for the unbound shortcut.
-        bounce = registerKey("key.sunsunlantern.bounce_toggle", InputConstants.UNKNOWN.getValue());
-        open = registerKey("key.sunsunlantern.settings", InputConstants.UNKNOWN.getValue());
-        ClientTickEvents.END_CLIENT_TICK.register(LanternOptions::tick);
         if (!loader.isModLoaded("sodium")) {
             ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
                 if (screen instanceof VideoSettingsScreen video) {
@@ -61,66 +47,11 @@ public final class LanternOptions {
     }
 
     public static void enableAdvancedLighting() {
-        direct = registerKey("key.sunsunlantern.shadow_toggle", InputConstants.KEY_J);
-    }
-
-    private static KeyMapping registerKey(String name, int key) {
-        return KeyMappingHelper.registerKeyMapping(new KeyMapping(name, key, category));
+        advancedLighting = true;
     }
 
     static void open(Screen parent) {
         Minecraft.getInstance().gui.setScreen(new LanternSettingsScreen(parent));
-    }
-
-    private static void tick(Minecraft client) {
-        while (bounce.consumeClick()) {
-            toggleBounce(client);
-        }
-        if (direct != null) {
-            while (direct.consumeClick()) {
-                toggleDirect(client);
-            }
-        }
-        if (open.consumeClick()) {
-            while (open.consumeClick()) {
-                // One screen is enough for all pending presses.
-            }
-            open(client.gui.screen());
-        }
-    }
-
-    static boolean handleKey(Minecraft client, KeyEvent event) {
-        if (bounce.matches(event)) {
-            toggleBounce(client);
-            return true;
-        }
-        if (direct != null && direct.matches(event)) {
-            toggleDirect(client);
-            return true;
-        }
-        return false;
-    }
-
-    private static void toggleBounce(Minecraft client) {
-        if (shaderRenderer == null) {
-            setBounce(!bounceEnabled());
-            showToggle(client, "message.sunsunlantern.", bounceEnabled());
-            LanternClient.LOGGER.info("Bounced sunlight toggled {}", bounceEnabled() ? "on" : "off");
-        }
-    }
-
-    private static void toggleDirect(Minecraft client) {
-        if (shaderRenderer == null) {
-            setDirect(!directEnabled());
-            showToggle(client, "message.sunsunlantern.shadows_", directEnabled());
-            LanternClient.LOGGER.info("Sun shadows toggled {}", directEnabled() ? "on" : "off");
-        }
-    }
-
-    private static void showToggle(Minecraft client, String messagePrefix, boolean enabled) {
-        if (client.player != null) {
-            client.player.sendOverlayMessage(Component.translatable(messagePrefix + (enabled ? "on" : "off")));
-        }
     }
 
     public static boolean shadersInstalled() {
@@ -132,7 +63,7 @@ public final class LanternOptions {
     }
 
     static boolean advancedLightingSupported() {
-        return direct != null;
+        return advancedLighting;
     }
 
     public static boolean bounceEnabled() {

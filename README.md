@@ -18,15 +18,14 @@ Use Java 25 and choose the jar for your Minecraft version.
 | 26.3 | 0.20.1 | 0.168.0+26.3 |
 | 26.2 | 0.19.5 | 0.161.0+26.2 |
 
-Put the mod jar in the instance's `mods` directory. Open **Sunsun Lantern** in Video Settings
-or use **Configure** in Mod Menu. Settings apply live and save in
+Put the mod jar in the instance's `mods` directory. Open **Sunsun Lantern** from Video Settings,
+the Sunsun Lantern page in Sodium, or **Configure** in Mod Menu. Settings apply live and save in
 `config/sunsunlantern.properties`. On Minecraft 26.3, **Full** enables all three settings.
 **Fast** enables **Bounced sunlight** and **Sky and haze**. **Off** uses vanilla lighting.
 
-Use the settings screen to toggle bounced sunlight. **J** toggles direct sunlight and shadows
-on 26.3. You can assign optional shortcuts for bounced sunlight and the settings screen in
-the **Sunsun Lantern** Controls category. Try bounce on a shaded rock face near a sunlit
-opening and allow a moment for terrain meshes to rebuild.
+Try bounced sunlight on a shaded rock face near a sunlit opening and allow a moment for
+terrain meshes to rebuild when toggling it. On 26.3, use **Direct sunlight and shadows**
+to compare lighting near a tree or building.
 
 Minecraft 26.3 also has a daytime atmosphere with a blue zenith, a directional sunset,
 height-dependent distance haze and tinted block clouds. Distant Horizons 3.3.4 shares

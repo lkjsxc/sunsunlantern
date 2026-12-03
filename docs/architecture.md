@@ -81,9 +81,8 @@ limit work to nearby terrain with skylight, and the pass switches off at night. 
 rain, thunder and receiver range fade the effect. Transparent terrain and features draw
 afterward. Partial receivers and the far terrain require their own material data.
 
-Use **J** to toggle direct sunlight and sun shadows on 26.3. The binding is configurable in
-Controls and persists in `config/sunsunlantern.properties` as `sunShadows=true` or
-`sunShadows=false`.
+The **Direct sunlight and shadows** setting on 26.3 persists as `sunShadows` in
+`config/sunsunlantern.properties`.
 Iris and Vitrail own the terrain pass when installed.
 
 Optional JDK Flight Recorder event `sunsunlantern.TerrainWork` measures a snapshot tick,

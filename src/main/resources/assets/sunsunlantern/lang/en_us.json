@@ -1,12 +1,4 @@
 {
-  "key.sunsunlantern.bounce_toggle": "Toggle bounced sunlight",
-  "message.sunsunlantern.on": "Bounced sunlight on",
-  "message.sunsunlantern.off": "Bounced sunlight off",
-  "key.sunsunlantern.shadow_toggle": "Toggle direct sunlight",
-  "message.sunsunlantern.shadows_on": "Direct sunlight on",
-  "message.sunsunlantern.shadows_off": "Direct sunlight off",
-  "key.category.sunsunlantern.settings": "Sunsun Lantern",
-  "key.sunsunlantern.settings": "Open Sunsun Lantern settings",
   "sunsunlantern.settings.title": "Sunsun Lantern",
   "sunsunlantern.settings.open": "Sunsun Lantern...",
   "sunsunlantern.settings.preset": "Preset",

@@ -11,7 +11,6 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.layouts.HeaderAndFooterLayout;
 import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
@@ -105,15 +104,6 @@ final class LanternSettingsScreen extends Screen {
     @Override
     protected void repositionElements() {
         layout.arrangeElements();
-    }
-
-    @Override
-    public boolean keyReleased(KeyEvent event) {
-        if (LanternOptions.handleKey(minecraft, event)) {
-            refreshValues();
-            return true;
-        }
-        return super.keyReleased(event);
     }
 
     @Override
