@@ -24,12 +24,12 @@ mat3 lanternSkyPalette() {
     float dusk = lanternDusk();
     float overcast = lanternOvercast();
     vec3 clear = vec3(0.66, 0.81, 0.94);
-    vec3 rain = vec3(0.59, 0.61, 0.64);
+    vec3 rain = vec3(0.61, 0.62, 0.63);
     vec3 warmSunset = mix(vec3(1.0, 0.72, 0.64), lanternSunTint(), 0.36);
     vec3 opposite = mix(mix(clear, vec3(0.55, 0.57, 0.80), dusk), rain, overcast);
     vec3 sunward = mix(mix(clear, warmSunset, dusk), rain, overcast);
     vec3 high = mix(vec3(0.42, 0.60, 0.85), vec3(0.32, 0.38, 0.68), dusk);
-    high = mix(high, vec3(0.57, 0.59, 0.62), overcast);
+    high = mix(high, vec3(0.59, 0.60, 0.61), overcast);
     return mat3(opposite, sunward, high);
 }
 
