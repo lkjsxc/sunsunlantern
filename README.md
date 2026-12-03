@@ -48,6 +48,10 @@ are part of each result.
 | Sodium 0.9.2 + Voxy 0.2.20-beta | Native Vulkan requested | GL fallback | Yes on GL | Unresolved at the outdoor pose | Voxy explicitly rejected native Vulkan |
 | Sodium 0.9.2 + Voxy 0.2.20-beta + Iris 1.11.7 | OpenGL 4.6, Mesa Zink | Yes | Yes | Declined | Voxy selected its Iris pipeline |
 
+Minecraft 26.2 also rendered the cavern effect on Linux with the stock renderer on Mesa
+OpenGL 4.1 and Sodium 0.9.2 on Mesa OpenGL 4.5. Native Vulkan and the optional shader and LOD
+combinations on 26.2 remain untested.
+
 The offline harness logged Realms authentication and sound-device errors. Successful rows
 reached the integrated world and drew terrain.
 

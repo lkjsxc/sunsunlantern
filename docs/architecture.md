@@ -11,10 +11,12 @@ Minecraft releases, dedicated servers and macOS remain outside the first verific
 
 Use the game's existing terrain meshes and material passes on OpenGL and native Vulkan.
 In the 26.3 client, RenderPearl's `GpuDevice` abstracts resource creation and render-pipeline
-compilation across `GlDevice` and `VulkanDevice`. The public 26.3 device interface exposes render-pipeline creation.
-Compute-pipeline creation would require additional backend work. This slice computes bounded, camera-local one-bounce lighting from client block data
-and writes it into existing terrain vertex lighting. Fresh cavern launches reproduced the effect
-with both backends and both near-terrain renderers. It needs no custom GPU resource or raw GL.
+compilation across `GlDevice` and `VulkanDevice`. The public 26.3 device interface exposes
+render-pipeline creation. Compute-pipeline creation would require additional backend work.
+This slice computes bounded, camera-local one-bounce lighting from client block data and
+writes it into existing terrain vertex lighting. The stock and Sodium terrain paths each
+reproduced the effect on OpenGL and native Vulkan in 26.3. The effect uses the game's existing
+GPU resources.
 
 | Route | First-slice boundary | Evidence used for the decision |
 | --- | --- | --- |
@@ -38,8 +40,8 @@ Snapshot local client occupancy on the client thread, then calculate a compact i
 irradiance field off-thread. Find exposed opaque faces, trace donor-to-sun and donor-to-receiver
 visibility through loaded voxels, and transfer diffuse energy once. Five fixed daylight directions
 approximate the average visibility of each donor. Write the result to the sky-light coordinate,
-retaining its four fractional bits. Minecraft's lightmap supplies time-of-day and weather;
-neither triggers a terrain rebuild. Missing space occludes the ray. Deterministic world samples
+retaining its four fractional bits. Minecraft's lightmap responds to daylight and weather
+without a terrain rebuild when they change. Missing space occludes the ray. Deterministic world samples
 avoid frame-to-frame sampling noise. Use a bounded local field and discard stale results on world
 changes. The client samples six rows per tick across a 48³ volume. Nearby block edits,
 chunk arrivals or unloads and snapped camera movement invalidate the snapshot. Only changed
