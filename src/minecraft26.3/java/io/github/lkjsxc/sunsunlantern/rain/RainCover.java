@@ -25,6 +25,7 @@ public final class RainCover {
     private static final int CHUNKS = 12;
     private static final int SIZE = CHUNKS * 16;
     private static final Heightmap.Types COVER = Heightmap.Types.MOTION_BLOCKING;
+    private static final Heightmap.Types SOLID_COVER = Heightmap.Types.MOTION_BLOCKING_NO_LEAVES;
     private final Tile[] tiles = new Tile[CHUNKS * CHUNKS];
     private final BlockPos.MutableBlockPos column = new BlockPos.MutableBlockPos();
     private WeakReference<ClientLevel> world;
@@ -48,10 +49,10 @@ public final class RainCover {
         }
         if (texture == null) {
             var device = RenderSystem.getDevice();
-            texture = device.createTexture("Lantern precipitation height", GpuTexture.USAGE_COPY_DST
-                | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.R32_FLOAT, SIZE, SIZE, 1, 1);
+            texture = device.createTexture("Lantern precipitation heights", GpuTexture.USAGE_COPY_DST
+                | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RG32_FLOAT, SIZE, SIZE, 1, 1);
             view = device.createTextureView(texture);
-            bytes = MemoryUtil.memAlloc(SIZE * SIZE * Float.BYTES);
+            bytes = MemoryUtil.memAlloc(SIZE * SIZE * 2 * Float.BYTES);
             heights = bytes.asFloatBuffer();
         }
         if (reset) {
@@ -71,13 +72,17 @@ public final class RainCover {
                 var chunk = chunks.getChunk(chunkX, chunkZ, ChunkStatus.FULL, false);
                 var heightmap = chunk != null && chunk.hasPrimedHeightmap(COVER)
                     ? chunk.getOrCreateHeightmapUnprimed(COVER) : null;
+                var solidHeightmap = heightmap != null && chunk.hasPrimedHeightmap(SOLID_COVER)
+                    ? chunk.getOrCreateHeightmapUnprimed(SOLID_COVER) : heightmap;
                 var source = heightmap == null ? null : heightmap.getRawData();
+                var solidSource = solidHeightmap == null ? null : solidHeightmap.getRawData();
                 var previous = tiles[index];
-                if (!reset && (source == null ? previous == null : previous != null && previous.matches(source))) {
+                if (!reset && (source == null ? previous == null
+                    : previous != null && previous.matches(source, solidSource))) {
                     continue;
                 }
-                writeTile(level, tileX, tileZ, chunkX, chunkZ, heightmap);
-                tiles[index] = source == null ? null : new Tile(source, source.clone());
+                writeTile(level, tileX, tileZ, chunkX, chunkZ, heightmap, solidHeightmap);
+                tiles[index] = source == null ? null : new Tile(source, source.clone(), solidSource, solidSource.clone());
                 changed = true;
             }
         }
@@ -86,21 +91,26 @@ public final class RainCover {
         }
     }
 
-    private void writeTile(ClientLevel level, int tileX, int tileZ, int chunkX, int chunkZ, Heightmap heightmap) {
+    private void writeTile(ClientLevel level, int tileX, int tileZ, int chunkX, int chunkZ,
+                           Heightmap heightmap, Heightmap solidHeightmap) {
         int worldX = SectionPos.sectionToBlockCoord(chunkX);
         int worldZ = SectionPos.sectionToBlockCoord(chunkZ);
         for (int z = 0; z < 16; z++) {
             for (int x = 0; x < 16; x++) {
-                // The topmost block may be the water itself. A higher block stops precipitation even at full skylight.
                 float cover = Float.MAX_VALUE;
+                float solid = Float.MAX_VALUE;
                 if (heightmap != null) {
                     int top = heightmap.getFirstAvailable(x, z) - 1;
                     column.set(worldX + x, top + 1, worldZ + z);
                     if (level.getPrecipitationAt(column) == Biome.Precipitation.RAIN) {
+                        // Water rings still use the topmost blocker, including leaves.
                         cover = top;
+                        solid = solidHeightmap.getFirstAvailable(x, z) - 1;
                     }
                 }
-                heights.put((tileZ * 16 + z) * SIZE + tileX * 16 + x, cover);
+                int texel = 2 * ((tileZ * 16 + z) * SIZE + tileX * 16 + x);
+                heights.put(texel, cover);
+                heights.put(texel + 1, solid);
             }
         }
     }
@@ -133,9 +143,10 @@ public final class RainCover {
         }
     }
 
-    private record Tile(long[] source, long[] snapshot) {
-        boolean matches(long[] data) {
-            return source == data && Arrays.equals(snapshot, data);
+    private record Tile(long[] source, long[] snapshot, long[] solidSource, long[] solidSnapshot) {
+        boolean matches(long[] data, long[] solidData) {
+            return source == data && solidSource == solidData
+                && Arrays.equals(snapshot, data) && Arrays.equals(solidSnapshot, solidData);
         }
     }
 }

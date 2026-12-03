@@ -9,6 +9,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.VegetationBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 
@@ -19,10 +20,11 @@ final class ShadowVolume {
     static final int ATLAS_COLUMNS = 16;
     static final int SLOT_COUNT = WIDTH * WIDTH * HEIGHT;
 
-    private static final int AIR = 1;
+    private static final int OTHER = 0;
+    private static final int PLANT = 1;
     private static final int OPAQUE = 2;
     private static final int LEAVES = 3;
-    private static final int OTHER = 4;
+    private static final int VEGETATED_SOLID = 4;
     private static final int POROUS = 5;
     private static final int LOW_ABSORPTION = 6;
     private static final int POROUS_PARTIAL = 7;
@@ -154,8 +156,8 @@ final class ShadowVolume {
                 int inherited = light == null
                     ? sky.getLightValue(cursor.set((x << 4) + ox, y << 4, (z << 4) + oz)) : 0;
                 for (int oy = 0; oy < 16; oy++) {
-                    int type = empty ? AIR : material(section.getBlockState(ox, oy, oz));
-                    boolean solid = type == OPAQUE || type == POROUS || type == LOW_ABSORPTION;
+                    int type = empty ? OTHER : material(section.getBlockState(ox, oy, oz));
+                    boolean solid = type == OPAQUE || type == VEGETATED_SOLID || type == POROUS || type == LOW_ABSORPTION;
                     hasCasters |= solid || type == LEAVES;
                     int skyLight = solid ? 0 : light == null ? inherited : light.get(ox, oy, oz);
                     int index = ox + ((oy & 3) << 4) + ((oz + ((oy >> 2) << 4)) << 6);
@@ -171,8 +173,11 @@ final class ShadowVolume {
 
     static int material(BlockState state) {
         if (state.isSolidRender()) {
+            if (state.is(Blocks.GRASS_BLOCK) || state.is(BlockTags.MOSS_BLOCKS)) {
+                return VEGETATED_SOLID;
+            }
             if (state.is(BlockTags.DIRT) || state.is(BlockTags.SAND) || state.is(BlockTags.WOOL)
-                || state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.GRAVEL) || state.is(Blocks.MUD)
+                || state.is(Blocks.GRAVEL) || state.is(Blocks.MUD)
                 || state.is(Blocks.MUDDY_MANGROVE_ROOTS) || state.is(Blocks.SOUL_SAND) || state.is(Blocks.SOUL_SOIL)) {
                 return POROUS;
             }
@@ -188,8 +193,11 @@ final class ShadowVolume {
         if (state.is(Blocks.DIRT_PATH) || state.is(Blocks.MUD)) {
             return POROUS_PARTIAL;
         }
-        // Fluids and other partial blocks can expose skylight but have no full-cube receiver face.
-        return state.isAir() ? AIR : OTHER;
+        if (state.getBlock() instanceof VegetationBlock || state.is(Blocks.MOSS_CARPET)
+            || state.is(Blocks.PALE_MOSS_CARPET) || state.is(Blocks.PALE_HANGING_MOSS) || state.is(Blocks.VINE)) {
+            return PLANT;
+        }
+        return OTHER;
     }
 
     private static boolean contains(SectionPos min, int x, int y, int z) {

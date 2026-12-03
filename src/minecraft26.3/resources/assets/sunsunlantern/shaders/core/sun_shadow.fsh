@@ -22,8 +22,10 @@ layout(location = 0) out vec4 fragColor;
 const ivec3 SECTION_COUNTS = ivec3(8, 6, 8);
 const int MATERIAL_MASK = 7;
 const int HAS_CASTERS = 8;
+const int PLANT = 1;
 const int OPAQUE = 2;
 const int LEAVES = 3;
+const int VEGETATED_SOLID = 4;
 const int POROUS = 5;
 const int LOW_ABSORPTION = 6;
 const int POROUS_PARTIAL = 7;
@@ -43,7 +45,7 @@ int voxel(ivec3 cell) {
 }
 
 int shadowMaterial(int material) {
-    return material == POROUS || material == LOW_ABSORPTION ? OPAQUE : material;
+    return material == VEGETATED_SOLID || material == POROUS || material == LOW_ABSORPTION ? OPAQUE : material;
 }
 
 // A toroidal void-and-cluster rank tile indexes fixed samples on each block face.
@@ -230,6 +232,7 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
     }
     vec3 normal = axis * sign(dot(axis, -fromCamera));
     bool blockFace = dot(axis, fromBoundary) <= 0.018;
+    ivec3 receiver = ivec3(floor(surface - normal * 0.025));
 #ifdef LANTERN_WET
     // Dirt paths and mud have inset top faces at 15/16 and 14/16 of a block.
     float height = fract(surface.y);
@@ -237,9 +240,12 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
         && min(abs(height - 0.9375), abs(height - 0.875)) <= 0.018;
     if (insetTop) {
         normal = vec3(0, 1, 0);
+        receiver = ivec3(floor(surface - normal * 0.025));
     }
     if (!blockFace && !insetTop) {
-        return false;
+        // Crossed plant cards have no axis-aligned block face.
+        receiver = ivec3(floor(surface));
+        normal = vec3(0);
     }
 #else
     if (!blockFace) {
@@ -247,7 +253,6 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
     }
 #endif
     vec3 start = surface + normal * 0.025;
-    ivec3 receiver = ivec3(floor(surface - normal * 0.025));
     if (!inVolume(receiver)) {
         return false;
     }
@@ -263,11 +268,10 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
     }
 #ifdef LANTERN_WET
     float wet = 0.0;
-    float absorption = lanternGroundAbsorption(material, blockFace);
-    if (absorption > 0.0 && normal.y >= 0.0
-        && lanternRainExposed(fromCamera.xz - normal.xz * 0.025 + WetGround.xy,
-            float(receiver.y + VolumeOrigin.y))) {
-        wet = WetGround.z * fade;
+    float absorption = lanternGroundAbsorption(material, blockFace, insetTop);
+    if (absorption > 0.0 && normal.y >= 0.0) {
+        vec2 column = fromCamera.xz - normal.xz * 0.025 + WetGround.xy;
+        wet = WetGround.z * fade * lanternGroundExposure(column, float(receiver.y + VolumeOrigin.y));
     }
     if (wet == 0.0 && sun == 0.0) {
         return false;
@@ -283,7 +287,7 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, out vec3 color) {
     }
 #ifdef LANTERN_WET
     if (wet > 0.0) {
-        color = lanternWetGround(color, fromCamera / range, normal, absorption, wet, skyPalette);
+        color = lanternWetGround(color, fromCamera / range, normal, material, absorption, wet, skyPalette);
     }
 #endif
     return true;

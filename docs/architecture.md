@@ -137,16 +137,18 @@ Distant Horizons continues to render its own far water.
 
 The 26.3 opaque terrain pass shades wet surfaces before aerial perspective and
 transparency. Fast and Full use the same sky sheen. They share the rain rings'
-precipitation height atlas and biome check. The wetness follows the world's interpolated
+precipitation height atlas and biome check. The atlas also stores precipitation heights
+with leaves excluded. Ground receives full rain above both heights and half rain below
+leaves but above solid cover. The shader blends exposure between adjacent column centers
+to soften roof and canopy boundaries. The wetness follows the world's interpolated
 rain level, building over about 20 seconds and drying over about 60 seconds at normal
 tick rate. It resets on world changes. The atlas stays active during drying.
 
-The terrain volume uses vanilla block tags and a small material table to distinguish
-porous and low-absorption blocks from ordinary solid terrain. The shadow trace treats
-those three classes as the same occluder. On exposed terrain, porous materials darken
-most, with a rough Fresnel sky sheen on upward faces. The pass covers nearby opaque
-terrain, including the inset tops of paths and mud, and gives leaves and solid ice a
-low-absorption treatment.
+The terrain volume uses vanilla block tags and a small material table to group wet
+surfaces. Porous materials darken most. Grass blocks, moss and plants darken moderately.
+Stone and planks pick up a stronger rough sky sheen at grazing angles. Leaves and ice
+absorb little. The solid classes cast the same direct-sun shadows. Wet shading also
+covers the inset tops of paths and mud and crossed plant geometry.
 The `wetGround` option applies live.
 
 ## Direction

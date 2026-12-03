@@ -38,7 +38,8 @@ shallows. Full water adds reflections from visible terrain. The Water setting al
 either tier to be selected independently of the lighting preset.
 
 **Wet ground** darkens exposed terrain in rain and gives upward faces a soft sky sheen.
-Roofed and canopied ground stays dry. After the rain passes, the darkening fades over about a minute.
+Ground beneath solid roofs stays dry, and leaves let some rain through. After the rain passes,
+the wetness fades over about a minute.
 
 Sodium is optional. An installation of Iris or Vitrail gives the shader-pack renderer
 control of lighting, atmosphere, water and wet ground. The 26.2 jar provides bounced sunlight.
