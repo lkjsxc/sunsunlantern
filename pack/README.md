@@ -1,6 +1,6 @@
 # Sunsun Lantern Pack
 
-Download [Sunsun Lantern Pack 0.1.0-alpha.7](https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.7/sunsunlantern-0.1.0-alpha.7.mrpack)
+Download [Sunsun Lantern Pack 0.1.0-alpha.8](https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.8/sunsunlantern-0.1.0-alpha.8.mrpack)
 from GitHub and import the `.mrpack` as a new instance. Use Java 25.
 
 - **Modrinth App** — Choose **Create instance** → **Upload a modpack** and select the file.
@@ -33,7 +33,7 @@ and SHA-512 hashes, and the default settings.
 | Mod Menu | 21.0.2 | MIT | [Modrinth](https://modrinth.com/version/Gu63yAGP) · [Source](https://github.com/TerraformersMC/ModMenu) |
 | Sodium | 0.9.2 for Fabric 26.3 | PolyForm Shield 1.0.0 | [Modrinth](https://modrinth.com/version/bAZQdGpg) · [Source](https://github.com/CaffeineMC/sodium) |
 | Distant Horizons | 3.3.4 for 26.3 | LGPL-3.0-only | [Modrinth](https://modrinth.com/version/TGgEbP9A) · [Source](https://gitlab.com/distant-horizons-team/distant-horizons) |
-| Sunsun Lantern | 0.1.0-alpha.7 for 26.3 | Apache-2.0 | [GitHub release](https://github.com/lkjsxc/sunsunlantern/releases/tag/v0.1.0-alpha.7) · [Source](https://github.com/lkjsxc/sunsunlantern/tree/v0.1.0-alpha.7) |
+| Sunsun Lantern | 0.1.0-alpha.8 for 26.3 | Apache-2.0 | [GitHub release](https://github.com/lkjsxc/sunsunlantern/releases/tag/v0.1.0-alpha.8) · [Source](https://github.com/lkjsxc/sunsunlantern/tree/v0.1.0-alpha.8) |
 
 The pack's files are available under [Apache-2.0](../LICENSE). See [NOTICE](../NOTICE).
 
