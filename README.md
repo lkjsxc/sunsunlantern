@@ -7,6 +7,9 @@ path, and a sunlit surface can contribute even when it is outside the view.
 
 ## Install and try it
 
+For a ready-to-import Minecraft Java 26.3 instance with Sodium and Distant Horizons, see
+the [Sunsun Lantern Pack](pack/README.md).
+
 Use Java 25 and choose the jar for your Minecraft version.
 
 | Minecraft Java | Fabric Loader | Fabric API |

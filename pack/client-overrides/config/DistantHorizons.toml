@@ -1,0 +1,5 @@
+[client.advanced.autoUpdater]
+enableAutoUpdater = false
+
+[client.advanced.graphics.quality]
+lodChunkRenderDistanceRadius = 24

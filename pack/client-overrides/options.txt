@@ -1,0 +1,5 @@
+version:5023
+preferredGraphicsBackend:"vulkan"
+graphicsPreset:"custom"
+renderDistance:8
+simulationDistance:5

@@ -1,0 +1,33 @@
+# Sunsun Lantern Pack
+
+Import [Sunsun Lantern Pack 0.1.0-alpha.2](https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.2/sunsunlantern-0.1.0-alpha.2.mrpack)
+as a new instance in the Modrinth App or Prism Launcher. Use Java 25. The pack targets
+Minecraft Java 26.3 with Fabric Loader 0.20.1 and starts with Vulkan selected, 8 chunks of
+normal render distance and 24 chunks of Distant Horizons render distance.
+
+Prism Launcher asks for confirmation before downloading the Sunsun Lantern jar from this
+repository's GitHub release.
+
+Bounced sunlight is on by default. Visit a shaded Overworld cave near a sunlit opening and
+press **B** to compare. Allow terrain to rebuild after toggling. The effect changes nearby
+opaque terrain, while Distant Horizons renders far terrain with its own lighting.
+
+## Downloads and licences
+
+Each mod is fetched during import. The pack contains the download URLs, file sizes, SHA-1
+and SHA-512 hashes, and the default settings.
+
+| Component | Version | Licence | Download and source |
+| --- | --- | --- | --- |
+| Fabric Loader | 0.20.1 | Apache-2.0 | [Fabric loader metadata](https://meta.fabricmc.net/v2/versions/loader/26.3/0.20.1) · [Source](https://github.com/FabricMC/fabric-loader) |
+| Fabric API | 0.168.0+26.3 | Apache-2.0 | [Modrinth](https://modrinth.com/version/MkVuWdxf) · [Source](https://github.com/FabricMC/fabric-api) |
+| Sodium | 0.9.2 for Fabric 26.3 | PolyForm Shield 1.0.0 | [Modrinth](https://modrinth.com/version/bAZQdGpg) · [Source](https://github.com/CaffeineMC/sodium) |
+| Distant Horizons | 3.3.4 for 26.3 | LGPL-3.0-only | [Modrinth](https://modrinth.com/version/TGgEbP9A) · [Source](https://gitlab.com/distant-horizons-team/distant-horizons) |
+| Sunsun Lantern | 0.1.0-alpha.2 for 26.3 | Apache-2.0 | [GitHub release](https://github.com/lkjsxc/sunsunlantern/releases/tag/v0.1.0-alpha.2) · [Source](https://github.com/lkjsxc/sunsunlantern/tree/v0.1.0-alpha.2) |
+
+The pack's files are available under [Apache-2.0](../LICENSE). See [NOTICE](../NOTICE).
+
+## Build
+
+From the repository root, run `python3 pack/build.py build/pack`. The archive is built
+offline from [the pinned index](modrinth.index.json) and the client overrides.
