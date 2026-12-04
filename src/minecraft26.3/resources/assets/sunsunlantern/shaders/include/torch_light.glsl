@@ -11,6 +11,7 @@ uniform sampler2D LanternHeldLightmap;
 const int TORCHES_PER_CELL = 8;
 const int TORCH_SPILL = 4096;
 const int TORCH_VERTICAL_EMITTER = 8192;
+const int TORCH_ENCLOSED_EMITTER = 16384;
 const vec3 TORCH_LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 ivec2 torchCell(vec3 surface) {
@@ -86,25 +87,45 @@ float torchVisibility(vec3 start, vec3 source, vec3 direction, float reach, int 
     return hardShadow ? float(distance >= reach) : transmission;
 }
 
+vec2 trimLanternEmitter(float startY, float enter, float exit, int y, vec2 visible) {
+    // Project the block's vertical span back to the emitter. Its shadow is at
+    // least one block tall there, so it can only trim the ends of the emitter.
+    vec2 height = vec2(y, y + 1) - startY;
+    vec2 entry = height / max(enter, 0.00001);
+    vec2 departure = height / max(exit, 0.00001);
+    float low = min(entry.x, departure.x);
+    float high = max(entry.y, departure.y);
+    if (low <= visible.x) {
+        visible.x = max(visible.x, high);
+    } else {
+        visible.y = min(visible.y, low);
+    }
+    return visible;
+}
+
 vec2 clipLanternEmitter(ivec2 column, float startY, float enter, float exit, vec2 visible) {
     int bottom = int(floor(startY + min(enter * visible.x, exit * visible.x)));
     int top = int(floor(startY + max(enter * visible.y, exit * visible.y)));
+#ifdef LANTERN_UNDERWATER
     for (int y = bottom; y <= top; ++y) {
         if (!torchOccluder(ivec3(column.x, y, column.y))) continue;
-        // Project the block's vertical span back to the emitter. Its shadow is at
-        // least one block tall there, so it can only trim the ends of the emitter.
-        vec2 height = vec2(y, y + 1) - startY;
-        vec2 entry = height / max(enter, 0.00001);
-        vec2 departure = height / max(exit, 0.00001);
-        float low = min(entry.x, departure.x);
-        float high = max(entry.y, departure.y);
-        if (low <= visible.x) {
-            visible.x = max(visible.x, high);
-        } else {
-            visible.y = min(visible.y, low);
-        }
+        visible = trimLanternEmitter(startY, enter, exit, y, visible);
         if (visible.x >= visible.y) break;
     }
+#else
+    // All strips use the same packed opacity for a column. Trim in ascending
+    // voxel order using each strip's own entry and exit distances.
+    for (int first = bottom; first <= top; first = (first | 15) + 1) {
+        int last = min(top, first | 15);
+        uint solid = solidColumn(ivec3(column.x, first, column.y)) >> (first & 15);
+        solid &= (1u << (last - first + 1)) - 1u;
+        for (int y = first; solid != 0u; ++y, solid >>= 1) {
+            if ((solid & 1u) == 0u) continue;
+            visible = trimLanternEmitter(startY, enter, exit, y, visible);
+            if (visible.x >= visible.y) return visible;
+        }
+    }
+#endif
     return visible;
 }
 
@@ -264,6 +285,11 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
                 bool verticalEmitter = ground && (flags & TORCH_VERTICAL_EMITTER) != 0;
                 if (radiance < (verticalEmitter ? 0.008 : 0.012)) continue;
                 spillTraces++;
+#ifndef LANTERN_UNDERWATER
+                // An opaque enclosure disconnects this source from skylit receivers.
+                // Preserve its place in the spill budget for other sources.
+                if ((flags & TORCH_ENCLOSED_EMITTER) != 0) continue;
+#endif
                 float visibility = verticalEmitter ? lanternSpillVisibility(start, source.xyz)
                     : torchVisibility(start, source.xyz, direction, distance, flags, true);
                 if (visibility == 0.0) continue;

@@ -16,7 +16,7 @@ public final class BlockLightGrid {
     public enum Support { NONE, DOWN, UP, NORTH, SOUTH, WEST, EAST }
 
     public enum Spill {
-        NONE(0), POINT(4096), VERTICAL(4096 | 8192);
+        NONE(0), POINT(4096), VERTICAL(4096 | 8192), ENCLOSED_VERTICAL(4096 | 8192 | 16384);
 
         private final int flags;
 

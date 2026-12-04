@@ -46,14 +46,28 @@ bool inVolume(ivec3 cell) {
     return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, 16 * SECTION_COUNTS));
 }
 
-ivec2 voxelData(ivec3 cell) {
+int sectionSlot(ivec3 cell) {
     ivec3 section = ((cell >> 4) + AtlasOffset.xyz) % SECTION_COUNTS;
+    return section.x + SECTION_COUNTS.x * (section.z + SECTION_COUNTS.z * section.y);
+}
+
+ivec2 voxelData(ivec3 cell) {
     ivec3 local = cell & 15;
-    int slot = section.x + SECTION_COUNTS.x * (section.z + SECTION_COUNTS.z * section.y);
+    int slot = sectionSlot(cell);
     ivec2 tile = ivec2(slot & 15, slot >> 4) << 6;
     ivec2 texel = tile + ivec2(local.x + ((local.y & 3) << 4), local.z + ((local.y >> 2) << 4));
     return ivec2(texelFetch(WorldBlocks, texel, 0).rg * 255.0 + 0.5);
 }
+
+#if defined(LANTERN_TORCH) && !defined(LANTERN_UNDERWATER)
+uint solidColumn(ivec3 cell) {
+    if (!inVolume(cell)) return 65535u;
+    int slot = sectionSlot(cell);
+    ivec2 tile = (ivec2(slot & 63, slot >> 6) << 4) + ivec2(0, 1536);
+    uvec2 bytes = uvec2(texelFetch(WorldBlocks, tile + (cell.xz & 15), 0).rg * 255.0 + 0.5);
+    return bytes.x | (bytes.y << 8);
+}
+#endif
 
 int voxel(ivec3 cell) {
     return voxelData(cell).r;

@@ -1,6 +1,9 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
+import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
+import io.github.lkjsxc.sunsunlantern.core.LightEnclosure;
+import io.github.lkjsxc.sunsunlantern.core.LightEnclosure.Cell;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -24,6 +27,8 @@ final class ShadowVolume {
     static final int TILE_SIZE = 64;
     static final int ATLAS_COLUMNS = 16;
     static final int SLOT_COUNT = WIDTH * WIDTH * HEIGHT;
+    static final int ATLAS_HEIGHT = TILE_SIZE * SLOT_COUNT / ATLAS_COLUMNS;
+    static final int MASK_COLUMNS = TILE_SIZE * ATLAS_COLUMNS / 16;
 
     private static final int OTHER = 0;
     private static final int PLANT = 1;
@@ -61,13 +66,14 @@ final class ShadowVolume {
     private final Section[] sections = new Section[SLOT_COUNT];
     private final boolean[] captureDirty = new boolean[SLOT_COUNT];
     private final boolean[] uploadDirty = new boolean[SLOT_COUNT];
+    private final LightEnclosure enclosure = new LightEnclosure();
     private ClientLevel level;
     private SectionPos origin;
     private boolean trackLights;
     private int sourceCount;
     private boolean lightGridDirty = true;
 
-    private record Section(byte[] blocks, List<Source> sources) {}
+    private record Section(byte[] blocks, byte[] columnMasks, List<Source> sources, boolean hasLantern) {}
 
     SectionPos origin() {
         return origin;
@@ -75,6 +81,10 @@ final class ShadowVolume {
 
     byte[] data(int slot) {
         return sections[slot] == null ? null : sections[slot].blocks();
+    }
+
+    byte[] columnMasks(int slot) {
+        return sections[slot] == null ? null : sections[slot].columnMasks();
     }
 
     boolean takeUpload(int slot) {
@@ -101,10 +111,33 @@ final class ShadowVolume {
         var result = new ArrayList<Source>();
         for (var section : sections) {
             if (section != null) {
-                result.addAll(section.sources());
+                for (var source : section.sources()) {
+                    if (source.spill() == Spill.VERTICAL && enclosure.enclosed(source.x(), source.y(), source.z(), this::spillCell)) {
+                        source = new Source(source.x(), source.y(), source.z(), source.offsetX(), source.offsetY(),
+                            source.offsetZ(), source.emission(), source.palette(), source.flame(), source.support(),
+                            source.solid(), Spill.ENCLOSED_VERTICAL);
+                    }
+                    result.add(source);
+                }
             }
         }
         return result;
+    }
+
+    private Cell spillCell(int x, int y, int z) {
+        int sx = x >> 4, sy = y >> 4, sz = z >> 4;
+        if (!contains(origin, sx, sy, sz)) {
+            return Cell.SKYLIT_OR_UNKNOWN;
+        }
+        byte[] blocks = data(slot(sx, sy, sz));
+        if (blocks == null) {
+            return Cell.SKYLIT_OR_UNKNOWN;
+        }
+        int packed = blocks[2 * blockIndex(x & 15, y & 15, z & 15)] & 127;
+        if (packed >= OPAQUE) {
+            return Cell.OPAQUE;
+        }
+        return packed >> 2 >= 12 ? Cell.SKYLIT_OR_UNKNOWN : Cell.OPEN;
     }
 
     void clear() {
@@ -191,8 +224,31 @@ final class ShadowVolume {
         lightGridDirty |= !before.equals(after);
         byte[] previousBlocks = data(slot);
         byte[] nextBlocks = next == null ? null : next.blocks();
-        uploadDirty[slot] |= !Arrays.equals(previousBlocks, nextBlocks);
         sections[slot] = next;
+        if (!Arrays.equals(previousBlocks, nextBlocks)) {
+            uploadDirty[slot] = true;
+            lightGridDirty |= sourceCount > 0 && lanternNearSection(slot);
+        }
+    }
+
+    private boolean lanternNearSection(int changed) {
+        // A source's 16-block receiver bound reaches only one section in either direction.
+        // Matching wrapped slots may over-invalidate at the volume boundary.
+        for (int y = offsetY(changed) - 1; y <= offsetY(changed) + 1; y++) {
+            for (int z = offsetZ(changed) - 1; z <= offsetZ(changed) + 1; z++) {
+                for (int x = offsetX(changed) - 1; x <= offsetX(changed) + 1; x++) {
+                    var section = sections[slot(x, y, z)];
+                    if (section != null && section.hasLantern()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static int blockIndex(int x, int y, int z) {
+        return x + ((y & 3) << 4) + ((z + ((y >> 2) << 4)) << 6);
     }
 
     private Section capture(int x, int y, int z) {
@@ -206,6 +262,7 @@ final class ShadowVolume {
         var light = sky.getDataLayerData(SectionPos.of(x, y, z));
         var cursor = new BlockPos.MutableBlockPos();
         var bytes = new byte[4096 * 2];
+        var columnMasks = new byte[16 * 16 * 2];
         boolean hasLights = trackLights && !section.hasOnlyAir()
             && section.maybeHas(state -> state.getLightEmission() > 0);
         List<Source> sources = hasLights ? new ArrayList<>() : List.of();
@@ -217,6 +274,7 @@ final class ShadowVolume {
                 // Without a data layer, sky light is constant vertically within this section.
                 int inherited = light == null
                     ? sky.getLightValue(cursor.set((x << 4) + ox, y << 4, (z << 4) + oz)) : 0;
+                int solidMask = 0;
                 for (int oy = 0; oy < 16; oy++) {
                     var state = empty ? null : section.getBlockState(ox, oy, oz);
                     int type = empty ? OTHER : material(state);
@@ -225,19 +283,26 @@ final class ShadowVolume {
                         sources.add(TorchSources.from(state, (x << 4) + ox, (y << 4) + oy, (z << 4) + oz, emission));
                     }
                     boolean solid = type >= OPAQUE;
+                    if (solid) {
+                        solidMask |= 1 << oy;
+                    }
                     hasCasters |= solid || type == LEAVES;
                     int skyLight = solid ? 0 : light == null ? inherited : light.get(ox, oy, oz);
-                    int index = ox + ((oy & 3) << 4) + ((oz + ((oy >> 2) << 4)) << 6);
+                    int index = blockIndex(ox, oy, oz);
                     // Non-solid entries use two material bits and four sky bits. Solids start at 64.
                     bytes[2 * index] = (byte) (type | (skyLight << 2));
                     bytes[2 * index + 1] = (byte) emission;
                 }
+                int column = 2 * (ox + 16 * oz);
+                columnMasks[column] = (byte) solidMask;
+                columnMasks[column + 1] = (byte) (solidMask >> 8);
             }
         }
         if (hasCasters) {
             bytes[0] |= HAS_CASTERS;
         }
-        return new Section(bytes, List.copyOf(sources));
+        return new Section(bytes, columnMasks, List.copyOf(sources),
+            sources.stream().anyMatch(source -> source.spill() == Spill.VERTICAL));
     }
 
     static int material(BlockState state) {

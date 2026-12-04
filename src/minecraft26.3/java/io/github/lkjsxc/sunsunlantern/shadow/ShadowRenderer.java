@@ -218,7 +218,7 @@ public final class ShadowRenderer {
             atlas = device.createTexture("Sunsun Lantern world occupancy",
                 GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT,
                 GpuFormat.RG8_UNORM, tile * ShadowVolume.ATLAS_COLUMNS,
-                tile * ShadowVolume.SLOT_COUNT / ShadowVolume.ATLAS_COLUMNS, 1, 1);
+                ShadowVolume.ATLAS_HEIGHT + 16 * ShadowVolume.SLOT_COUNT / ShadowVolume.MASK_COLUMNS, 1, 1);
             atlasView = device.createTextureView(atlas);
             encoder.clearColorTexture(atlas, new Vector4f());
             var info = device.getDeviceInfo();
@@ -342,6 +342,7 @@ public final class ShadowRenderer {
         int tile = ShadowVolume.TILE_SIZE;
         try (var stack = MemoryStack.stackPush()) {
             var bytes = stack.malloc(tile * tile * 2);
+            var masks = bytes.slice(0, 16 * 16 * 2);
             for (int slot = 0; slot < ShadowVolume.SLOT_COUNT; slot++) {
                 if (!volume.takeUpload(slot)) {
                     continue;
@@ -355,6 +356,12 @@ public final class ShadowRenderer {
                 int x = (slot % ShadowVolume.ATLAS_COLUMNS) * tile;
                 int y = (slot / ShadowVolume.ATLAS_COLUMNS) * tile;
                 TextureUpload.write(encoder, atlas, bytes, x, y, tile, tile);
+                if (data != null) {
+                    masks.put(0, volume.columnMasks(slot), 0, masks.capacity());
+                }
+                int maskX = (slot % ShadowVolume.MASK_COLUMNS) * 16;
+                int maskY = ShadowVolume.ATLAS_HEIGHT + (slot / ShadowVolume.MASK_COLUMNS) * 16;
+                TextureUpload.write(encoder, atlas, masks, maskX, maskY, 16, 16);
             }
         }
     }

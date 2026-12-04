@@ -64,7 +64,8 @@ the leased Radeon 780M.
 
 ## Sun shadows
 
-The 26.3 client stores a 128 × 96 × 128 block window in a 3 MiB RG8 atlas. Seven bits of the red channel encode
+The 26.3 client stores a 128 × 96 × 128 block window in an RG8 atlas. The voxel tiles occupy 3 MiB.
+Seven bits of the red channel encode
 either an opaque material or a non-solid material with four bits of sky light. The high bit
 of the first texel marks sections containing occluders, so rays can skip empty sections.
 Each 16³ section owns a fixed 64 × 64 tile, wrapped
@@ -212,7 +213,12 @@ damps the effect on sun-exposed faces. In both tiers, upwards-facing outdoor gro
 receives extra spill from up to three placed torches or lanterns. A direct ray to the
 flame must clear opaque blocks, including the source's attachment. For lanterns, three
 vertical strips sample visibility across the emitter, so a sill or jamb can block part
-of the light. An exposed lower wall can receive light from one nearby ground sample
+of the light. The three strips read packed 16-block solidity masks from the atlas.
+Each strip uses its own intersection distances to clip against the same occupancy data.
+The source grid skips exterior lantern traces when the section snapshot shows no
+connected skylit voxel in reach. The search includes diagonal neighbors and keeps
+tracing when it reaches unloaded data or its search limit. Changes in nearby
+sections refresh the result. An exposed lower wall can receive light from one nearby ground sample
 per torch, with a clear path required on both sides of the bounce. For other receivers,
 Fast evaluates colour and falloff without shadows. Full traces up to three nearby lights
 with penumbrae that widen away from the occluder. Those traces exclude the attachment and
