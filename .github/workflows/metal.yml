@@ -6,12 +6,13 @@ permissions:
   contents: read
 jobs:
   render:
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        lantern: [aligned, alpha11, alpha12]
+        os: [macos-15, macos-26]
+        lantern: [fixed]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -41,7 +42,7 @@ jobs:
               assert hashlib.sha512(data).hexdigest() == mod["hashes"]["sha512"]
               pathlib.Path("metal-probe/run",path).write_bytes(data)
           PY
-          if [[ "$LANTERN" == aligned ]]; then
+          if [[ "$LANTERN" == fixed ]]; then
             gradle --no-daemon build
             cp build/26.3/libs/*.jar metal-probe/run/mods/
           else
@@ -55,7 +56,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: metal-${{ matrix.lantern }}
+          name: metal-${{ matrix.os }}-${{ matrix.lantern }}
           path: |
             metal-probe/run/screenshots/*.png
             metal-probe/run/logs/latest.log
