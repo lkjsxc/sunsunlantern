@@ -133,6 +133,14 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         float saturation = mix(0.34, 0.81, smoothstep(0.65, 5.5, distance));
         // A soul light keeps enough of its blue-green hue even at its core.
         if (palette == 1) saturation = max(saturation, 0.78);
+#ifdef LANTERN_HELD_LIGHT
+        if (held && palette == 0 && reach == 14.0) {
+            // Restore the near-field light a placed torch gets from the vanilla lightmap.
+            float core = 1.0 - smoothstep(4.0, 9.0, distance);
+            saturation = mix(saturation, 0.90, core);
+            radiance *= 1.0 + 1.88 * core;
+        }
+#endif
         vec3 color = mix(vec3(1.0, 0.97, 0.91), lanternTorchColor(flags), saturation);
 #ifdef LANTERN_HELD_LIGHT
         if (held) {
