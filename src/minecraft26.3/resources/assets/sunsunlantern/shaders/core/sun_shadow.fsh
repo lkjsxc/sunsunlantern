@@ -14,6 +14,9 @@
 uniform sampler2D SceneColor;
 uniform sampler2D SceneDepth;
 uniform sampler2D WorldBlocks;
+#ifndef LANTERN_UNDERWATER
+uniform sampler2D BounceColorField;
+#endif
 
 layout(location = 0) in vec2 clipXY;
 layout(location = 1) flat in mat4 clipToWorld;
@@ -239,6 +242,25 @@ vec3 shadeSun(vec3 terrain, vec3 surface, vec3 normal, vec3 axis, vec3 start, fl
     return skyFill + direct * amount * visibility;
 }
 
+#ifndef LANTERN_UNDERWATER
+vec3 diffuseBounceColor(vec3 color, ivec3 receiver, vec3 normal, float amount) {
+    const int SIZE = 48;
+    ivec3 local = receiver + VolumeOrigin.xyz - BounceOrigin.xyz;
+    if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, ivec3(SIZE)))) {
+        return color;
+    }
+    int face = normal.y != 0.0 ? int(normal.y > 0.0)
+        : normal.z != 0.0 ? 2 + int(normal.z > 0.0) : 4 + int(normal.x > 0.0);
+    ivec2 texel = ivec2(6 * (local.x + SIZE * (local.z & 1)) + face, (local.y * SIZE + local.z) / 2);
+    vec2 encoded = texelFetch(BounceColorField, texel, 0).rg * 255.0;
+    vec2 chroma = (encoded - step(vec2(127.5), encoded) * 256.0) / 127.0;
+    vec3 tint = vec3(chroma.x, 0.0, chroma.y);
+    // The mesh already carries the diffuse luminance. Only correct its chroma in the scene color.
+    tint -= dot(tint, vec3(0.2126, 0.7152, 0.0722));
+    return color * sqrt(max(vec3(0.25), 1.0 + amount * 4.0 * tint));
+}
+#endif
+
 #ifdef LANTERN_TORCH
 #include <sunsunlantern:torch_light.glsl>
 #endif
@@ -297,11 +319,18 @@ bool shadeSurface(vec3 fromCamera, float range, float footprint, float heightSte
     int packed = receiverData.r;
     float fade = 1.0 - smoothstep(38.0, TRACE_RANGE, range);
     float sun = 0.0;
-    if (blockFace && SunDirectionStrength.w > 0.0 && shadowMaterial(packed) == OPAQUE) {
+    float bounce = 0.0;
+    if (blockFace && (SunDirectionStrength.w > 0.0 || CameraInVolume.w > 0.0)
+        && shadowMaterial(packed) == OPAQUE) {
         ivec3 outside = ivec3(floor(start));
         if (inVolume(outside)) {
             float sky = float(blockSkylight(voxel(outside)));
             sun = SunDirectionStrength.w * smoothstep(8.0, 14.0, sky) * fade;
+#ifndef LANTERN_UNDERWATER
+            // Keep tint inside the overlap of successive camera-local snapshots.
+            bounce = CameraInVolume.w * (1.0 - smoothstep(9.0, 15.0, range))
+                * (1.0 - smoothstep(13.0, 15.0, sky));
+#endif
         }
     }
 #ifdef LANTERN_WET
@@ -326,15 +355,20 @@ bool shadeSurface(vec3 fromCamera, float range, float footprint, float heightSte
     torch = (blockFace || normal.y > 0.5) && receiverData.g == 0;
 #endif
 #ifdef LANTERN_WET
-    if (!torch && wet == 0.0 && sun == 0.0) {
+    if (!torch && wet == 0.0 && sun == 0.0 && bounce == 0.0) {
         return false;
     }
 #else
-    if (!torch && sun == 0.0) {
+    if (!torch && sun == 0.0 && bounce == 0.0) {
         return false;
     }
 #endif
     vec3 localLight = vec3(0.0);
+#ifndef LANTERN_UNDERWATER
+    if (bounce > 0.0) {
+        color = diffuseBounceColor(color, receiver, normal, bounce);
+    }
+#endif
 #ifdef LANTERN_TORCH
     if (torch) {
         color = lanternTorchDiffuse(color, surface, start, normal, fade, localLight);

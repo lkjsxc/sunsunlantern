@@ -7,15 +7,18 @@ import net.minecraft.core.SectionPos;
 
 final class TerrainField {
     private static final int SECTION_FACES = 16 * 16 * 16 * SunBounce.FACES;
-    static final TerrainField EMPTY = new TerrainField(new Long2ObjectOpenHashMap<>());
+    static final TerrainField EMPTY = new TerrainField(new Long2ObjectOpenHashMap<>(), null);
 
     final Long2ObjectOpenHashMap<byte[]> sections;
+    final LanternClient.BounceColor color;
 
-    private TerrainField(Long2ObjectOpenHashMap<byte[]> sections) {
+    private TerrainField(Long2ObjectOpenHashMap<byte[]> sections, LanternClient.BounceColor color) {
         this.sections = sections;
+        this.color = color;
     }
 
-    static TerrainField from(byte[] data, BlockPos origin, int width, int height, int depth) {
+    static TerrainField from(byte[] data, BlockPos origin, int width, int height, int depth,
+                             LanternClient.BounceColor color) {
         var sections = new Long2ObjectOpenHashMap<byte[]>();
         int offset = 0;
         for (int y = origin.getY(); y < origin.getY() + height; y++) {
@@ -36,7 +39,7 @@ final class TerrainField {
                 }
             }
         }
-        return new TerrainField(sections);
+        return new TerrainField(sections, color);
     }
 
     int light(BlockPos pos, int face) {

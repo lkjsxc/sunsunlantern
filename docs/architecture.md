@@ -46,9 +46,14 @@ avoid frame-to-frame sampling noise. Use a bounded local field and discard stale
 changes. The client samples six rows per tick across a 48³ volume. Nearby block edits,
 chunk arrivals or unloads and snapped camera movement invalidate the snapshot. Only changed
 face-light sections are scheduled for new meshes. The local config and the B key provide
-paired captures. Limit this slice to full-block receivers and neutral bounce carried by
-the terrain lightmap. Texture albedo, color bleeding, translucent transport and far-field
-lighting need their own representation and tests.
+paired captures. The lightmap carries the scalar lift for full-block receivers. On 26.3, the same
+visibility and transfer weights accumulate the material's linear red-minus-green and
+blue-minus-green from block map colours. The material colour is an approximation of texture
+reflectance. The worker publishes two signed bytes per face with the scalar field. The existing
+opaque pass samples that field in world coordinates and adjusts chroma in daylight where the
+diffuse term has headroom. It fades inside the overlap of the camera-local snapshots. The texture
+updates only when the worker publishes a new field. Translucent and distant terrain use their
+existing paths.
 
 Verify the recreated cavern and outdoor control in the copied software harness. Software
 launches establish function and visual evidence. Timing claims require matched off/on runs on

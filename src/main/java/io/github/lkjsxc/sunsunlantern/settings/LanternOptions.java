@@ -70,6 +70,10 @@ public final class LanternOptions {
         return !shadersInstalled() && settings.bouncedSunlight();
     }
 
+    public static boolean coloredBounceEnabled() {
+        return advancedLightingSupported() && bounceEnabled();
+    }
+
     public static boolean directEnabled() {
         return !shadersInstalled() && advancedLightingSupported() && settings.sunShadows();
     }

@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
@@ -97,12 +98,13 @@ public final class ShadowRenderer {
         register.accept(TorchRenderer.HALO);
     }
 
-    private static final int FRAME_BYTES = 128;
+    private static final int FRAME_BYTES = 144;
     private static final int WET_FRAME_BYTES = FRAME_BYTES + 32;
     private static GpuTexture sceneColor;
     private static GpuTextureView sceneColorView;
     private static GpuTexture atlas;
     private static GpuTextureView atlasView;
+    private static final BounceAtlas BOUNCE = new BounceAtlas();
     private static boolean loggedWet;
     private static boolean loggedTorch;
     private static boolean loggedHeldTorch;
@@ -113,17 +115,20 @@ public final class ShadowRenderer {
     private static RenderPipeline pipeline(String name, boolean haze, boolean wet, boolean reflections,
         TorchPass torch, WaterMode underwater) {
         var shader = Identifier.fromNamespaceAndPath("sunsunlantern", "core/sun_shadow");
+        var scene = BindGroupLayout.builder()
+            .withUniform("Projection", UniformType.UNIFORM_BUFFER)
+            .withUniform("ShadowFrame", UniformType.UNIFORM_BUFFER)
+            .withUniform("SceneColor", UniformType.COMBINED_IMAGE_SAMPLER)
+            .withUniform("SceneDepth", UniformType.COMBINED_IMAGE_SAMPLER)
+            .withUniform("WorldBlocks", UniformType.COMBINED_IMAGE_SAMPLER);
+        if (underwater == WaterMode.OFF) {
+            scene.withUniform("BounceColorField", UniformType.COMBINED_IMAGE_SAMPLER);
+        }
         var builder = RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("sunsunlantern", "pipeline/" + name))
             .withVertexShader(shader)
             .withFragmentShader(shader)
-            .withBindGroupLayout(BindGroupLayout.builder()
-                .withUniform("Projection", UniformType.UNIFORM_BUFFER)
-                .withUniform("ShadowFrame", UniformType.UNIFORM_BUFFER)
-                .withUniform("SceneColor", UniformType.COMBINED_IMAGE_SAMPLER)
-                .withUniform("SceneDepth", UniformType.COMBINED_IMAGE_SAMPLER)
-                .withUniform("WorldBlocks", UniformType.COMBINED_IMAGE_SAMPLER)
-                .build())
+            .withBindGroupLayout(scene.build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),
                 GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_COLOR))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
@@ -176,7 +181,8 @@ public final class ShadowRenderer {
         return volume != null && state.cameraRenderState.fogType == FogType.NONE
             && !state.renderWireframeTerrain
             && (torchPass(volume, false) != TorchPass.OFF || wetness(state) > 0.0f
-                || strength(state) > 0.0f && RenderSystem.getCompiledPipelineNullable(PIPELINES[0][0][0]) != null);
+                || (strength(state) > 0.0f || bounceStrength(state) > 0.0f)
+                    && RenderSystem.getCompiledPipelineNullable(PIPELINES[0][0][0]) != null);
     }
 
     public static boolean draw(LevelRenderState state, RenderTarget target) {
@@ -220,6 +226,9 @@ public final class ShadowRenderer {
                 info.backendName(), info.name(), info.driverInfo());
         }
         upload(encoder, volume);
+        float bounce = underwater ? 0.0f : bounceStrength(state);
+        var color = bounce > 0.0f ? LanternClient.bounceColor() : null;
+        var colorView = underwater ? null : BOUNCE.prepare(encoder, color);
         var grid = torch == 0 ? null : TorchRenderer.prepare(encoder, volume);
         if (grid != null && !loggedTorch) {
             loggedTorch = true;
@@ -239,7 +248,7 @@ public final class ShadowRenderer {
             bytes.position(64);
             bytes.putFloat((float) (camera.pos.x - (origin.x() << 4)))
                 .putFloat((float) (camera.pos.y - (origin.y() << 4)))
-                .putFloat((float) (camera.pos.z - (origin.z() << 4))).putFloat(0);
+                .putFloat((float) (camera.pos.z - (origin.z() << 4))).putFloat(bounce);
             bytes.putInt(Math.floorMod(origin.x(), ShadowVolume.WIDTH))
                 .putInt(Math.floorMod(origin.y(), ShadowVolume.HEIGHT))
                 .putInt(Math.floorMod(origin.z(), ShadowVolume.WIDTH)).putInt(0);
@@ -247,6 +256,8 @@ public final class ShadowRenderer {
             float angle = state.skyRenderState.sunAngle;
             bytes.putFloat(-Mth.sin(angle)).putFloat(Mth.cos(angle)).putFloat(0)
                 .putFloat(underwater ? 0.0f : strength(state));
+            var colorOrigin = color == null ? BlockPos.ZERO : color.origin();
+            bytes.putInt(colorOrigin.getX()).putInt(colorOrigin.getY()).putInt(colorOrigin.getZ()).putInt(0);
             if (torch != 0) {
                 float tick = (level.getGameTime() & 1023) + (level.tickRateManager().runsNormally() ? state.worldPartialTicks : 0);
                 float daylight = level.dimension() == Level.OVERWORLD
@@ -285,6 +296,9 @@ public final class ShadowRenderer {
                     ? RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR) : nearest);
                 pass.setUniform("SceneDepth", target.getDepthTextureView(), nearest);
                 pass.setUniform("WorldBlocks", atlasView, nearest);
+                if (!underwater) {
+                    pass.setUniform("BounceColorField", colorView, nearest);
+                }
                 if (underwater) {
                     pass.setUniform("LanternUnderwater", UnderwaterRenderer.frame());
                 }
@@ -364,8 +378,17 @@ public final class ShadowRenderer {
     }
 
     private static float strength(LevelRenderState state) {
+        return LanternOptions.directEnabled() ? daylight(state) : 0.0f;
+    }
+
+    private static float bounceStrength(LevelRenderState state) {
+        return LanternOptions.coloredBounceEnabled() && LanternClient.bounceColor() != null
+            ? daylight(state) : 0.0f;
+    }
+
+    private static float daylight(LevelRenderState state) {
         var level = Minecraft.getInstance().level;
-        if (!LanternOptions.directEnabled() || level.dimension() != Level.OVERWORLD) {
+        if (level.dimension() != Level.OVERWORLD) {
             return 0.0f;
         }
         float height = Mth.cos(state.skyRenderState.sunAngle);
@@ -391,6 +414,7 @@ public final class ShadowRenderer {
 
     static void close() {
         TorchRenderer.close();
+        BOUNCE.close();
         closeSceneColor();
         if (atlas != null) {
             atlasView.close();

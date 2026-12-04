@@ -60,7 +60,7 @@ public final class ShadowClient implements ClientModInitializer {
         heldLights.update(torch && level != null ? client.player : null);
         boolean wet = LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f);
         if (level == null || !(torch || overworld && (LanternOptions.directEnabled() || wet
-            || LanternOptions.water() != WaterMode.OFF))) {
+            || LanternOptions.water() != WaterMode.OFF || LanternOptions.coloredBounceEnabled()))) {
             volume.clear();
             return;
         }

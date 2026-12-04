@@ -13,11 +13,16 @@ public final class SunBounce {
     private static final double FACE_OFFSET = 0.501;
     private static final double DIFFUSE_REFLECTANCE = 0.45;
     private static final double MAX_SKY_LIFT = 0.92;
+    private static final double[] LINEAR = new double[256];
     private static final int[] DAYLIGHT_ANGLES = {-52, -26, 0, 26, 52};
     private static final double[] SUN_X = new double[DAYLIGHT_ANGLES.length];
     private static final double[] SUN_Y = new double[DAYLIGHT_ANGLES.length];
 
     static {
+        for (int i = 0; i < LINEAR.length; i++) {
+            double s = i / 255.0;
+            LINEAR[i] = s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        }
         for (int i = 0; i < DAYLIGHT_ANGLES.length; i++) {
             double angle = Math.toRadians(DAYLIGHT_ANGLES[i]);
             SUN_X[i] = -Math.sin(angle);
@@ -33,6 +38,14 @@ public final class SunBounce {
     private SunBounce() {}
 
     public static byte[] calculate(VoxelVolume terrain) {
+        return calculate(terrain, null);
+    }
+
+    /**
+     * Produce the usual neutral sky lift and, if requested, two signed color differences per face.
+     * Both outputs share donor and receiver visibility and the same diffuse transfer weights.
+     */
+    public static byte[] calculate(VoxelVolume terrain, byte[] color) {
         byte[] lighting = new byte[terrain.width * terrain.height * terrain.depth * FACES];
         int bucketsX = buckets(terrain.width);
         int bucketsY = buckets(terrain.height);
@@ -48,6 +61,10 @@ public final class SunBounce {
                     if (terrain.get(x, y, z) != VoxelVolume.OPAQUE) {
                         continue;
                     }
+                    int rgb = color == null ? 0 : terrain.reflectance(x, y, z);
+                    double green = LINEAR[(rgb >>> 8) & 255];
+                    double redGreen = LINEAR[(rgb >>> 16) & 255] - green;
+                    double blueGreen = LINEAR[rgb & 255] - green;
                     for (int n = 0; n < FACES; n++) {
                         if (terrain.get(x + NX[n], y + NY[n], z + NZ[n]) != VoxelVolume.AIR) {
                             continue;
@@ -55,7 +72,8 @@ public final class SunBounce {
                         var surface = new Face(x, y, z, n);
                         double incident = averageDaylight(terrain, surface);
                         if (incident > 0) {
-                            donors.get(bucket(x, y, z, bucketsX, bucketsZ)).add(new Donor(surface, incident));
+                            donors.get(bucket(x, y, z, bucketsX, bucketsZ))
+                                .add(new Donor(surface, incident, redGreen, blueGreen));
                         }
                         receivers.add(surface);
                     }
@@ -64,18 +82,20 @@ public final class SunBounce {
         }
 
         for (Face receiver : receivers) {
-            double irradiance = irradianceAt(terrain, receiver, donors, bucketsX, bucketsZ);
+            int index = terrain.index(receiver.x, receiver.y, receiver.z) * FACES + receiver.normal;
+            double irradiance = irradianceAt(terrain, receiver, donors, bucketsX, bucketsZ, color, index);
             // Encode transport into the game's nonlinear skylight lookup. Keep four sub-level bits.
             double skyLift = Math.min(MAX_SKY_LIFT, 4.0 * Math.sqrt(irradiance));
-            lighting[terrain.index(receiver.x, receiver.y, receiver.z) * FACES + receiver.normal] =
-                (byte) Math.round(MAX_SKY_COORD * skyLift);
+            lighting[index] = (byte) Math.round(MAX_SKY_COORD * skyLift);
         }
         return lighting;
     }
 
     private static double irradianceAt(VoxelVolume terrain, Face receiver,
-                                       List<ArrayList<Donor>> donors, int bucketsX, int bucketsZ) {
+        List<ArrayList<Donor>> donors, int bucketsX, int bucketsZ, byte[] color, int index) {
         double sum = 0;
+        double redGreen = 0;
+        double blueGreen = 0;
         int maxX = Math.min(terrain.width - 1, receiver.x + RANGE) / BUCKET_WIDTH;
         int maxY = Math.min(terrain.height - 1, receiver.y + RANGE) / BUCKET_WIDTH;
         int maxZ = Math.min(terrain.depth - 1, receiver.z + RANGE) / BUCKET_WIDTH;
@@ -83,12 +103,27 @@ public final class SunBounce {
             for (int bz = Math.max(0, receiver.z - RANGE) / BUCKET_WIDTH; bz <= maxZ; bz++) {
                 for (int bx = Math.max(0, receiver.x - RANGE) / BUCKET_WIDTH; bx <= maxX; bx++) {
                     for (Donor donor : donors.get((by * bucketsZ + bz) * bucketsX + bx)) {
-                        sum += transfer(terrain, donor, receiver);
+                        double energy = transfer(terrain, donor, receiver);
+                        sum += energy;
+                        if (color != null && energy != 0.0) {
+                            redGreen += energy * donor.redGreen;
+                            blueGreen += energy * donor.blueGreen;
+                        }
                     }
                 }
             }
         }
+        if (color != null && sum > 0) {
+            // Fade weak transport to zero and tint neutral reflection with warm daylight.
+            double weight = Math.min(1, 5.0 * Math.sqrt(sum));
+            color[index * 2] = signedColor(weight * (redGreen / sum + 0.15));
+            color[index * 2 + 1] = signedColor(weight * (blueGreen / sum - 0.18));
+        }
         return sum;
+    }
+
+    private static byte signedColor(double value) {
+        return (byte) Math.round(127 * Math.clamp(value, -1, 1));
     }
 
     private static double averageDaylight(VoxelVolume terrain, Face face) {
@@ -129,7 +164,7 @@ public final class SunBounce {
         return (length + BUCKET_WIDTH - 1) / BUCKET_WIDTH;
     }
 
-    private record Donor(Face face, double incident) {}
+    private record Donor(Face face, double incident, double redGreen, double blueGreen) {}
 
     private record Face(int x, int y, int z, int normal) {
         double surfaceX() {

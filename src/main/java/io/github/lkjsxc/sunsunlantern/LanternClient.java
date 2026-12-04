@@ -69,7 +69,8 @@ public final class LanternClient implements ClientModInitializer {
     }
 
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
-        if (instance != null && TerrainSnapshot.affectsLighting(before, after)) {
+        if (instance != null && LanternOptions.bounceEnabled()
+            && TerrainSnapshot.affectsLighting(level, pos, before, after, LanternOptions.coloredBounceEnabled())) {
             instance.terrainChanged(level, pos.getX(), pos.getZ(), 0);
         }
     }
@@ -79,6 +80,11 @@ public final class LanternClient implements ClientModInitializer {
             return 0;
         }
         return lighting.light(pos, face.get3DDataValue());
+    }
+
+    /** The current immutable world-space chroma field, published with the terrain lift. */
+    public static BounceColor bounceColor() {
+        return instance != null && instance.world == Minecraft.getInstance().level ? lighting.color : null;
     }
 
     public static int applyLight(int packed, int bounce) {
@@ -101,7 +107,7 @@ public final class LanternClient implements ClientModInitializer {
         var request = new Request(anchor, occupancyRevision, worldRevision);
 
         if (!solving && snapshot == null && !request.equals(requested)) {
-            snapshot = new TerrainSnapshot(anchor);
+            snapshot = new TerrainSnapshot(anchor, LanternOptions.coloredBounceEnabled());
             capturing = request;
         }
         if (snapshot == null) {
@@ -196,4 +202,8 @@ public final class LanternClient implements ClientModInitializer {
     }
 
     private record Request(BlockPos anchor, long occupancyRevision, long worldRevision) {}
+
+    public record BounceColor(BlockPos origin, byte[] texels) {
+        public static final int SIZE = TerrainSnapshot.SIZE;
+    }
 }

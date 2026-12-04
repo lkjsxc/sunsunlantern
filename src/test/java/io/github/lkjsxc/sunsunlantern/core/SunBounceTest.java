@@ -40,12 +40,31 @@ class SunBounceTest {
         assertEquals(0, receiver(terrain, SunBounce.calculate(terrain)));
     }
 
+    @Test
+    void donorMaterialChangesChromaOnlyAcrossAnOpenTransfer() {
+        var terrain = fixture();
+        int face = terrain.index(9, 4, 5) * SunBounce.FACES + 4;
+        byte[] neutral = new byte[terrain.width * terrain.height * terrain.depth * SunBounce.FACES * 2];
+        byte[] red = new byte[neutral.length];
+        byte[] shut = new byte[neutral.length];
+        var neutralLight = SunBounce.calculate(terrain, neutral);
+        terrain.setReflectance(5, 2, 5, 0xff992424);
+        assertArrayEquals(neutralLight, SunBounce.calculate(terrain, red));
+        assertTrue(red[face * 2] > neutral[face * 2]);
+        assertEquals(neutral[face * 2 + 1], red[face * 2 + 1]);
+
+        terrain.set(7, 3, 5, VoxelVolume.OBSTACLE);
+        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain, shut)));
+        assertEquals(0, shut[face * 2]);
+        assertEquals(0, shut[face * 2 + 1]);
+    }
+
     private static int receiver(VoxelVolume terrain, byte[] lighting) {
         return Byte.toUnsignedInt(lighting[terrain.index(9, 4, 5) * SunBounce.FACES + 4]);
     }
 
     private static VoxelVolume fixture() {
-        var terrain = new VoxelVolume(12, 10, 12);
+        var terrain = new VoxelVolume(12, 10, 12, true);
         for (int z = 0; z < 12; z++) {
             for (int x = 0; x < 12; x++) {
                 terrain.setHighestBlock(x, z, 5);

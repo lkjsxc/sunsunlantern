@@ -8,6 +8,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.material.MapColor;
 
 final class TerrainSnapshot {
     static final int SIZE = 48;
@@ -17,13 +18,16 @@ final class TerrainSnapshot {
     private static final long CAPTURE_BUDGET_NS = 900_000;
 
     private final BlockPos origin;
-    private final VoxelVolume voxels = new VoxelVolume(SIZE, SIZE, SIZE);
+    private final VoxelVolume voxels;
+    private final boolean colored;
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
     private int nextRow;
     private int nextColumn = FIRST_COLUMN;
 
-    TerrainSnapshot(BlockPos anchor) {
+    TerrainSnapshot(BlockPos anchor, boolean colored) {
         origin = anchor.offset(-SIZE / 2, -20, -SIZE / 2);
+        this.colored = colored;
+        voxels = new VoxelVolume(SIZE, SIZE, SIZE, colored);
     }
 
     boolean capture(ClientLevel level) {
@@ -60,7 +64,7 @@ final class TerrainSnapshot {
         if (chunk.getLevel().isDebug()) {
             for (int localY = 0; localY < SIZE; localY++) {
                 var state = chunk.getBlockState(cursor.set(x, origin.getY() + localY, z));
-                voxels.set(localX, localY, nextRow, occupancy(state));
+                captureBlock(chunk, state, x, z, localX, localY);
             }
             return;
         }
@@ -73,16 +77,33 @@ final class TerrainSnapshot {
             boolean empty = section == null || section.hasOnlyAir();
             int end = Math.min(localY + 16 - (y & 15), SIZE);
             while (localY < end) {
-                byte voxel = empty ? VoxelVolume.AIR : occupancy(section.getBlockState(x & 15, y & 15, z & 15));
-                voxels.set(localX, localY++, nextRow, voxel);
+                if (empty) {
+                    voxels.set(localX, localY, nextRow, VoxelVolume.AIR);
+                } else {
+                    captureBlock(chunk, section.getBlockState(x & 15, y & 15, z & 15), x, z, localX, localY);
+                }
+                localY++;
                 y++;
             }
         }
     }
 
-    static boolean affectsLighting(BlockState before, BlockState after) {
+    private void captureBlock(LevelChunk chunk, BlockState state, int x, int z, int localX, int localY) {
+        byte voxel = occupancy(state);
+        voxels.set(localX, localY, nextRow, voxel);
+        if (colored && voxel == VoxelVolume.OPAQUE) {
+            var material = state.getMapColor(chunk.getLevel(), cursor.set(x, origin.getY() + localY, z));
+            voxels.setReflectance(localX, localY, nextRow, material.calculateARGBColor(MapColor.Brightness.HIGH));
+        }
+    }
+
+    static boolean affectsLighting(ClientLevel level, BlockPos pos, BlockState before, BlockState after,
+                                   boolean colored) {
         var blocksHorizon = Heightmap.Types.MOTION_BLOCKING.isOpaque();
-        return occupancy(before) != occupancy(after) || blocksHorizon.test(before) != blocksHorizon.test(after);
+        byte voxel = occupancy(before);
+        return voxel != occupancy(after) || blocksHorizon.test(before) != blocksHorizon.test(after)
+            || colored && voxel == VoxelVolume.OPAQUE
+                && before.getMapColor(level, pos) != after.getMapColor(level, pos);
     }
 
     private static byte occupancy(BlockState state) {
@@ -94,7 +115,9 @@ final class TerrainSnapshot {
 
     TerrainField calculate() {
         try (var timing = TerrainTiming.start("solve")) {
-            return TerrainField.from(SunBounce.calculate(voxels), origin, SIZE, SIZE, SIZE);
+            byte[] color = colored ? new byte[SIZE * SIZE * SIZE * SunBounce.FACES * 2] : null;
+            return TerrainField.from(SunBounce.calculate(voxels, color), origin, SIZE, SIZE, SIZE,
+                color == null ? null : new LanternClient.BounceColor(origin, color));
         }
     }
 }

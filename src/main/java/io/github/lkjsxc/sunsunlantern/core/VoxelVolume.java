@@ -11,19 +11,34 @@ public final class VoxelVolume {
     final int height;
     final int depth;
     private final byte[] voxels;
+    private final int[] reflectance;
     private final int[] highestBlocks;
 
     public VoxelVolume(int width, int height, int depth) {
+        this(width, height, depth, false);
+    }
+
+    public VoxelVolume(int width, int height, int depth, boolean colored) {
         this.width = width;
         this.height = height;
         this.depth = depth;
         voxels = new byte[width * height * depth];
+        reflectance = colored ? new int[voxels.length] : null;
         highestBlocks = new int[(width + 2 * SUN_RANGE) * depth];
         java.util.Arrays.fill(highestBlocks, Integer.MAX_VALUE);
     }
 
     public void set(int x, int y, int z, byte voxel) {
         voxels[index(x, y, z)] = voxel;
+    }
+
+    /** Store an sRGB material color. Zero supplies the neutral fallback. */
+    public void setReflectance(int x, int y, int z, int argb) {
+        reflectance[index(x, y, z)] = argb;
+    }
+
+    int reflectance(int x, int y, int z) {
+        return reflectance == null ? 0 : reflectance[index(x, y, z)];
     }
 
     public void setHighestBlock(int x, int z, int y) {

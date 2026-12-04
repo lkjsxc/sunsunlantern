@@ -4,6 +4,7 @@ layout(std140) uniform ShadowFrame {
     ivec4 AtlasOffset;
     ivec4 VolumeOrigin;
     vec4 SunDirectionStrength;
+    ivec4 BounceOrigin;
 #ifdef LANTERN_TORCH
     vec4 TorchFrame;
 #endif

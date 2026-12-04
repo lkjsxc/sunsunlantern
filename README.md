@@ -60,10 +60,11 @@ nearby terrain in Fast or Full. The light follows your character and uses the sa
 Sodium is optional. An installation of Iris or Vitrail gives the shader-pack renderer
 control of lighting, atmosphere, water and wet ground. The 26.2 jar provides bounced sunlight.
 
-The effect covers nearby opaque Overworld terrain, using a short bounce distance and neutral
-material reflectance. The mod bakes daylight-averaged bounce visibility into smooth skylight
-coordinates. Minecraft's lightmap supplies day, night and weather without a terrain rebuild when
-the sun moves. This prototype covers diffuse bounce within loaded chunks.
+The effect covers nearby opaque Overworld terrain using a short bounce distance. The mod bakes
+daylight-averaged bounce visibility into smooth skylight coordinates. Minecraft's lightmap supplies
+day, night and weather without a terrain rebuild when the sun moves. On 26.3, sunlit donors also
+carry a tint from their block map colour into nearby shaded surfaces. The 26.2 path uses neutral
+reflectance. Both paths cover diffuse bounce within loaded chunks.
 
 ## Tested compatibility
 
