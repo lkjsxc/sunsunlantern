@@ -243,7 +243,7 @@ vec3 shadeSun(vec3 terrain, vec3 surface, vec3 normal, vec3 axis, vec3 start, fl
 #include <sunsunlantern:wet_ground.glsl>
 #endif
 
-bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, float footprint, float heightStep, out vec3 color) {
+bool shadeSurface(vec3 fromCamera, float range, float footprint, float heightStep, inout vec3 color) {
     vec3 surface = CameraInVolume.xyz + fromCamera;
     vec3 fromBoundary = abs(surface - round(surface));
     vec3 axis = vec3(0, 0, 1);
@@ -322,7 +322,6 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, float footprint, fl
         return false;
     }
 #endif
-    color = texelFetch(SceneColor, pixel, 0).rgb;
     vec3 localLight = vec3(0.0);
 #ifdef LANTERN_TORCH
     if (torch) {
@@ -363,13 +362,17 @@ void main() {
         discard;
     }
     float range = length(fromCamera);
-    vec3 color;
-    bool shaded = range <= TRACE_RANGE && shadeSurface(fromCamera, range, pixel, footprint, heightStep, color);
+#ifndef LANTERN_HAZE
+    if (range > TRACE_RANGE) {
+        discard;
+    }
+#endif
+    // Haze also covers pixels that fail the receiver test. Keep their original RGB
+    // live across that branch to avoid corrupt cutout edges on MoltenVK.
+    vec3 color = texelFetch(SceneColor, pixel, 0).rgb;
+    bool shaded = range <= TRACE_RANGE && shadeSurface(fromCamera, range, footprint, heightStep, color);
 #ifdef LANTERN_HAZE
     if (range > 24.0) {
-        if (!shaded) {
-            color = texelFetch(SceneColor, pixel, 0).rgb;
-        }
         vec4 haze = lanternHazeOverlay(fromCamera, range, skyPalette);
         fragColor = vec4(mix(color, haze.rgb, haze.a), 0.0);
         return;
