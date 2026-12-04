@@ -21,7 +21,6 @@ import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.TorchLightMode;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
-import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -71,6 +70,9 @@ public final class ShadowRenderer {
             }
         }
         for (var torch : TorchPass.values()) {
+            if (torch.mode == TorchLightMode.FULL) {
+                continue;
+            }
             String suffix = "_" + torch.name().toLowerCase(Locale.ROOT);
             UNDERWATER[0][torch.ordinal()] = pipeline("underwater_fast" + suffix, false, false, false, torch, WaterMode.FAST);
             UNDERWATER[1][torch.ordinal()] = pipeline("underwater_full" + suffix, false, false, false, torch, WaterMode.FULL);
@@ -87,7 +89,9 @@ public final class ShadowRenderer {
         }
         for (var tier : UNDERWATER) {
             for (var pipeline : tier) {
-                register.accept(pipeline);
+                if (pipeline != null) {
+                    register.accept(pipeline);
+                }
             }
         }
         register.accept(TorchRenderer.HALO);
@@ -164,14 +168,14 @@ public final class ShadowRenderer {
     public static boolean supportsUnderwater(WaterMode mode) {
         var volume = ShadowClient.activeVolume();
         return volume != null && RenderSystem.getCompiledPipelineNullable(
-            UNDERWATER[mode == WaterMode.FULL ? 1 : 0][torchPass(volume).ordinal()]) != null;
+            UNDERWATER[mode == WaterMode.FULL ? 1 : 0][torchPass(volume, true).ordinal()]) != null;
     }
 
     public static boolean shouldDraw(LevelRenderState state) {
         var volume = ShadowClient.activeVolume();
         return volume != null && state.cameraRenderState.fogType == FogType.NONE
             && !state.renderWireframeTerrain
-            && (torchPass(volume) != TorchPass.OFF || wetness(state) > 0.0f
+            && (torchPass(volume, false) != TorchPass.OFF || wetness(state) > 0.0f
                 || strength(state) > 0.0f && RenderSystem.getCompiledPipelineNullable(PIPELINES[0][0][0]) != null);
     }
 
@@ -184,7 +188,7 @@ public final class ShadowRenderer {
         boolean underwater = UnderwaterRenderer.active();
         float wetness = underwater ? 0.0f : wetness(state);
         boolean wet = wetness > 0.0f;
-        var torchPass = torchPass(volume);
+        var torchPass = torchPass(volume, underwater);
         int torch = torchPass.ordinal();
         boolean reflections = wet && LanternOptions.water() == WaterMode.FULL
             && RenderSystem.getCompiledPipelineNullable(PIPELINES[2][0][torch]) != null;
@@ -279,8 +283,7 @@ public final class ShadowRenderer {
                 pass.setUniform("ShadowFrame", frame);
                 pass.setUniform("SceneColor", sceneColorView, reflections
                     ? RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR) : nearest);
-                var opaqueDepth = underwater ? WaterRenderer.opaqueDepth() : null;
-                pass.setUniform("SceneDepth", opaqueDepth != null ? opaqueDepth : target.getDepthTextureView(), nearest);
+                pass.setUniform("SceneDepth", target.getDepthTextureView(), nearest);
                 pass.setUniform("WorldBlocks", atlasView, nearest);
                 if (underwater) {
                     pass.setUniform("LanternUnderwater", UnderwaterRenderer.frame());
@@ -342,12 +345,13 @@ public final class ShadowRenderer {
         }
     }
 
-    private static TorchPass torchPass(ShadowVolume volume) {
+    private static TorchPass torchPass(ShadowVolume volume, boolean underwater) {
         var mode = LanternOptions.torchLight();
         if (mode == TorchLightMode.OFF) {
             return TorchPass.OFF;
         }
-        boolean full = mode == TorchLightMode.FULL;
+        // Water already scatters the local lighting. Preserve its diffuse colour without hard lamp shadows.
+        boolean full = !underwater && mode == TorchLightMode.FULL;
         if (ShadowClient.heldLights().active() && Minecraft.getInstance().player != null) {
             var hand = full ? TorchPass.HELD_FULL : TorchPass.HELD_FAST;
             if (RenderSystem.getCompiledPipelineNullable(PIPELINES[0][0][hand.ordinal()]) != null) {

@@ -101,10 +101,6 @@ public final class WaterRenderer {
         return frame != null;
     }
 
-    public static GpuTextureView opaqueDepth() {
-        return active() ? DEPTH.view : null;
-    }
-
     static void bind(RenderPass pass, boolean alphaOnly) {
         AtmosphereRenderer.bind(pass);
         pass.setUniform("LanternWater", frame);

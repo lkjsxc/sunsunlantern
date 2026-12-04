@@ -58,11 +58,13 @@ public final class UnderwaterRenderer {
         }
         float depth = immersion;
         float exposure = 0.0f;
+        boolean openSky = false;
         for (int i = 0; i < 64; i++) {
             var above = surface.move(0, 1, 0);
             var next = level.getFluidState(above);
             if (!next.is(FluidTags.WATER)) {
                 exposure = Mth.smoothstep(level.getBrightness(LightLayer.SKY, above) / 15.0f);
+                openSky = level.canSeeSky(above);
                 break;
             }
             depth = (float) (above.getY() + next.getHeight(level, above) - camera.pos.y);
@@ -90,7 +92,7 @@ public final class UnderwaterRenderer {
         projection.mul(camera.viewRotationMatrix, CLIP_TO_WORLD).invert();
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(144);
+            var bytes = stack.malloc(160);
             CLIP_TO_WORLD.get(bytes);
             bytes.position(64);
             bytes.putFloat((waterColor >> 16 & 255) / 255.0f).putFloat((waterColor >> 8 & 255) / 255.0f)
@@ -100,7 +102,9 @@ public final class UnderwaterRenderer {
                 .putFloat((float) (camera.pos.z % 256.0)).putFloat(phase);
             bytes.putFloat(-Mth.sin(angle)).putFloat(sunY).putFloat(exposure).putFloat(sun);
             bytes.putFloat(fog.environmentalStart).putFloat(fog.renderDistanceStart)
-                .putFloat(fog.renderDistanceEnd).putFloat(rain).flip();
+                .putFloat(fog.renderDistanceEnd).putFloat(rain);
+            bytes.putFloat(fog.color.x).putFloat(fog.color.y).putFloat(fog.color.z)
+                .putFloat(openSky ? 1.0f : 0.0f).flip();
             frame = upload(encoder, bytes);
 
             // The composite applies the environmental and render-distance terms together in the water colour.

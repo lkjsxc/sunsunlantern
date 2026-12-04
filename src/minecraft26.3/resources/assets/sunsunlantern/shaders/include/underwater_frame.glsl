@@ -5,4 +5,5 @@ layout(std140) uniform LanternUnderwater {
     vec4 WaterSurface;
     vec4 WaterSun;
     vec4 WaterFogRange;
+    vec4 WaterOriginalFog;
 };

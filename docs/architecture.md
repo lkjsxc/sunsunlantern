@@ -139,15 +139,17 @@ environmental and render-distance fog together. It uses the camera's biome water
 distance reconstructed from scene depth, and the game's current water fog ranges.
 A per-channel Beer–Lambert curve attenuates red first and limits extinction to the
 environmental visibility budget. Respiration, Water Breathing and Conduit Power extend
-the range. The composite reuses the terrain block-light grid. It applies absorption after
-coloured block light, with a low navy scattering colour away from daylight.
+the range. The composite reuses the terrain block-light grid and applies absorption after
+diffuse coloured block light. Daylight scattering retains the brightness of the original
+water fog in the distance. Away from daylight the scattering colour settles into navy.
 
 Full projects through the surface height of the camera's water column. The air-to-water
 refractive ratio sets Snell's window and the direction of sunlight in the water. A shallow
-shaft term fades by 16 blocks. Caustics use the same occupancy trace as terrain shadows
-and fade by eight blocks. Skylight and sun elevation gate the surface effects. The surface
-height is local to the camera column, and translucent objects share the nearest depth
-written by the game's world pass. Blindness, Darkness and other camera media keep normal fog.
+shaft term fades by 16 blocks. Caustics and shafts use the terrain occupancy trace and
+skylight. Caustics fade by eight blocks, and shafts also require sky access above the
+camera's water column. The local column supplies the surface height. The composite samples
+the world's final depth so translucent faces can retain their positions in front of the surface.
+Blindness, Darkness and other camera media keep normal fog.
 
 ## Wet ground
 
