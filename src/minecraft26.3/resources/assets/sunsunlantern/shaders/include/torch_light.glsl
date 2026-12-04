@@ -108,10 +108,17 @@ vec2 clipLanternEmitter(ivec2 column, float startY, float enter, float exit, vec
     return visible;
 }
 
-float lanternSpillVisibility(vec3 start, vec3 source) {
-    const float height = 0.44;
+float lanternEmitterColumnVisibility(vec3 start, vec3 source) {
     vec3 offset = source - start;
-    vec2 visible = offset.y + vec2(-0.5, 0.5) * height;
+#ifdef LANTERN_UNDERWATER
+    const float height = 0.44;
+    float center = offset.y;
+#else
+    // Widen the projected sill penumbra while keeping the emitter in its voxel.
+    const float height = 0.88;
+    float center = floor(source.y) + clamp(fract(source.y), 0.5 * height, 1.0 - 0.5 * height) - start.y;
+#endif
+    vec2 visible = center + vec2(-0.5, 0.5) * height;
     ivec2 column = ivec2(floor(start.xz));
     bvec2 positive = greaterThanEqual(offset.xz, vec2(0));
     ivec2 stride = ivec2(mix(vec2(-1), vec2(1), positive));
@@ -139,10 +146,61 @@ float lanternSpillVisibility(vec3 start, vec3 source) {
     return 0.0;
 }
 
+float lanternSpillVisibility(vec3 start, vec3 source) {
+#ifdef LANTERN_UNDERWATER
+    return lanternEmitterColumnVisibility(start, source);
+#else
+    // Average three vertical strips across the flame's apparent width. Trace each
+    // strip through the voxel grid so widening the penumbra respects solid walls.
+    vec2 towardSource = source.xz - start.xz;
+    vec2 sideways = vec2(-towardSource.y, towardSource.x) * (0.38 / max(length(towardSource), 0.001));
+    vec3 spread = vec3(sideways.x, 0.0, sideways.y);
+    float visible = 0.50 * lanternEmitterColumnVisibility(start, source)
+        + 0.25 * lanternEmitterColumnVisibility(start, source - spread)
+        + 0.25 * lanternEmitterColumnVisibility(start, source + spread);
+    // The diffuse pass already eases in low-energy spill. Keep the fraction
+    // of the emitter seen past a sill or jamb from falling off twice.
+    return sqrt(visible);
+#endif
+}
+
 int torchSkyLevel(vec3 start) {
     ivec3 outside = ivec3(floor(start));
     return inVolume(outside) ? blockSkylight(voxel(outside)) : 0;
 }
+
+#ifndef LANTERN_UNDERWATER
+float torchGroundBounce(vec3 start, vec3 normal, vec3 source, int flags, float reach) {
+    // Sample yard ground in front of the face, towards the lit side of the opening.
+    vec3 tangent = vec3(-normal.z, 0.0, normal.x);
+    float sideways = clamp(dot(source - start, tangent), -1.1, 1.1);
+    vec3 ground = start + normal * 0.9 + tangent * sideways;
+    ivec3 cell = ivec3(floor(ground));
+    for (int step = 0; step < 3; ++step, --cell.y) {
+        if (!inVolume(cell)) return 0.0;
+        if (shadowMaterial(voxel(cell)) != OPAQUE) continue;
+        ground.y = float(cell.y) + 1.025;
+        float height = start.y - ground.y;
+        if (height <= 0.0 || height >= 2.0 || torchSkyLevel(ground) < 12) return 0.0;
+        vec3 toSource = source - ground;
+        if (toSource.y <= 0.0) return 0.0;
+        float sourceDistance = length(toSource);
+        float falloff = 1.0 - sourceDistance / reach;
+        if (falloff <= 0.0) return 0.0;
+        vec3 toGround = ground - start;
+        float groundDistance = length(toGround);
+        // Check both legs so the bounce cannot take a shortcut through the wall.
+        if (torchVisibility(ground, source, toSource / sourceDistance, sourceDistance, flags, true) == 0.0
+            || torchVisibility(start, ground, toGround / groundDistance, groundDistance, 0, true) == 0.0) {
+            return 0.0;
+        }
+        float incidence = sqrt(toSource.y / sourceDistance) * dot(normal, toGround) / groundDistance;
+        float heightFade = smoothstep(0.0, 0.55, height) * (1.0 - smoothstep(0.65, 2.0, height));
+        return 0.18 * falloff * falloff * incidence * heightFade * (reach / 15.0);
+    }
+    return 0.0;
+}
+#endif
 
 vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, float fade, out vec3 localLight) {
     localLight = vec3(0.0);
@@ -152,6 +210,10 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
     float spillEnergy = 0.0;
     int spillTraces = 0;
     int skyLevel = -1;
+#ifndef LANTERN_UNDERWATER
+    vec3 groundBounce = vec3(0.0);
+    int bounceTraces = 0;
+#endif
 #ifdef LANTERN_TORCH_FULL
     float filled = 0.0;
     float animated = 0.0;
@@ -183,10 +245,18 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         bool exterior = false;
         if ((flags & TORCH_SPILL) != 0) {
             float incidence = dot(normal, direction);
-            // A light behind a wall face cannot illuminate it even in a shaded yard.
-            if (normal.y == 0.0 && incidence <= 0.0) continue;
             if (skyLevel < 0) skyLevel = torchSkyLevel(start);
             exterior = skyLevel >= 12;
+#ifndef LANTERN_UNDERWATER
+            if (exterior && normal.y == 0.0 && (flags & TORCH_VERTICAL_EMITTER) == 0
+                && distanceSquared < 64.0 && bounceTraces < 2) {
+                float bounce = torchGroundBounce(start, normal, source.xyz, flags, reach);
+                groundBounce += mix(vec3(1.0), lanternTorchColor(flags), 0.68) * bounce;
+                bounceTraces++;
+            }
+#endif
+            // Direct light can only hit the front of a wall face.
+            if (normal.y == 0.0 && incidence <= 0.0) continue;
             if (exterior) {
                 // A placed flame must be visible on the open side of an outdoor face.
                 if (incidence <= 0.0 || spillTraces >= 3) continue;
@@ -248,6 +318,12 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         // Broad brightness pools overlap while the nearest sources carry most of the hue.
         tint += color * (radiance / (0.65 + 0.18 * distanceSquared));
     }
+#ifndef LANTERN_UNDERWATER
+    if (any(greaterThan(groundBounce, vec3(0.0)))) {
+        float daylight = TorchFrame.z * smoothstep(5.0, 15.0, float(skyLevel));
+        terrain += (1.0 - terrain) * min(groundBounce, vec3(0.09)) * fade * (1.0 - 0.88 * daylight);
+    }
+#endif
 #ifdef LANTERN_HELD_LIGHT
     float handEnergy = dot(heldTint, TORCH_LUMA);
     if (total <= 0.001 && handEnergy <= 0.0001) return terrain;

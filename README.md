@@ -50,8 +50,9 @@ ground dries over about a minute.
 
 **Torch light** gives nearby opaque terrain smooth, directional light in each source's colour.
 Both tiers let placed torches and lanterns cast light onto outdoor ground through doorways and
-windows, with solid walls blocking the spill. Full also casts soft shadows and adds a faint,
-gently flickering glow around flames and lanterns. Wet surfaces pick up the light, and Full water can show the
+windows, with solid walls blocking the spill. Lantern light softens where it passes a sill or jamb,
+and torch-lit ground adds a faint glow to the lower wall around an opening. Full also casts soft
+shadows and adds a faint, gently flickering glow around flames and lanterns. Wet surfaces pick up the light, and Full water can show the
 reflected glow in puddles. Off uses vanilla block light. Minecraft 26.2 keeps vanilla block light
 in both available presets.
 

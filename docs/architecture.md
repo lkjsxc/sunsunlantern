@@ -210,7 +210,10 @@ The opaque pass rebalances the existing light's colour and adds smooth, directio
 falloff. It preserves the base texture and brightness in the centre of each pool and
 damps the effect on sun-exposed faces. In both tiers, upwards-facing outdoor ground
 receives extra spill from up to three placed torches or lanterns. A direct ray to the
-flame must clear opaque blocks, including the source's attachment. For other receivers,
+flame must clear opaque blocks, including the source's attachment. For lanterns, three
+vertical strips sample visibility across the emitter, so a sill or jamb can block part
+of the light. An exposed lower wall can receive light from one nearby ground sample
+per torch, with a clear path required on both sides of the bounce. For other receivers,
 Fast evaluates colour and falloff without shadows. Full traces up to three nearby lights
 with penumbrae that widen away from the occluder. Those traces exclude the attachment and
 retain a 44% diffuse share at full occlusion. Solid emitter traces end at the emitting face.
