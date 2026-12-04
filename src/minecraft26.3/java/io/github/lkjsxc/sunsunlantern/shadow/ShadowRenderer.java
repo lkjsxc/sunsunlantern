@@ -14,6 +14,7 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.rain.RainCover;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
@@ -262,7 +263,7 @@ public final class ShadowRenderer {
                 }
                 int x = (slot % ShadowVolume.ATLAS_COLUMNS) * tile;
                 int y = (slot / ShadowVolume.ATLAS_COLUMNS) * tile;
-                encoder.writeToTexture(atlas, bytes, 0, 0, x, y, tile, tile);
+                TextureUpload.write(encoder, atlas, bytes, x, y, tile, tile);
             }
         }
     }
