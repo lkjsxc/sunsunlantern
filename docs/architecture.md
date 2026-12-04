@@ -140,8 +140,11 @@ distance reconstructed from scene depth, and the game's current water fog ranges
 A per-channel Beer–Lambert curve attenuates red first and limits extinction to the
 environmental visibility budget. Respiration, Water Breathing and Conduit Power extend
 the range. The composite reuses the terrain block-light grid and applies absorption after
-diffuse coloured block light. Daylight scattering retains the brightness of the original
-water fog in the distance. Away from daylight the scattering colour settles into navy.
+diffuse coloured block light. A daylight filter reduces red in surface colours with
+the submerged path length while retaining luminance. The scattering colour follows the
+biome, and the original water fog supplies the daytime distance brightness. Fast
+retains the game's translucent underside in shallow water. Away from daylight the
+scattering colour settles into navy.
 
 Full projects through the surface height of the camera's water column. The air-to-water
 refractive ratio sets Snell's window and the direction of sunlight in the water. A shallow

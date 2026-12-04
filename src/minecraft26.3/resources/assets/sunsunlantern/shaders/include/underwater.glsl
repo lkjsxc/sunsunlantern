@@ -37,7 +37,7 @@ void lanternCaustics(vec3 fromCamera, vec3 normal, vec3 start, float footprint, 
 }
 
 vec3 lanternWaterWindow(vec3 scene, vec3 ray, vec2 surface, bool background,
-    vec3 shallow, vec3 scatter) {
+    vec3 shallow, vec3 scatter, float greenWater) {
     float phase = WaterSurface.w;
     vec2 ripple = vec2(sin(dot(surface, vec2(1.9, 0.7)) - phase * 47.0),
         sin(dot(surface, vec2(0.8, -2.0)) + phase * 33.0)) * 0.014;
@@ -62,6 +62,7 @@ vec3 lanternWaterWindow(vec3 scene, vec3 ray, vec2 surface, bool background,
     vec3 reflected = mix(vec3(0.019, 0.032, 0.072),
         mix(scatter * 0.86, shallow, rippleLight) * (0.96 + 0.12 * crest), day);
     vec3 transmitted = background ? sky : mix(sky, scene * vec3(0.78, 0.95, 1.0), 0.82);
+    transmitted *= mix(vec3(1.0), vec3(0.54, 0.73, 0.49), greenWater * day);
     return mix(reflected, transmitted, window);
 }
 #endif
@@ -78,6 +79,9 @@ vec3 lanternSubmerged(vec3 scene, vec3 ray, float range, bool background) {
     vec3 shallow = vec3(0.025, 0.075, 0.079) + biome * vec3(0.18, 0.49, 0.36)
         + clearWater * vec3(0.004, 0.045, 0.09);
     vec3 deep = vec3(0.025, 0.087, 0.16) + biome * vec3(0.085, 0.16, 0.28);
+    float greenWater = smoothstep(-0.04, 0.075, WaterBiomeTint.g - WaterBiomeTint.b);
+    shallow = mix(shallow, biome * vec3(0.22, 0.53, 0.32), greenWater);
+    deep = mix(deep, biome * vec3(0.15, 0.34, 0.21), greenWater);
     vec3 scatter = mix(shallow, deep, smoothstep(5.0, 38.0, path + 0.65 * depth));
     scatter = mix(vec3(0.020, 0.034, 0.070) + biome * vec3(0.015, 0.021, 0.036), scatter,
         day * exp2(-0.023 * depth));
@@ -92,7 +96,10 @@ vec3 lanternSubmerged(vec3 scene, vec3 ray, float range, bool background) {
 #ifndef LANTERN_UNDERWATER_FULL
     float waterFace = float(ray.y > 0.0) * WaterSun.z
         * (1.0 - smoothstep(0.12, 0.75, abs(range - toSurface)));
-    float surfaceWeight = max(waterFace, background ? throughSurface : 0.0);
+    // Preserve the game's see-through underside in shallow daylight. Deeper water
+    // and the night surface can still take on the colour of the water column.
+    float shallowSurface = day * (1.0 - smoothstep(2.0, 5.0, depth)) * mix(0.55, 1.0, greenWater);
+    float surfaceWeight = max(waterFace, background ? throughSurface : 0.0) * (1.0 - shallowSurface);
     if (surfaceWeight > 0.0) {
         float detail = 0.84 + 0.24 * max(scene.r, max(scene.g, scene.b));
         vec3 surfaceColor = scatter * detail * mix(0.78, 1.24, day);
@@ -118,7 +125,7 @@ vec3 lanternSubmerged(vec3 scene, vec3 ray, float range, bool background) {
 #ifdef LANTERN_UNDERWATER_FULL
     if (throughSurface > 0.0) {
         vec2 surface = WaterSurface.xz + ray.xz * toSurface;
-        lit = mix(lit, lanternWaterWindow(scene, ray, surface, background, shallow, scatter), throughSurface);
+        lit = mix(lit, lanternWaterWindow(scene, ray, surface, background, shallow, scatter, greenWater), throughSurface);
     }
     float shaft = WaterOriginalFog.w * day * (1.0 - smoothstep(3.0, 16.0, depth))
         * smoothstep(0.18, 0.8, ray.y) * (1.0 - exp2(-0.15 * path));
@@ -144,13 +151,24 @@ vec3 lanternSubmerged(vec3 scene, vec3 ray, float range, bool background) {
     float edge = background ? 1.0 : clamp((horizontal - WaterFogRange.y)
         / max(1.0, WaterFogRange.z - WaterFogRange.y), 0.0, 1.0);
     absorption = max(absorption, vec3(edge * (1.0 - throughSurface)));
+    if (!background && day > 0.0 && throughSurface < 1.0) {
+        // Filter direct daylight over the submerged path while fog controls
+        // visibility separately and the remaining light retains surface detail.
+        float daylightPath = min(path, 24.0) * day * (1.0 - throughSurface) * mix(1.0, 0.50, clearWater);
+        vec3 filtered = lit * exp2(-daylightPath * vec3(0.115, 0.033, 0.008));
+        lit = min(vec3(1.0), filtered * (dot(lit, WATER_LUMA) / max(dot(filtered, WATER_LUMA), 0.0001)));
+    }
     vec3 submerged = mix(lit, scatter, absorption);
     float farWater = background ? 1.0
         : smoothstep(mix(8.0, 19.0, clearWater), mix(25.0, 48.0, clearWater), path);
     float daylightFloor = smoothstep(0.05, 0.36, day) * max(farWater, 0.64 * throughSurface);
+    // Use the distance brightness reference in the water body. A green biome's
+    // reflective surround is lit by the water itself and can remain murky.
+    daylightFloor *= 1.0 - 0.86 * greenWater * throughSurface;
     float luma = dot(submerged, WATER_LUMA);
     float fogLuma = max(0.19, dot(WaterOriginalFog.rgb, WATER_LUMA));
     vec3 hazeTint = mix(vec3(0.31, 0.70, 1.0), vec3(0.19, 0.85, 0.96), clearWater);
+    hazeTint = mix(hazeTint, vec3(0.37, 1.0, 0.31), greenWater);
     vec3 fill = (1.0 - submerged) * hazeTint;
     submerged += fill * min(1.0, daylightFloor * max(fogLuma - luma, 0.0)
         / max(dot(fill, WATER_LUMA), 0.0001));
