@@ -60,14 +60,14 @@
     {
       "path": "mods/sunsunlantern-mc26.3-0.1.0-alpha.11.jar",
       "hashes": {
-        "sha1": "1a195d091ce7dc716e47798889e7026cbeaaf579",
-        "sha512": "7a99022ae8b80a3f868a70fbb20cf0ccc7f847e5ea004a979a1ddaa5cf9dcb1b0ef06d21606140c71434090041f39ab9700f29f493358984e0e427cccc92b1c7"
+        "sha1": "d88d46e3f55e87cc9ea6aa97d7c13bc2855b95a3",
+        "sha512": "4352816fa0bcbfb07d544cd984a4ed1d3dad9979113c443bda2662a9c7c6dc5b54973cca1dbde13bf60ac903513bbb1b2fc4684c71c6b3fb28db6754891b16f0"
       },
       "env": {"client": "required", "server": "unsupported"},
       "downloads": [
         "https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.11/sunsunlantern-mc26.3-0.1.0-alpha.11.jar"
       ],
-      "fileSize": 135211
+      "fileSize": 133960
     }
   ]
 }
