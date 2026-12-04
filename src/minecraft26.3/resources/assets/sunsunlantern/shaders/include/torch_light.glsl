@@ -9,7 +9,8 @@ uniform sampler2D LanternHeldLightmap;
 #endif
 
 const int TORCHES_PER_CELL = 8;
-const int TORCH_GROUND_SPILL = 4096;
+const int TORCH_SPILL = 4096;
+const int TORCH_VERTICAL_EMITTER = 8192;
 const vec3 TORCH_LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 ivec2 torchCell(vec3 surface) {
@@ -85,6 +86,59 @@ float torchVisibility(vec3 start, vec3 source, vec3 direction, float reach, int 
     return hardShadow ? float(distance >= reach) : transmission;
 }
 
+vec2 clipLanternEmitter(ivec2 column, float startY, float enter, float exit, vec2 visible) {
+    int bottom = int(floor(startY + min(enter * visible.x, exit * visible.x)));
+    int top = int(floor(startY + max(enter * visible.y, exit * visible.y)));
+    for (int y = bottom; y <= top; ++y) {
+        if (!torchOccluder(ivec3(column.x, y, column.y))) continue;
+        // Project the block's vertical span back to the emitter. Its shadow is at
+        // least one block tall there, so it can only trim the ends of the emitter.
+        vec2 height = vec2(y, y + 1) - startY;
+        vec2 entry = height / max(enter, 0.00001);
+        vec2 departure = height / max(exit, 0.00001);
+        float low = min(entry.x, departure.x);
+        float high = max(entry.y, departure.y);
+        if (low <= visible.x) {
+            visible.x = max(visible.x, high);
+        } else {
+            visible.y = min(visible.y, low);
+        }
+        if (visible.x >= visible.y) break;
+    }
+    return visible;
+}
+
+float lanternSpillVisibility(vec3 start, vec3 source) {
+    const float height = 0.44;
+    vec3 offset = source - start;
+    vec2 visible = offset.y + vec2(-0.5, 0.5) * height;
+    ivec2 column = ivec2(floor(start.xz));
+    bvec2 positive = greaterThanEqual(offset.xz, vec2(0));
+    ivec2 stride = ivec2(mix(vec2(-1), vec2(1), positive));
+    vec2 delta = 1.0 / max(abs(offset.xz), vec2(0.00001));
+    vec2 next = mix(fract(start.xz), 1.0 - fract(start.xz), positive) * delta;
+    float enter = 0.0;
+    // All rays to the vertical emitter traverse the same xz columns. Clip their
+    // visible heights together so a sill gives a continuous penumbra with one walk.
+    for (int i = 0; i < 24; ++i) {
+        float exit = min(1.0, min(next.x, next.y));
+        visible = clipLanternEmitter(column, start.y, enter, exit, visible);
+        if (visible.x >= visible.y) return 0.0;
+        if (exit == 1.0) return clamp((visible.y - visible.x) / height, 0.0, 1.0);
+        bvec2 crossed = lessThanEqual(next, vec2(exit));
+        if (all(crossed)) {
+            visible = clipLanternEmitter(column + ivec2(stride.x, 0), start.y, exit, exit, visible);
+            if (visible.x >= visible.y) return 0.0;
+            visible = clipLanternEmitter(column + ivec2(0, stride.y), start.y, exit, exit, visible);
+            if (visible.x >= visible.y) return 0.0;
+        }
+        enter = exit;
+        column += stride * ivec2(crossed);
+        next += mix(vec2(0), delta, crossed);
+    }
+    return 0.0;
+}
+
 int torchSkyLevel(vec3 start) {
     ivec3 outside = ivec3(floor(start));
     return inVolume(outside) ? blockSkylight(voxel(outside)) : 0;
@@ -126,16 +180,25 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         float facing = 0.52 + 0.48 * smoothstep(-0.08, 0.85, dot(normal, direction));
         float falloff = 1.0 - distance / reach;
         float radiance = falloff * falloff * facing * (reach / 15.0);
-        bool spill = false;
-        if (normal.y > 0.5 && (flags & TORCH_GROUND_SPILL) != 0) {
+        bool exterior = false;
+        if ((flags & TORCH_SPILL) != 0) {
+            float incidence = dot(normal, direction);
+            // A light behind a wall face cannot illuminate it even in a shaded yard.
+            if (normal.y == 0.0 && incidence <= 0.0) continue;
             if (skyLevel < 0) skyLevel = torchSkyLevel(start);
-            spill = skyLevel >= 12;
-            if (spill) {
-                // Outdoor ground receives only the light that can see a placed flame.
-                if (spillTraces >= 3 || direction.y <= 0.0 || radiance < 0.012) continue;
+            exterior = skyLevel >= 12;
+            if (exterior) {
+                // A placed flame must be visible on the open side of an outdoor face.
+                if (incidence <= 0.0 || spillTraces >= 3) continue;
+                bool ground = normal.y > 0.5;
+                bool verticalEmitter = ground && (flags & TORCH_VERTICAL_EMITTER) != 0;
+                if (radiance < (verticalEmitter ? 0.008 : 0.012)) continue;
                 spillTraces++;
-                if (torchVisibility(start, source.xyz, direction, distance, flags, true) == 0.0) continue;
-                spillEnergy += radiance * sqrt(direction.y);
+                float visibility = verticalEmitter ? lanternSpillVisibility(start, source.xyz)
+                    : torchVisibility(start, source.xyz, direction, distance, flags, true);
+                if (visibility == 0.0) continue;
+                radiance *= visibility * (verticalEmitter ? 1.40 : 1.0);
+                if (ground) spillEnergy += radiance * sqrt(direction.y) * (verticalEmitter ? 1.18 : 1.0);
             }
         }
 #ifdef LANTERN_HELD_LIGHT
@@ -151,7 +214,7 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         total += radiance;
 #ifdef LANTERN_TORCH_FULL
         nearest = min(nearest, distance);
-        if (!spill && traced < 3 && radiance > 0.022) {
+        if (!exterior && traced < 3 && radiance > 0.022) {
             float visibility = torchVisibility(start, source.xyz, direction, distance, flags, false);
             radiance *= mix(0.44, 1.0, visibility);
             traced++;

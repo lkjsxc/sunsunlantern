@@ -416,6 +416,24 @@ bool shadeSurface(vec3 fromCamera, float range, float footprint, float heightSte
                 torchStart = above;
             }
         }
+        // At a block seam, use an exposed face if the nearest plane points into
+        // the wall. Its outward sample must be skylit and its inward sample solid.
+        ivec3 nearFace = ivec3(lessThanEqual(fromBoundary, vec3(0.018)));
+        if (nearFace.x + nearFace.y + nearFace.z > 1 && torchSkyLevel(torchStart) < 12) {
+            for (int dimension = 0; dimension < 3; ++dimension) {
+                if (nearFace[dimension] == 0) continue;
+                vec3 candidate = vec3(0);
+                candidate[dimension] = sign(-fromCamera[dimension]);
+                vec3 outside = surface + candidate * 0.025;
+                ivec3 inside = ivec3(floor(surface - candidate * 0.025));
+                if (torchSkyLevel(outside) >= 12 && inVolume(inside)
+                    && shadowMaterial(voxel(inside)) == OPAQUE) {
+                    torchNormal = candidate;
+                    torchStart = outside;
+                    break;
+                }
+            }
+        }
         color = lanternTorchDiffuse(color, surface, torchStart, torchNormal, fade, localLight);
     }
 #endif

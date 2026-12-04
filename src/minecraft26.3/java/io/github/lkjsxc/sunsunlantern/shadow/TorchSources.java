@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
+import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Blocks;
@@ -35,7 +36,9 @@ final class TorchSources {
 
         int offX = 128, offY = 128, offZ = 128;
         Support support = Support.NONE;
+        Spill spill = Spill.NONE;
         if (torch) {
+            spill = Spill.POINT;
             offY = 168;
             support = Support.DOWN;
             if (state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
@@ -52,6 +55,7 @@ final class TorchSources {
                 };
             }
         } else if (lantern) {
+            spill = Spill.VERTICAL;
             boolean hanging = state.getValue(BlockStateProperties.HANGING);
             offY = hanging ? 148 : 68;
             support = hanging ? Support.UP : Support.DOWN;
@@ -60,6 +64,6 @@ final class TorchSources {
             support = Support.DOWN;
         }
         return new Source(x, y, z, offX, offY, offZ, emission, palette, torch || lantern || campfire || fire,
-            support, state.isSolidRender(), torch || lantern);
+            support, state.isSolidRender(), spill);
     }
 }
