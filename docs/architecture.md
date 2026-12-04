@@ -158,9 +158,11 @@ thresholds govern dirt and gravel, stone and planks, and brick. A soaked band
 follows the water line. The flat water film softens the underlying texture and
 carries a brown sediment tint on dirt, paths and gravel. The alpha.9 ring function
 supplies rain crests on the film. Fast reflects the shared sky and sun with
-Fresnel reflectance. Full also uses the water depth trace against the original
-opaque scene color, with tighter sampling for posts and other narrow features.
-The trace tapers back to the sky where it loses depth support.
+Fresnel reflectance. Clear skies brighten the film at grazing angles and sharpen
+the sun glint. The color of the bed and sediment affects transmitted light
+through the film. Full also uses the water depth trace against the original opaque
+scene color, with tighter sampling for posts and other narrow features. The trace
+tapers back to the sky where it loses depth support.
 The `wetGround` option applies live, and the Water tier selects the reflection method
 when Wet ground is on.
 

@@ -105,9 +105,13 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
     vec3 horizon = lanternHorizon(reflectedRay.x, max(length(reflectedRay.xz), 0.001), skyPalette);
     vec3 sky = lanternSky(reflectedRay.y, horizon, skyPalette);
     float day = AtmosphereSun.w;
+    float overcast = lanternOvercast();
+    float clear = day * (1.0 - overcast);
     vec3 reflected = mix(vec3(0.12, 0.18, 0.25), sky, day);
     float grazing = 1.0 - clamp(reflectedRay.y, 0.0, 1.0);
-    float fresnel = 0.02 + 0.98 * pow(grazing, 5.0);
+    // Retain water's normal-incidence reflectance while making the clear sky legible at walking angles.
+    float clearGrazing = grazing * grazing * (0.65 + 0.35 * grazing);
+    float fresnel = 0.02 + 0.98 * mix(pow(grazing, 5.0), clearGrazing, clear);
 #ifdef LANTERN_PUDDLE_REFLECTIONS
     float traceWeight = smoothstep(0.015, 0.04, water * fresnel);
     if (traceWeight > 0.0) {
@@ -117,14 +121,19 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
     }
 #endif
     float lightAngle = max(dot(reflectedRay, vec3(AtmosphereSun.xy, 0.0)), 0.0);
-    float glint = (0.16 * pow(lightAngle, 28.0) + 0.70 * pow(lightAngle, 230.0))
-        * day * mix(1.0, 0.22, lanternOvercast());
+    float sunCore = mix(0.70, 0.90, clear) * pow(lightAngle, mix(230.0, 400.0, clear));
+    float glint = (0.16 * pow(lightAngle, 28.0) + sunCore) * day * mix(1.0, 0.22, overcast);
     // Suspended sediment and the water film preserve broad color while suppressing bed texture.
     float luma = dot(ground, vec3(0.2126, 0.7152, 0.0722));
     vec3 body = muddy
         ? (0.048 + 0.24 * luma) * vec3(1.16, 0.80, 0.56)
         : vec3(0.16 + 0.34 * luma) + (ground - luma) * 0.40;
     body = max(body, vec3(0.0)) * smoothstep(0.0, 0.23, luma);
+    if (!muddy) {
+        vec3 clearBody = vec3(0.21 + 0.50 * luma) + (ground - luma) * 0.36;
+        clearBody = max(clearBody, vec3(0.0)) * smoothstep(0.0, 0.40, luma);
+        body = mix(body, clearBody, clear);
+    }
     // Approximate linear light for the Fresnel blend on the game's normalized color target.
     vec3 puddle = sqrt(mix(body * body, reflected * reflected, fresnel));
     puddle += (lanternSunTint() * glint + vec3(0.13, 0.17, 0.19) * crest * mix(0.2, 1.0, day))
