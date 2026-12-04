@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"metalprobe","version":"1.0","name":"Forest capture","environment":"client","entrypoints":{"client":["probe.Forest"]}}
