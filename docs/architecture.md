@@ -49,11 +49,11 @@ face-light sections are scheduled for new meshes. The local config and the B key
 paired captures. The lightmap carries the scalar lift for full-block receivers. On 26.3, the same
 visibility and transfer weights accumulate the material's linear red-minus-green and
 blue-minus-green from block map colours. The material colour is an approximation of texture
-reflectance. The worker publishes two signed bytes per face with the scalar field. The existing
-opaque pass samples that field in world coordinates and adjusts chroma in daylight where the
-diffuse term has headroom. It fades inside the overlap of the camera-local snapshots. The texture
-updates only when the worker publishes a new field. Translucent and distant terrain use their
-existing paths.
+reflectance. The worker publishes two signed bytes per face with the scalar field. It weights each
+face using the receiver's own sun visibility and limits saturation from strongly green map colors.
+The opaque pass blends samples between exposed coplanar faces and stops the blend at a solid
+partition. Daylight chroma fades with camera distance and toward the edges of each world-space
+snapshot. The texture updates only when the worker publishes a new field.
 
 Verify the recreated cavern and outdoor control in the copied software harness. Software
 launches establish function and visual evidence. Timing claims require matched off/on runs on

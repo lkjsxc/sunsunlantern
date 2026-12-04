@@ -54,7 +54,7 @@ public final class SunBounce {
         for (int i = 0; i < bucketsX * bucketsY * bucketsZ; i++) {
             donors.add(new ArrayList<>());
         }
-        var receivers = new ArrayList<Face>();
+        var receivers = new ArrayList<Receiver>();
         for (int y = 0; y < terrain.height; y++) {
             for (int z = 0; z < terrain.depth; z++) {
                 for (int x = 0; x < terrain.width; x++) {
@@ -62,9 +62,14 @@ public final class SunBounce {
                         continue;
                     }
                     int rgb = color == null ? 0 : terrain.reflectance(x, y, z);
+                    double red = LINEAR[(rgb >>> 16) & 255];
                     double green = LINEAR[(rgb >>> 8) & 255];
-                    double redGreen = LINEAR[(rgb >>> 16) & 255] - green;
-                    double blueGreen = LINEAR[rgb & 255] - green;
+                    double blue = LINEAR[rgb & 255];
+                    // Green map colors represent vegetation coverage. They overstate the
+                    // saturation of diffuse reflection from a mix of stems, soil and leaves.
+                    double chroma = 1.0 / (1.0 + 6.0 * Math.max(0, green - Math.max(red, blue)));
+                    double redGreen = (red - green) * chroma;
+                    double blueGreen = (blue - green) * chroma;
                     for (int n = 0; n < FACES; n++) {
                         if (terrain.get(x + NX[n], y + NY[n], z + NZ[n]) != VoxelVolume.AIR) {
                             continue;
@@ -75,15 +80,16 @@ public final class SunBounce {
                             donors.get(bucket(x, y, z, bucketsX, bucketsZ))
                                 .add(new Donor(surface, incident, redGreen, blueGreen));
                         }
-                        receivers.add(surface);
+                        receivers.add(new Receiver(surface, incident));
                     }
                 }
             }
         }
 
-        for (Face receiver : receivers) {
+        for (Receiver sample : receivers) {
+            Face receiver = sample.face;
             int index = terrain.index(receiver.x, receiver.y, receiver.z) * FACES + receiver.normal;
-            double irradiance = irradianceAt(terrain, receiver, donors, bucketsX, bucketsZ, color, index);
+            double irradiance = irradianceAt(terrain, sample, donors, bucketsX, bucketsZ, color, index);
             // Encode transport into the game's nonlinear skylight lookup. Keep four sub-level bits.
             double skyLift = Math.min(MAX_SKY_LIFT, 4.0 * Math.sqrt(irradiance));
             lighting[index] = (byte) Math.round(MAX_SKY_COORD * skyLift);
@@ -91,8 +97,9 @@ public final class SunBounce {
         return lighting;
     }
 
-    private static double irradianceAt(VoxelVolume terrain, Face receiver,
+    private static double irradianceAt(VoxelVolume terrain, Receiver sample,
         List<ArrayList<Donor>> donors, int bucketsX, int bucketsZ, byte[] color, int index) {
+        Face receiver = sample.face;
         double sum = 0;
         double redGreen = 0;
         double blueGreen = 0;
@@ -114,10 +121,12 @@ public final class SunBounce {
             }
         }
         if (color != null && sum > 0) {
-            // Fade weak transport to zero and tint neutral reflection with warm daylight.
-            double weight = Math.min(1, 5.0 * Math.sqrt(sum));
-            color[index * 2] = signedColor(weight * (redGreen / sum + 0.15));
-            color[index * 2 + 1] = signedColor(weight * (blueGreen / sum - 0.18));
+            // The same sun visibility used for donors limits the color correction
+            // on a directly illuminated receiver. It survives a skylight step at an aperture.
+            double shade = 1.0 - Math.min(1, sample.incident / 0.75);
+            double weight = Math.min(1, 5.0 * Math.sqrt(sum)) * shade;
+            color[index * 2] = signedColor(weight * (redGreen / sum + 0.19));
+            color[index * 2 + 1] = signedColor(weight * (blueGreen / sum - 0.11));
         }
         return sum;
     }
@@ -165,6 +174,8 @@ public final class SunBounce {
     }
 
     private record Donor(Face face, double incident, double redGreen, double blueGreen) {}
+
+    private record Receiver(Face face, double incident) {}
 
     private record Face(int x, int y, int z, int normal) {
         double surfaceX() {
