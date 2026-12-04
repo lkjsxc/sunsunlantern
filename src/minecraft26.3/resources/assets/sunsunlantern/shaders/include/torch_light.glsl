@@ -9,6 +9,7 @@ uniform sampler2D LanternHeldLightmap;
 #endif
 
 const int TORCHES_PER_CELL = 8;
+const int TORCH_GROUND_SPILL = 4096;
 const vec3 TORCH_LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 ivec2 torchCell(vec3 surface) {
@@ -21,13 +22,16 @@ vec4 torchSource(ivec2 bin, int index) {
     return packed * vec4(vec3(65535.0 / 256.0), 65535.0);
 }
 
-#ifdef LANTERN_TORCH_FULL
 const ivec3 TORCH_SUPPORT[7] = ivec3[7](
     ivec3(0), ivec3(0, -1, 0), ivec3(0, 1, 0), ivec3(0, 0, -1),
     ivec3(0, 0, 1), ivec3(-1, 0, 0), ivec3(1, 0, 0)
 );
 
-float torchVisibility(vec3 start, vec3 source, vec3 direction, float reach, int flags) {
+bool torchOccluder(ivec3 cell) {
+    return !inVolume(cell) || shadowMaterial(voxel(cell)) == OPAQUE;
+}
+
+float torchVisibility(vec3 start, vec3 source, vec3 direction, float reach, int flags, bool hardShadow) {
     ivec3 emitter = ivec3(floor(source));
     int attachment = (flags >> 8) & 7;
     ivec3 support = emitter + TORCH_SUPPORT[attachment];
@@ -49,9 +53,11 @@ float torchVisibility(vec3 start, vec3 source, vec3 direction, float reach, int 
     float transmission = 1.0;
     for (int i = 0; i < 29 && distance < reach && inVolume(cell); ++i) {
         float exitDistance = min(next.x, min(next.y, next.z));
-        if (any(notEqual(cell, emitter)) && any(notEqual(cell, support))) {
+        if (any(notEqual(cell, emitter)) && (hardShadow || any(notEqual(cell, support)))) {
             int block = shadowMaterial(voxel(cell));
             if (block == OPAQUE) {
+                if (hardShadow) return 0.0;
+#ifdef LANTERN_TORCH_FULL
                 // A finite source projects a wider penumbra farther from the occluder.
                 float radius = clamp(0.12 * distance / max(reach - distance, 0.55), 0.032, 0.47);
                 vec3 enter = start + direction * distance - vec3(cell);
@@ -60,22 +66,38 @@ float torchVisibility(vec3 start, vec3 source, vec3 direction, float reach, int 
                 if (transmission < 0.02) return 0.0;
             } else if (block == LEAVES) {
                 transmission *= 1.0 - 0.26 * clamp(exitDistance - distance, 0.0, 1.0);
+#endif
             }
         }
         distance = exitDistance;
         bvec3 crossed = lessThanEqual(next, vec3(distance));
+        // At a shared edge, a closed corner also blocks direct spill.
+        if (hardShadow && distance < reach) {
+            if ((crossed.x && (crossed.y || crossed.z) && torchOccluder(cell + ivec3(stride.x, 0, 0)))
+                || (crossed.y && (crossed.x || crossed.z) && torchOccluder(cell + ivec3(0, stride.y, 0)))
+                || (crossed.z && (crossed.x || crossed.y) && torchOccluder(cell + ivec3(0, 0, stride.z)))) {
+                return 0.0;
+            }
+        }
         cell += stride * ivec3(crossed);
         next += mix(vec3(0), delta, crossed);
     }
-    return transmission;
+    return hardShadow ? float(distance >= reach) : transmission;
 }
-#endif
+
+int torchSkyLevel(vec3 start) {
+    ivec3 outside = ivec3(floor(start));
+    return inVolume(outside) ? blockSkylight(voxel(outside)) : 0;
+}
 
 vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, float fade, out vec3 localLight) {
     localLight = vec3(0.0);
     ivec2 bin = torchCell(surface);
     vec3 tint = vec3(0.0);
     float total = 0.0;
+    float spillEnergy = 0.0;
+    int spillTraces = 0;
+    int skyLevel = -1;
 #ifdef LANTERN_TORCH_FULL
     float filled = 0.0;
     float animated = 0.0;
@@ -104,12 +126,24 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         float facing = 0.52 + 0.48 * smoothstep(-0.08, 0.85, dot(normal, direction));
         float falloff = 1.0 - distance / reach;
         float radiance = falloff * falloff * facing * (reach / 15.0);
+        bool spill = false;
+        if (normal.y > 0.5 && (flags & TORCH_GROUND_SPILL) != 0) {
+            if (skyLevel < 0) skyLevel = torchSkyLevel(start);
+            spill = skyLevel >= 12;
+            if (spill) {
+                // Outdoor ground receives only the light that can see a placed flame.
+                if (spillTraces >= 3 || direction.y <= 0.0 || radiance < 0.012) continue;
+                spillTraces++;
+                if (torchVisibility(start, source.xyz, direction, distance, flags, true) == 0.0) continue;
+                spillEnergy += radiance * sqrt(direction.y);
+            }
+        }
 #ifdef LANTERN_HELD_LIGHT
         if (held) {
 #ifdef LANTERN_TORCH_FULL
             if (radiance > 0.015) {
                 // The world atlas contains blocks. A player model never occludes this trace.
-                radiance *= mix(0.44, 1.0, torchVisibility(start, source.xyz, direction, distance, flags));
+                radiance *= mix(0.44, 1.0, torchVisibility(start, source.xyz, direction, distance, flags, false));
             }
 #endif
         } else {
@@ -117,8 +151,8 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         total += radiance;
 #ifdef LANTERN_TORCH_FULL
         nearest = min(nearest, distance);
-        if (traced < 3 && radiance > 0.022) {
-            float visibility = torchVisibility(start, source.xyz, direction, distance, flags);
+        if (!spill && traced < 3 && radiance > 0.022) {
+            float visibility = torchVisibility(start, source.xyz, direction, distance, flags, false);
             radiance *= mix(0.44, 1.0, visibility);
             traced++;
         }
@@ -155,16 +189,14 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
     float handEnergy = dot(heldTint, TORCH_LUMA);
     if (total <= 0.001 && handEnergy <= 0.0001) return terrain;
 
-    ivec3 outside = ivec3(floor(start));
-    int skyLevel = inVolume(outside) ? blockSkylight(voxel(outside)) : 0;
+    if (skyLevel < 0) skyLevel = torchSkyLevel(start);
     float daylight = TorchFrame.z * smoothstep(5.0, 15.0, float(skyLevel));
 #else
     if (total <= 0.001) return terrain;
 
     float daylight = 0.0;
     if (TorchFrame.z > 0.0) {
-        ivec3 outside = ivec3(floor(start));
-        int skyLevel = inVolume(outside) ? blockSkylight(voxel(outside)) : 0;
+        if (skyLevel < 0) skyLevel = torchSkyLevel(start);
         daylight = TorchFrame.z * smoothstep(5.0, 15.0, float(skyLevel));
     }
 #endif
@@ -183,18 +215,19 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
     shadow = 0.62 * lost * smoothstep(4.0, 6.0, nearest);
 #endif
     float gain = energy / (0.29 + energy);
+    float spillGain = spillEnergy / (0.22 + spillEnergy);
 #ifdef LANTERN_TORCH_FULL
     gain *= animated / max(filled, 0.0001);
 #endif
     vec3 hue = tint / max(dot(tint, TORCH_LUMA), 0.001);
-    localLight = hue * (0.38 * gain * amount);
+    localLight = hue * (amount * (0.38 * gain + 0.25 * spillGain));
 
     float original = dot(terrain, TORCH_LUMA);
     // The input already contains vanilla block light. Rebalance its usual warm cast
     // while preserving the scene's brightness and the texture/AO that modulates it.
     vec3 recolored = terrain * mix(vec3(1), hue / vec3(1.0, 0.91, 0.77), amount * 0.77);
-    float target = clamp(original + amount * (original * (0.50 * gain - shadow)
-        + (1.0 - original) * 0.028 * gain), 0.0, 1.0);
+    float target = clamp(original + amount * (original * (0.50 * gain + 0.68 * spillGain - shadow)
+        + (1.0 - original) * (0.028 * gain + 0.10 * spillGain)), 0.0, 1.0);
     vec3 chroma = recolored * target / max(dot(recolored, TORCH_LUMA), 0.0001) - target;
     float headroom = (1.0 - target) / max(max(chroma.r, max(chroma.g, chroma.b)), 0.0001);
 #ifdef LANTERN_HELD_LIGHT
@@ -243,7 +276,7 @@ vec3 lanternTorchPuddle(vec3 surface, vec3 reflectedRay) {
             float core = (1.0 - smoothstep(0.0, 0.61, across))
                 * (1.0 - smoothstep(0.05, 1.05, abs(miss.y)));
             float distance = length(offset);
-            float seen = torchVisibility(surface, source.xyz, offset / distance, distance, flags);
+            float seen = torchVisibility(surface, source.xyz, offset / distance, distance, flags, false);
             vec3 tint = lanternTorchColor(flags);
             vec3 coreTint = mix(tint, vec3(1.0, 0.90, 0.72), 0.28);
             glow += (tint * body * 0.58 + coreTint * core * 0.74)

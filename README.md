@@ -49,8 +49,9 @@ in Full. Solid roofs keep puddles out, and leaves let some rain through. Puddles
 ground dries over about a minute.
 
 **Torch light** gives nearby opaque terrain smooth, directional light in each source's colour.
-Fast adds the colour and falloff. Full also casts soft shadows and adds a faint, gently flickering
-glow around flames and lanterns. Wet surfaces pick up the light, and Full water can show the
+Both tiers let placed torches and lanterns cast light onto outdoor ground through doorways and
+windows, with solid walls blocking the spill. Full also casts soft shadows and adds a faint,
+gently flickering glow around flames and lanterns. Wet surfaces pick up the light, and Full water can show the
 reflected glow in puddles. Off uses vanilla block light. Minecraft 26.2 keeps vanilla block light
 in both available presets.
 
@@ -60,7 +61,8 @@ nearby terrain in Fast or Full. The light follows your character and uses the sa
 Sodium is optional. An installation of Iris or Vitrail gives the shader-pack renderer
 control of lighting, atmosphere, water and wet ground. The 26.2 jar provides bounced sunlight.
 
-The effect covers nearby opaque Overworld terrain using a short bounce distance. The mod bakes
+The effect covers nearby opaque Overworld terrain. Bounce extends farther across shaded cave mouths
+and fades into dark recesses. The mod bakes
 daylight-averaged bounce visibility into smooth skylight coordinates. Minecraft's lightmap supplies
 day, night and weather without a terrain rebuild when the sun moves. On 26.3, sunlit donors also
 carry a tint from their block map colour into nearby shaded surfaces. The 26.2 path uses neutral

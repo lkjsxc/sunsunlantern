@@ -60,6 +60,6 @@ final class TorchSources {
             support = Support.DOWN;
         }
         return new Source(x, y, z, offX, offY, offZ, emission, palette, torch || lantern || campfire || fire,
-            support, state.isSolidRender());
+            support, state.isSolidRender(), torch || lantern);
     }
 }

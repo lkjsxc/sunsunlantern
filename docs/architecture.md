@@ -208,12 +208,12 @@ and the game's light propagation stay in place.
 
 The opaque pass rebalances the existing light's colour and adds smooth, directional
 falloff. It preserves the base texture and brightness in the centre of each pool and
-damps the effect on sun-exposed faces. Fast evaluates the source grid in a shader
-with no shadow walks or extra lightmap samples. Full traces up to three nearby
-lights through occupied voxels. A solid emitter's trace ends at its emitting face.
-The torch or lantern attachment is excluded from the trace. A fully occluded
-source retains a 44% diffuse share. Penumbrae widen as the receiver moves away
-from the occluder, and the existing scene retains ambient fill.
+damps the effect on sun-exposed faces. In both tiers, upwards-facing outdoor ground
+receives extra spill from up to three placed torches or lanterns. A direct ray to the
+flame must clear opaque blocks, including the source's attachment. For other receivers,
+Fast evaluates colour and falloff without shadows. Full traces up to three nearby lights
+with penumbrae that widen away from the occluder. Those traces exclude the attachment and
+retain a 44% diffuse share at full occlusion. Solid emitter traces end at the emitting face.
 
 Flame and lantern brightness varies smoothly by world position and time. Small
 depth-tested quads add a halo at the flame. Wet surfaces take on local colour, and
