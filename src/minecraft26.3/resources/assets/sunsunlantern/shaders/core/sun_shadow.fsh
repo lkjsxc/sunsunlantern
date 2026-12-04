@@ -402,7 +402,21 @@ bool shadeSurface(vec3 fromCamera, float range, float footprint, float heightSte
 #endif
 #ifdef LANTERN_TORCH
     if (torch) {
-        color = lanternTorchDiffuse(color, surface, start, normal, fade, localLight);
+        vec3 torchNormal = normal;
+        vec3 torchStart = start;
+        // Depth reconstruction can choose a side normal on the seams of a level floor.
+        // Keep the spill occlusion test active on skylit ground across those seams.
+        if (normal.y == 0.0 && fromCamera.y < 0.0 && fromBoundary.y < 0.003
+            && heightStep < 0.003 + 0.035 * footprint) {
+            vec3 up = vec3(0, 1, 0);
+            ivec3 below = ivec3(floor(surface - up * 0.025));
+            vec3 above = surface + up * 0.025;
+            if (inVolume(below) && shadowMaterial(voxel(below)) == OPAQUE && torchSkyLevel(above) >= 12) {
+                torchNormal = up;
+                torchStart = above;
+            }
+        }
+        color = lanternTorchDiffuse(color, surface, torchStart, torchNormal, fade, localLight);
     }
 #endif
     if (sun > 0.0) {
