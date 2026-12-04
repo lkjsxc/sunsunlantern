@@ -20,6 +20,7 @@ import net.minecraft.world.level.block.state.BlockState;
 public final class ShadowClient implements ClientModInitializer {
     private static ShadowClient instance;
     private final ShadowVolume volume = new ShadowVolume();
+    private final HeldTorchLights heldLights = new HeldTorchLights();
     private final GroundWetness ground = new GroundWetness();
     private ClientLevel wetnessLevel;
 
@@ -55,6 +56,7 @@ public final class ShadowClient implements ClientModInitializer {
             ground.tick(level.getRainLevel(1.0f));
         }
         boolean torch = LanternOptions.torchLight() != TorchLightMode.OFF;
+        heldLights.update(torch && level != null ? client.player : null);
         boolean wet = LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f);
         if (level == null || !(torch || overworld && (LanternOptions.directEnabled() || wet))) {
             volume.clear();
@@ -67,6 +69,10 @@ public final class ShadowClient implements ClientModInitializer {
         var level = Minecraft.getInstance().level;
         return instance != null && instance.volume.belongsTo(level)
             ? instance.volume : null;
+    }
+
+    static HeldTorchLights heldLights() {
+        return instance.heldLights;
     }
 
     public static float wetness(float partialTick) {

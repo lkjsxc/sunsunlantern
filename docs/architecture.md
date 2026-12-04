@@ -191,7 +191,15 @@ rain-ring normals bend and break up the lantern reflection.
 
 The Torch light setting uses `torchLight=off|fast|full`. It applies live, is bypassed with
 Iris or Vitrail installed, and is absent on 26.2. The occupancy window and per-cell list
-bound the lights' reach. This pass lights nearby block faces from placed emitters.
+bound the reach of placed emitters.
+
+A torch, lantern, soul torch or glowstone in either of the local player's hands adds a
+point source near that hand. The client samples both items on its tick and positions
+the sources from the interpolated player pose each frame. Held emitters reuse the
+placed palette and falloff. They add light to the scene through the live lightmap's
+ambient baseline, since the terrain mesh contains no light from the held item.
+Full traces visibility through the block atlas, which has no entity casters. The
+held pipeline binds its own two-source uniform only while a supported item is held.
 
 ## Direction
 

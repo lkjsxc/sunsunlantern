@@ -1,6 +1,12 @@
 #include <sunsunlantern:torch_emitters.glsl>
 
 uniform sampler2D LanternTorchGrid;
+#ifdef LANTERN_HELD_LIGHT
+layout(std140) uniform LanternHeldTorches {
+    vec4 HandSources[2];
+};
+uniform sampler2D LanternHeldLightmap;
+#endif
 
 const int TORCHES_PER_CELL = 8;
 const vec3 TORCH_LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -76,9 +82,18 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
     float nearest = 16.0;
     int traced = 0;
 #endif
+#ifdef LANTERN_HELD_LIGHT
+    vec3 heldTint = vec3(0.0);
+    for (int i = -2; i < TORCHES_PER_CELL; ++i) {
+        bool held = i < 0;
+        vec4 source = held ? HandSources[i + 2] : torchSource(bin, i);
+        int flags = int(source.w + 0.5);
+        if (held && flags == 0) continue;
+#else
     for (int i = 0; i < TORCHES_PER_CELL; ++i) {
         vec4 source = torchSource(bin, i);
         int flags = int(source.w + 0.5);
+#endif
         if (flags == 0) break;
         float reach = float(flags & 15);
         vec3 offset = source.xyz - start;
@@ -89,6 +104,16 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         float facing = 0.52 + 0.48 * smoothstep(-0.08, 0.85, dot(normal, direction));
         float falloff = 1.0 - distance / reach;
         float radiance = falloff * falloff * facing * (reach / 15.0);
+#ifdef LANTERN_HELD_LIGHT
+        if (held) {
+#ifdef LANTERN_TORCH_FULL
+            if (radiance > 0.015) {
+                // The world atlas contains blocks. A player model never occludes this trace.
+                radiance *= mix(0.44, 1.0, torchVisibility(start, source.xyz, direction, distance, flags));
+            }
+#endif
+        } else {
+#endif
         total += radiance;
 #ifdef LANTERN_TORCH_FULL
         nearest = min(nearest, distance);
@@ -101,14 +126,31 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         radiance *= lanternTorchFlicker(flags, ivec3(floor(source.xyz)));
         animated += radiance;
 #endif
+#ifdef LANTERN_HELD_LIGHT
+        }
+#endif
         int palette = (flags >> 4) & 7;
         float saturation = mix(0.34, 0.81, smoothstep(0.65, 5.5, distance));
         // A soul light keeps enough of its blue-green hue even at its core.
         if (palette == 1) saturation = max(saturation, 0.78);
         vec3 color = mix(vec3(1.0, 0.97, 0.91), lanternTorchColor(flags), saturation);
+#ifdef LANTERN_HELD_LIGHT
+        if (held) {
+            heldTint += color * radiance;
+            continue;
+        }
+#endif
         // Broad brightness pools overlap while the nearest sources carry most of the hue.
         tint += color * (radiance / (0.65 + 0.18 * distanceSquared));
     }
+#ifdef LANTERN_HELD_LIGHT
+    float handEnergy = dot(heldTint, TORCH_LUMA);
+    if (total <= 0.001 && handEnergy <= 0.0001) return terrain;
+
+    ivec3 outside = ivec3(floor(start));
+    int skyLevel = inVolume(outside) ? blockSkylight(voxel(outside)) : 0;
+    float daylight = TorchFrame.z * smoothstep(5.0, 15.0, float(skyLevel));
+#else
     if (total <= 0.001) return terrain;
 
     float daylight = 0.0;
@@ -117,12 +159,17 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         int skyLevel = inVolume(outside) ? blockSkylight(voxel(outside)) : 0;
         daylight = TorchFrame.z * smoothstep(5.0, 15.0, float(skyLevel));
     }
+#endif
     float amount = fade * (1.0 - 0.88 * daylight) * smoothstep(0.001, 0.065, total);
     float energy = total;
     float shadow = 0.0;
 #ifdef LANTERN_TORCH_FULL
     energy = filled;
+#ifdef LANTERN_HELD_LIGHT
+    float lost = max(0.0, 1.0 - filled / max(total, 0.001));
+#else
     float lost = max(0.0, 1.0 - filled / total);
+#endif
     // The brightest part of each pool retains the scene's baseline. Farther out, the
     // remaining ambient plus the bounced fraction keeps the far side of a shadow readable.
     shadow = 0.62 * lost * smoothstep(4.0, 6.0, nearest);
@@ -142,7 +189,23 @@ vec3 lanternTorchDiffuse(vec3 terrain, vec3 surface, vec3 start, vec3 normal, fl
         + (1.0 - original) * 0.028 * gain), 0.0, 1.0);
     vec3 chroma = recolored * target / max(dot(recolored, TORCH_LUMA), 0.0001) - target;
     float headroom = (1.0 - target) / max(max(chroma.r, max(chroma.g, chroma.b)), 0.0001);
+#ifdef LANTERN_HELD_LIGHT
+    vec3 shaded = vec3(target) + chroma * min(1.0, headroom);
+    if (handEnergy > 0.0001) {
+        // Hands contribute no baked block light. Recover material detail from the sky lightmap
+        // and add their irradiance through the remaining scene headroom.
+        vec3 ambient = texelFetch(LanternHeldLightmap, ivec2(0, skyLevel), 0).rgb;
+        float placed = 0.29 * total / (0.45 + total);
+        vec3 material = min(terrain / max(ambient + placed, vec3(0.044)), vec3(1.0));
+        vec3 incident = heldTint * (0.88 * fade * (1.0 - 0.92 * daylight));
+        vec3 added = material * incident;
+        shaded += (1.0 - shaded) * (added / (1.0 + 0.55 * added));
+        localLight += incident * 0.34;
+    }
+    return shaded;
+#else
     return vec3(target) + chroma * min(1.0, headroom);
+#endif
 }
 
 #if defined(LANTERN_WET) && defined(LANTERN_PUDDLE_REFLECTIONS) && defined(LANTERN_TORCH_FULL)

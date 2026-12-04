@@ -48,6 +48,9 @@ glow around flames and lanterns. Wet surfaces pick up the light, and Full water 
 reflected glow in puddles. Off uses vanilla block light. Minecraft 26.2 keeps vanilla block light
 in both available presets.
 
+On Minecraft 26.3, hold a torch, lantern, soul torch or glowstone in either hand to light
+nearby terrain in Fast or Full. The light follows your character and uses the same colour as the placed block.
+
 Sodium is optional. An installation of Iris or Vitrail gives the shader-pack renderer
 control of lighting, atmosphere, water and wet ground. The 26.2 jar provides bounced sunlight.
 
