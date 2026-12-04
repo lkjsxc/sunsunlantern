@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "game": "minecraft",
-  "versionId": "0.1.0-alpha.15",
+  "versionId": "0.1.0-alpha.16",
   "name": "Sunsun Lantern Pack",
   "summary": "Daytime atmosphere, sun shadows, bounced sunlight and distant terrain for Minecraft Java.",
   "dependencies": {
@@ -58,16 +58,16 @@
       "fileSize": 1908068
     },
     {
-      "path": "mods/sunsunlantern-mc26.3-0.1.0-alpha.15.jar",
+      "path": "mods/sunsunlantern-mc26.3-0.1.0-alpha.16.jar",
       "hashes": {
-        "sha1": "65d4b3e378d2f9671cbddf620f1d117240616c07",
-        "sha512": "20ddd2c78d3696b424bc0529ccf7ae88c8f91abc638f1769870446b5b11661e834375b15f44186102f052db941eccbbd21d27a2c75074add4a1b5ca8ce38bebb"
+        "sha1": "6fef0452d41677db14e6cc36d8b599b13077edd3",
+        "sha512": "d5993dbeaf293b11d575b206cfa4a33e3e67589d37fbb2223a5abf9a72c7311d9218c3bad6c23c7ebd8fc0c96ebf5a2524d9abe872374c699a81983807e26caa"
       },
       "env": {"client": "required", "server": "unsupported"},
       "downloads": [
-        "https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.15/sunsunlantern-mc26.3-0.1.0-alpha.15.jar"
+        "https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.16/sunsunlantern-mc26.3-0.1.0-alpha.16.jar"
       ],
-      "fileSize": 165772
+      "fileSize": 166498
     }
   ]
 }
