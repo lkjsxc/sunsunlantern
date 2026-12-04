@@ -77,8 +77,9 @@ public class Forest implements ClientModInitializer {
             });
             pose(server,0,0);
         }
-        if (ticks < 80 || Double.isNaN(oceanX) || step >= NAMES.length*MODES.length*4 || mc.gui.screen() != null) return;
-        int scene = step/(MODES.length*4);
+        int count = System.getenv("FAR_WATER_OCEAN_ONLY") != null ? 1 : NAMES.length;
+        if (ticks < 80 || Double.isNaN(oceanX) || step >= count*MODES.length*4 || mc.gui.screen() != null) return;
+        int scene = count == 1 ? 2 : step/(MODES.length*4);
         int mode = (step/4)%MODES.length;
         int sample = step%4;
         String label = NAMES[scene]+"-"+MODES[mode]+"-"+sample;
@@ -91,7 +92,7 @@ public class Forest implements ClientModInitializer {
             Screenshot.grab(mc.gameDirectory, label + ".png", mc.gameRenderer.mainRenderTarget(), 1,
                 message -> System.out.println(message.getString()));
         } else if (ticks > captureTick && Files.isRegularFile(Path.of("screenshots", label + ".png"))) {
-            if (++step == NAMES.length*MODES.length*4) mc.stop();
+            if (++step == count*MODES.length*4) mc.stop();
             captureTick = 0;
         }
     }

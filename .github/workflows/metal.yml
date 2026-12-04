@@ -1,7 +1,5 @@
 name: Far water matched captures
 on:
-  push:
-    branches: [diagnostic/far-water-20261204]
   workflow_dispatch:
 permissions:
   contents: read
