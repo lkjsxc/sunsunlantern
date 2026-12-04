@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 /** Local terrain occupancy with a wider, per-column horizon for sun rays. */
 public final class VoxelVolume {
+    public static final byte UNKNOWN = 0;
     public static final byte AIR = 1;
     public static final byte OPAQUE = 2;
     public static final byte OBSTACLE = 3;
@@ -51,7 +52,7 @@ public final class VoxelVolume {
 
     byte get(int x, int y, int z) {
         return x >= 0 && x < width && y >= 0 && y < height && z >= 0 && z < depth
-            ? voxels[index(x, y, z)] : 0;
+            ? voxels[index(x, y, z)] : UNKNOWN;
     }
 
     boolean aboveTerrain(int x, int y, int z) {
@@ -110,6 +111,6 @@ public final class VoxelVolume {
 
     private boolean open(int x, int y, int z, boolean sunlight) {
         byte voxel = get(x, y, z);
-        return voxel == AIR || (sunlight && voxel == 0 && aboveTerrain(x, y, z));
+        return voxel == AIR || (sunlight && voxel == UNKNOWN && aboveTerrain(x, y, z));
     }
 }

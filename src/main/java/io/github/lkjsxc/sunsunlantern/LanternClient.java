@@ -1,7 +1,6 @@
 package io.github.lkjsxc.sunsunlantern;
 
 import io.github.lkjsxc.sunsunlantern.core.SunBounce;
-import io.github.lkjsxc.sunsunlantern.core.VoxelVolume;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.Arrays;
@@ -40,8 +39,8 @@ public final class LanternClient implements ClientModInitializer {
     private long worldRevision;
     private long occupancyRevision;
     private Request requested;
-    private Request capturing;
     private TerrainSnapshot snapshot;
+    private boolean capturing;
     private boolean solving;
     private boolean loggedLighting;
 
@@ -71,7 +70,7 @@ public final class LanternClient implements ClientModInitializer {
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
         if (instance != null && LanternOptions.bounceEnabled()
             && TerrainSnapshot.affectsLighting(level, pos, before, after, LanternOptions.coloredBounceEnabled())) {
-            instance.terrainChanged(level, pos.getX(), pos.getZ(), 0);
+            instance.terrainChanged(level, pos.getX(), pos.getZ(), pos.getX(), pos.getZ());
         }
     }
 
@@ -106,24 +105,20 @@ public final class LanternClient implements ClientModInitializer {
         var anchor = new BlockPos(snap(camera.getX()), snap(camera.getY()), snap(camera.getZ()));
         var request = new Request(anchor, occupancyRevision, worldRevision);
 
-        if (!solving && snapshot == null && !request.equals(requested)) {
+        if (solving || !capturing && request.equals(requested)) {
+            return;
+        }
+        if (!capturing && (snapshot == null || !snapshot.anchor.equals(anchor))) {
             snapshot = new TerrainSnapshot(anchor, LanternOptions.coloredBounceEnabled());
-            capturing = request;
         }
-        if (snapshot == null) {
-            return;
-        }
-        if (capturing.occupancyRevision != occupancyRevision) {
-            snapshot = null;
-            return;
-        }
+        capturing = true;
         boolean complete;
         try (var timing = TerrainTiming.start("snapshot")) {
             complete = snapshot.capture(world);
         }
         if (complete) {
-            submit(client, capturing, snapshot);
-            snapshot = null;
+            capturing = false;
+            submit(client, new Request(snapshot.anchor, occupancyRevision, worldRevision), snapshot);
         }
     }
 
@@ -134,6 +129,9 @@ public final class LanternClient implements ClientModInitializer {
             .whenComplete((result, failure) -> client.execute(() -> {
                 solving = false;
                 if (failure != null) {
+                    if (request.equals(requested)) {
+                        requested = null;
+                    }
                     LOGGER.warn("Bounced sunlight calculation failed", failure);
                     return;
                 }
@@ -153,7 +151,7 @@ public final class LanternClient implements ClientModInitializer {
         world = next;
         worldRevision++;
         requested = null;
-        capturing = null;
+        capturing = false;
         snapshot = null;
         publish(client, TerrainField.EMPTY, remesh);
     }
@@ -180,19 +178,12 @@ public final class LanternClient implements ClientModInitializer {
     }
 
     private void chunkChanged(ClientLevel level, int x, int z) {
-        terrainChanged(level, (x << 4) + 8, (z << 4) + 8, 8);
+        terrainChanged(level, x << 4, z << 4, (x << 4) + 15, (z << 4) + 15);
     }
 
-    private void terrainChanged(ClientLevel level, int x, int z, int margin) {
-        if (level != world || !LanternOptions.bounceEnabled()) {
-            return;
-        }
-        // The sun travels along the X axis, so occluders need a wider X range.
-        int radius = TerrainSnapshot.SIZE / 2 + margin;
-        var pending = snapshot == null ? requested : capturing;
-        if (pending != null
-            && Math.abs(pending.anchor.getX() - x) <= radius + VoxelVolume.SUN_RANGE
-            && Math.abs(pending.anchor.getZ() - z) <= radius) {
+    private void terrainChanged(ClientLevel level, int minX, int minZ, int maxX, int maxZ) {
+        if (level == world && snapshot != null && LanternOptions.bounceEnabled()
+            && snapshot.invalidate(minX, minZ, maxX, maxZ)) {
             occupancyRevision++;
         }
     }

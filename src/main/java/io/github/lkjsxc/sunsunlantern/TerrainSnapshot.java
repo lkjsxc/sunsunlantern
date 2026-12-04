@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern;
 
 import io.github.lkjsxc.sunsunlantern.core.SunBounce;
 import io.github.lkjsxc.sunsunlantern.core.VoxelVolume;
+import java.util.BitSet;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
@@ -12,59 +13,86 @@ import net.minecraft.world.level.material.MapColor;
 
 final class TerrainSnapshot {
     static final int SIZE = 48;
-    private static final int ROWS_PER_TICK = 6;
     private static final int FIRST_COLUMN = -VoxelVolume.SUN_RANGE;
     private static final int END_COLUMN = SIZE + VoxelVolume.SUN_RANGE;
+    private static final int COLUMNS_PER_ROW = END_COLUMN - FIRST_COLUMN;
+    private static final int COLUMNS_PER_TICK = 6 * COLUMNS_PER_ROW;
     private static final long CAPTURE_BUDGET_NS = 900_000;
 
+    final BlockPos anchor;
     private final BlockPos origin;
     private final VoxelVolume voxels;
     private final boolean colored;
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-    private int nextRow;
-    private int nextColumn = FIRST_COLUMN;
+    // World events mark columns on the client thread. The solver reads only the captured voxels.
+    private final BitSet dirtyColumns = new BitSet(SIZE * COLUMNS_PER_ROW);
 
     TerrainSnapshot(BlockPos anchor, boolean colored) {
+        this.anchor = anchor;
         origin = anchor.offset(-SIZE / 2, -20, -SIZE / 2);
         this.colored = colored;
         voxels = new VoxelVolume(SIZE, SIZE, SIZE, colored);
+        dirtyColumns.set(0, SIZE * COLUMNS_PER_ROW);
+    }
+
+    boolean invalidate(int minX, int minZ, int maxX, int maxZ) {
+        int firstX = Math.max(FIRST_COLUMN, minX - origin.getX());
+        int lastX = Math.min(END_COLUMN - 1, maxX - origin.getX());
+        int firstZ = Math.max(0, minZ - origin.getZ());
+        int lastZ = Math.min(SIZE - 1, maxZ - origin.getZ());
+        if (firstX > lastX || firstZ > lastZ) {
+            return false;
+        }
+        for (int z = firstZ; z <= lastZ; z++) {
+            int row = z * COLUMNS_PER_ROW - FIRST_COLUMN;
+            dirtyColumns.set(row + firstX, row + lastX + 1);
+        }
+        return true;
     }
 
     boolean capture(ClientLevel level) {
         long deadline = System.nanoTime() + CAPTURE_BUDGET_NS;
-        int limit = Math.min(nextRow + ROWS_PER_TICK, SIZE);
-        while (nextRow < limit) {
-            int z = origin.getZ() + nextRow;
-            int x = origin.getX() + nextColumn;
+        int remaining = COLUMNS_PER_TICK;
+        int column = dirtyColumns.nextSetBit(0);
+        while (column >= 0) {
+            int localZ = column / COLUMNS_PER_ROW;
+            int localX = column % COLUMNS_PER_ROW + FIRST_COLUMN;
+            int z = origin.getZ() + localZ;
+            int x = origin.getX() + localX;
             LevelChunk chunk = level.getChunkSource().getChunk(x >> 4, z >> 4, ChunkStatus.FULL, false);
-            int columns = Math.min(END_COLUMN - nextColumn, Math.min(4, 16 - (x & 15)));
-            for (int i = 0; i < columns; i++) {
-                if (chunk != null) {
-                    captureColumn(chunk, x + i, z, nextColumn);
-                }
-                nextColumn++;
+            int chunkRun = Math.min(4, 16 - (x & 15));
+            int rowRun = Math.min(END_COLUMN - localX, dirtyColumns.nextClearBit(column) - column);
+            int run = Math.min(remaining, Math.min(chunkRun, rowRun));
+            for (int i = 0; i < run; i++) {
+                captureColumn(chunk, level, x + i, z, localX + i, localZ);
             }
-            if (nextColumn == END_COLUMN) {
-                nextColumn = FIRST_COLUMN;
-                nextRow++;
-            }
-            if (System.nanoTime() >= deadline) {
+            dirtyColumns.clear(column, column + run);
+            remaining -= run;
+            if (remaining == 0 || System.nanoTime() >= deadline) {
                 break;
             }
+            column = dirtyColumns.nextSetBit(column + run);
         }
-        return nextRow == SIZE;
+        return dirtyColumns.isEmpty();
     }
 
-    private void captureColumn(LevelChunk chunk, int x, int z, int localX) {
-        int top = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x & 15, z & 15);
-        voxels.setHighestBlock(localX, nextRow, top - origin.getY());
+    private void captureColumn(LevelChunk chunk, ClientLevel level, int x, int z, int localX, int localZ) {
+        int top = chunk == null ? Integer.MAX_VALUE
+            : chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x & 15, z & 15) - origin.getY();
+        voxels.setHighestBlock(localX, localZ, top);
         if (localX < 0 || localX >= SIZE) {
             return;
         }
-        if (chunk.getLevel().isDebug()) {
+        if (chunk == null) {
+            for (int localY = 0; localY < SIZE; localY++) {
+                voxels.set(localX, localY, localZ, VoxelVolume.UNKNOWN);
+            }
+            return;
+        }
+        if (level.isDebug()) {
             for (int localY = 0; localY < SIZE; localY++) {
                 var state = chunk.getBlockState(cursor.set(x, origin.getY() + localY, z));
-                captureBlock(chunk, state, x, z, localX, localY);
+                captureBlock(level, state, x, z, localX, localY, localZ);
             }
             return;
         }
@@ -78,9 +106,9 @@ final class TerrainSnapshot {
             int end = Math.min(localY + 16 - (y & 15), SIZE);
             while (localY < end) {
                 if (empty) {
-                    voxels.set(localX, localY, nextRow, VoxelVolume.AIR);
+                    voxels.set(localX, localY, localZ, VoxelVolume.AIR);
                 } else {
-                    captureBlock(chunk, section.getBlockState(x & 15, y & 15, z & 15), x, z, localX, localY);
+                    captureBlock(level, section.getBlockState(x & 15, y & 15, z & 15), x, z, localX, localY, localZ);
                 }
                 localY++;
                 y++;
@@ -88,12 +116,12 @@ final class TerrainSnapshot {
         }
     }
 
-    private void captureBlock(LevelChunk chunk, BlockState state, int x, int z, int localX, int localY) {
+    private void captureBlock(ClientLevel level, BlockState state, int x, int z, int localX, int localY, int localZ) {
         byte voxel = occupancy(state);
-        voxels.set(localX, localY, nextRow, voxel);
+        voxels.set(localX, localY, localZ, voxel);
         if (colored && voxel == VoxelVolume.OPAQUE) {
-            var material = state.getMapColor(chunk.getLevel(), cursor.set(x, origin.getY() + localY, z));
-            voxels.setReflectance(localX, localY, nextRow, material.calculateARGBColor(MapColor.Brightness.HIGH));
+            var material = state.getMapColor(level, cursor.set(x, origin.getY() + localY, z));
+            voxels.setReflectance(localX, localY, localZ, material.calculateARGBColor(MapColor.Brightness.HIGH));
         }
     }
 

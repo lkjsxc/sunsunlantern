@@ -43,8 +43,9 @@ approximate the average visibility of each donor. Write the result to the sky-li
 retaining its four fractional bits. Minecraft's lightmap responds to daylight and weather
 without a terrain rebuild when they change. Missing space occludes the ray. Deterministic world samples
 avoid frame-to-frame sampling noise. Use a bounded local field and discard stale results on world
-changes. The client samples six rows per tick across a 48³ volume. Nearby block edits,
-chunk arrivals or unloads and snapped camera movement invalidate the snapshot. Only changed
+changes. The client samples up to six rows' worth of columns per tick across a 48³ volume.
+Block edits and chunk arrivals or unloads refresh the affected columns, including the wider
+east-west sun horizon. Snapped camera movement starts a fresh snapshot. Only changed
 face-light sections are scheduled for new meshes. The local config and the B key provide
 paired captures. The lightmap carries the scalar lift for full-block receivers. On 26.3, the same
 visibility and transfer weights accumulate the material's linear red-minus-green and
