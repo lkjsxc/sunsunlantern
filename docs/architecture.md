@@ -47,7 +47,11 @@ changes. The client samples up to six rows' worth of columns per tick across a 4
 Block edits and chunk arrivals or unloads refresh the affected columns, including the wider
 east-west sun horizon. Snapped camera movement starts a fresh snapshot. Only changed
 face-light sections are scheduled for new meshes. The local config and the B key provide
-paired captures. The lightmap carries the scalar lift for full-block receivers. On 26.3, the same
+paired captures. On the worker, the previous solve's daylight rays can be reused at the same
+world-space face. Each ray stays within an east-west slice. The worker compares that slice's
+overlapping voxels and horizon heights, then traces again when the ray's footprint crosses a
+changed snapshot boundary. Donor colours and donor-to-receiver visibility use the current snapshot.
+The lightmap carries the scalar lift for full-block receivers. On 26.3, the same
 visibility and transfer weights accumulate the material's linear red-minus-green and
 blue-minus-green from block map colours. The material colour is an approximation of texture
 reflectance. The worker publishes two signed bytes per face with the scalar field. It weights each
@@ -98,7 +102,8 @@ Optional JDK Flight Recorder event `sunsunlantern.TerrainWork` measures a snapsh
 a worker solve, client remesh scheduling and a stock or Sodium mesh job. On 26.3 it also
 records world render starts and durations. The event is disabled by default. The `sections`
 field counts dirty requests for remesh events. The mesh events measure complete jobs, including
-vanilla or Sodium work that would run with bounce disabled.
+vanilla or Sodium work that would run with bounce disabled. Solve events count traced and reused
+daylight rays.
 
 ## Daytime atmosphere
 

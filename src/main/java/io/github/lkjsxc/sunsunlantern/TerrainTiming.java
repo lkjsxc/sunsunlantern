@@ -21,6 +21,12 @@ public final class TerrainTiming extends Event implements AutoCloseable {
     @Label("Sections queued")
     public int sections;
 
+    @Label("Daylight rays traced")
+    public int sunRaysTraced;
+
+    @Label("Daylight rays reused")
+    public int sunRaysReused;
+
     public static TerrainTiming start(String stage) {
         if (!TYPE.isEnabled()) {
             return null;

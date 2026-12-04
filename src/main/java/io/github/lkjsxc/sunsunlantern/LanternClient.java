@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern;
 
 import io.github.lkjsxc.sunsunlantern.core.SunBounce;
+import io.github.lkjsxc.sunsunlantern.core.SunVisibility;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.Arrays;
@@ -40,6 +41,7 @@ public final class LanternClient implements ClientModInitializer {
     private long occupancyRevision;
     private Request requested;
     private TerrainSnapshot snapshot;
+    private SunVisibility sunVisibility = new SunVisibility();
     private boolean capturing;
     private boolean solving;
     private boolean loggedLighting;
@@ -125,7 +127,8 @@ public final class LanternClient implements ClientModInitializer {
     private void submit(Minecraft client, Request request, TerrainSnapshot complete) {
         solving = true;
         requested = request;
-        CompletableFuture.supplyAsync(complete::calculate, worker)
+        var visibility = sunVisibility;
+        CompletableFuture.supplyAsync(() -> complete.calculate(visibility), worker)
             .whenComplete((result, failure) -> client.execute(() -> {
                 solving = false;
                 if (failure != null) {
@@ -153,6 +156,7 @@ public final class LanternClient implements ClientModInitializer {
         requested = null;
         capturing = false;
         snapshot = null;
+        sunVisibility = new SunVisibility();
         publish(client, TerrainField.EMPTY, remesh);
     }
 

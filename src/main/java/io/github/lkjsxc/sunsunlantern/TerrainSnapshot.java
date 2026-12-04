@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern;
 
 import io.github.lkjsxc.sunsunlantern.core.SunBounce;
+import io.github.lkjsxc.sunsunlantern.core.SunVisibility;
 import io.github.lkjsxc.sunsunlantern.core.VoxelVolume;
 import java.util.BitSet;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -141,10 +142,15 @@ final class TerrainSnapshot {
         return state.canOcclude() || !state.getFluidState().isEmpty() ? VoxelVolume.OBSTACLE : VoxelVolume.AIR;
     }
 
-    TerrainField calculate() {
+    TerrainField calculate(SunVisibility visibility) {
         try (var timing = TerrainTiming.start("solve")) {
             byte[] color = colored ? new byte[SIZE * SIZE * SIZE * SunBounce.FACES * 2] : null;
-            return TerrainField.from(SunBounce.calculate(voxels, color), origin, SIZE, SIZE, SIZE,
+            byte[] light = SunBounce.calculate(voxels, color, visibility, origin.getX(), origin.getY(), origin.getZ());
+            if (timing != null) {
+                timing.sunRaysTraced = visibility.tracedRays();
+                timing.sunRaysReused = visibility.reusedRays();
+            }
+            return TerrainField.from(light, origin, SIZE, SIZE, SIZE,
                 color == null ? null : new LanternClient.BounceColor(origin, color));
         }
     }
