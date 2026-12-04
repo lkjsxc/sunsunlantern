@@ -1,0 +1,16 @@
+name: Metal device check
+on:
+  push:
+    branches: [diagnostic/macos-metal-20261204]
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - name: Enumerate Metal devices
+        run: |
+          sw_vers
+          arch
+          swift -e 'import Metal; print(MTLCopyAllDevices().map(\.name)); guard MTLCreateSystemDefaultDevice() != nil else { exit(1) }'
