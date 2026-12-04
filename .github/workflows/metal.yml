@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
-        lantern: [fixed]
+        os: [macos-26]
+        lantern: [control]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -42,14 +42,7 @@ jobs:
               assert hashlib.sha512(data).hexdigest() == mod["hashes"]["sha512"]
               pathlib.Path("metal-probe/run",path).write_bytes(data)
           PY
-          if [[ "$LANTERN" == fixed ]]; then
-            gradle --no-daemon build
-            cp build/26.3/libs/*.jar metal-probe/run/mods/
-          else
-            suffix=${LANTERN#alpha}
-            rm metal-probe/run/mods/sunsunlantern-*.jar
-            curl --fail --location --retry 3 --output "metal-probe/run/mods/sunsunlantern-mc26.3-0.1.0-alpha.$suffix.jar" "https://github.com/lkjsxc/sunsunlantern/releases/download/v0.1.0-alpha.$suffix/sunsunlantern-mc26.3-0.1.0-alpha.$suffix.jar"
-          fi
+          test -z "$(find metal-probe/run/mods -name 'sunsunlantern-*.jar' -print -quit)"
       - name: Launch Minecraft and capture the forest
         timeout-minutes: 17
         run: gradle -p metal-probe --no-daemon runClient

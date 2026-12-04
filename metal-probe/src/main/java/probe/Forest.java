@@ -77,7 +77,7 @@ public class Forest implements ClientModInitializer {
                 var server = mc.getSingleplayerServer();
                 server.execute(() -> server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), "weather rain"));
             }
-            apply(CASES[step]);
+            if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("sunsunlantern")) throw new IllegalStateException("Expected pack-minus-Lantern control");
             System.out.println("Forest settings " + label);
             captureTick = ticks + 160;
         } else if (ticks == captureTick) {
