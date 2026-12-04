@@ -1,0 +1,59 @@
+name: Exact distant water candidate captures
+on:
+  push:
+    branches: [diagnostic/far-water-20261204]
+    paths: [.github/workflows/water-candidate.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: macos-15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        dh: [with-dh, without-dh]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.6.0'
+      - name: Build candidate and run tests
+        run: gradle --no-daemon build
+      - name: Install candidate and released companion mods
+        env:
+          DH: ${{ matrix.dh }}
+        run: |
+          mkdir -p metal-probe/run/{mods,config}
+          cp pack/client-overrides/config/* metal-probe/run/config/
+          cp pack/client-overrides/options.txt metal-probe/run/options.txt
+          printf '\npauseOnLostFocus:false\nonboardAccessibility:false\ntutorialStep:none\nmaxFps:30\n' >> metal-probe/run/options.txt
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, urllib.request
+          for mod in json.load(open("pack/modrinth.index.json"))["files"]:
+              path = mod["path"]
+              if "fabric-api" in path or "sunsunlantern" in path or ("distanthorizons" in path.lower() and os.environ["DH"] == "without-dh"):
+                  continue
+              data = urllib.request.urlopen(mod["downloads"][0]).read()
+              assert hashlib.sha512(data).hexdigest() == mod["hashes"]["sha512"]
+              pathlib.Path("metal-probe/run",path).write_bytes(data)
+          PY
+          cp build/26.3/libs/*.jar metal-probe/run/mods/
+          shasum -a 256 metal-probe/run/mods/sunsunlantern-*.jar
+      - name: Launch Minecraft
+        timeout-minutes: 20
+        run: gradle -p metal-probe --no-daemon runClient
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-${{ matrix.dh }}
+          path: |
+            metal-probe/run/screenshots/*.png
+            metal-probe/run/logs/latest.log
+            metal-probe/run/crash-reports/*.txt
+            build/26.3/libs/*.jar
