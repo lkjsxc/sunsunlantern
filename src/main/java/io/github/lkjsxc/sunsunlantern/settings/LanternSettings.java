@@ -9,8 +9,8 @@ import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 
 record LanternSettings(boolean bouncedSunlight, boolean sunShadows, boolean skyAndHaze, WaterMode water,
-                       boolean wetGround) {
-    static final LanternSettings DEFAULTS = new LanternSettings(true, true, true, WaterMode.FULL, true);
+                       boolean wetGround, TorchLightMode torchLight) {
+    static final LanternSettings DEFAULTS = new LanternSettings(true, true, true, WaterMode.FULL, true, TorchLightMode.FULL);
 
     private static final String FILE = "sunsunlantern.properties";
     private static final String LEGACY_FILE = "sunsunlantern-shadows.properties";
@@ -20,13 +20,15 @@ record LanternSettings(boolean bouncedSunlight, boolean sunShadows, boolean skyA
     private static final String WATER = "water";
     private static final String WET_GROUND = "wetGround";
 
+    private static final String TORCH_LIGHT = "torchLight";
+
     static LanternSettings load(Path directory) {
         Path file = directory.resolve(FILE);
         try {
             var properties = read(file);
             boolean needsSave = !properties.containsKey(BOUNCE) || !properties.containsKey(SHADOWS)
                 || !properties.containsKey(SKY) || !properties.containsKey(WATER)
-                || !properties.containsKey(WET_GROUND);
+                || !properties.containsKey(WET_GROUND) || !properties.containsKey(TORCH_LIGHT);
             boolean migrate = !properties.containsKey(SHADOWS) && Files.exists(directory.resolve(LEGACY_FILE));
             if (migrate) {
                 var legacy = read(directory.resolve(LEGACY_FILE));
@@ -38,8 +40,11 @@ record LanternSettings(boolean bouncedSunlight, boolean sunShadows, boolean skyA
             WaterMode fallback = bounce && sky ? (shadows ? WaterMode.FULL : WaterMode.FAST) : WaterMode.OFF;
             var water = WaterMode.parse(properties.getProperty(WATER), fallback);
             boolean wetDefault = bounce || shadows || sky || water != WaterMode.OFF;
-            var settings = new LanternSettings(bounce, shadows, sky, water,
-                Boolean.parseBoolean(properties.getProperty(WET_GROUND, Boolean.toString(wetDefault))));
+            boolean wet = Boolean.parseBoolean(properties.getProperty(WET_GROUND, Boolean.toString(wetDefault)));
+            var torchDefault = shadows || water == WaterMode.FULL ? TorchLightMode.FULL
+                : bounce || sky || wet || water != WaterMode.OFF ? TorchLightMode.FAST : TorchLightMode.OFF;
+            var torch = TorchLightMode.parse(properties.getProperty(TORCH_LIGHT), torchDefault);
+            var settings = new LanternSettings(bounce, shadows, sky, water, wet, torch);
             if (needsSave) {
                 settings.save(directory);
             }
@@ -68,7 +73,8 @@ record LanternSettings(boolean bouncedSunlight, boolean sunShadows, boolean skyA
             try {
                 Files.writeString(temporary, BOUNCE + "=" + bouncedSunlight + "\n" + SHADOWS + "=" + sunShadows
                     + "\n" + SKY + "=" + skyAndHaze + "\n" + WATER + "=" + water.key()
-                    + "\n" + WET_GROUND + "=" + wetGround + "\n");
+                    + "\n" + WET_GROUND + "=" + wetGround
+                    + "\n" + TORCH_LIGHT + "=" + torchLight.key() + "\n");
                 try {
                     Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 } catch (AtomicMoveNotSupportedException exception) {

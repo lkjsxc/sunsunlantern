@@ -56,7 +56,7 @@ the leased Radeon 780M.
 
 ## Sun shadows
 
-The 26.3 client stores a 128 × 96 × 128 block window in a 1.5 MiB R8 atlas. Seven bits encode
+The 26.3 client stores a 128 × 96 × 128 block window in a 3 MiB RG8 atlas. Seven bits of the red channel encode
 either an opaque material or a non-solid material with four bits of sky light. The high bit
 of the first texel marks sections containing occluders, so rays can skip empty sections.
 Each 16³ section owns a fixed 64 × 64 tile, wrapped
@@ -165,6 +165,29 @@ scene color, with tighter sampling for posts and other narrow features. The trac
 tapers back to the sky where it loses depth support.
 The `wetGround` option applies live, and the Water tier selects the reflection method
 when Wet ground is on.
+
+## Torch light
+
+Minecraft 26.3 gathers loaded block-state emitters during the same incremental section
+capture. The green channel of the occupancy atlas holds vanilla block-light levels and
+local emission. The source grid bins emitters into eight-block cells and retains the
+eight nearest to each cell centre whose radius can reach the cell. Section changes
+update the grid, including emissive state changes and chunk unloads. The vertex mesh
+and the game's light propagation stay in place.
+
+The opaque pass estimates the local vanilla block-light term from the live lightmap
+and replaces it with coloured per-pixel falloff. It retains the textured sky contribution
+and damps the new light on sun-exposed faces in daylight. Full traces up to three nearby
+lights through occupied voxels and softens contact-to-penumbra transitions across exposed
+block edges. Flame and lantern brightness varies smoothly using world position and time.
+Small depth-tested quads add a halo at the flame. The puddle film picks up local colour,
+and Full can add a reflected glow with occupancy visibility to the existing scene trace.
+
+The Torch light setting uses `torchLight=off|fast|full`. It applies live, is bypassed with
+Iris or Vitrail installed, and is absent on 26.2. The post-process estimates the mesh's
+vanilla block light from vanilla levels, so ambient occlusion and fractional skylight
+baked by either mesher remain part of the scene input. Brightness and culling are bounded by
+the occupancy window and the per-cell list. This pass lights nearby block faces from placed emitters.
 
 ## Direction
 

@@ -88,41 +88,51 @@ public final class LanternOptions {
 
     static void setBounce(boolean enabled) {
         update(new LanternSettings(enabled, settings.sunShadows(), settings.skyAndHaze(), settings.water(),
-            settings.wetGround()));
+            settings.wetGround(), settings.torchLight()));
     }
 
     static void setDirect(boolean enabled) {
         update(new LanternSettings(settings.bouncedSunlight(), enabled, settings.skyAndHaze(), settings.water(),
-            settings.wetGround()));
+            settings.wetGround(), settings.torchLight()));
     }
 
     static void setSky(boolean enabled) {
         update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), enabled, settings.water(),
-            settings.wetGround()));
+            settings.wetGround(), settings.torchLight()));
     }
 
     static void setWater(WaterMode water) {
         update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), settings.skyAndHaze(), water,
-            settings.wetGround()));
+            settings.wetGround(), settings.torchLight()));
     }
 
     static void setWetGround(boolean enabled) {
         update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), settings.skyAndHaze(),
-            settings.water(), enabled));
+            settings.water(), enabled, settings.torchLight()));
+    }
+
+    public static TorchLightMode torchLight() {
+        return shadersInstalled() || !advancedLightingSupported() ? TorchLightMode.OFF : settings.torchLight();
+    }
+
+    static void setTorchLight(TorchLightMode mode) {
+        update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), settings.skyAndHaze(),
+            settings.water(), settings.wetGround(), mode));
     }
 
     static Preset preset() {
-        if (!bounceEnabled() && !directEnabled() && !skyEnabled() && water() == WaterMode.OFF && !wetGroundEnabled()) {
+        if (!bounceEnabled() && !directEnabled() && !skyEnabled() && water() == WaterMode.OFF && !wetGroundEnabled()
+            && torchLight() == TorchLightMode.OFF) {
             return Preset.OFF;
         }
         if (bounceEnabled() && !advancedLightingSupported()) {
             return Preset.FAST;
         }
         if (bounceEnabled() && skyEnabled() && wetGroundEnabled()) {
-            if (directEnabled() && water() == WaterMode.FULL) {
+            if (directEnabled() && water() == WaterMode.FULL && torchLight() == TorchLightMode.FULL) {
                 return Preset.FULL;
             }
-            if (!directEnabled() && water() == WaterMode.FAST) {
+            if (!directEnabled() && water() == WaterMode.FAST && torchLight() == TorchLightMode.FAST) {
                 return Preset.FAST;
             }
         }
@@ -139,7 +149,8 @@ public final class LanternOptions {
             advancedLightingSupported() ? preset == Preset.FULL : settings.sunShadows(),
             advancedLightingSupported() ? preset != Preset.OFF : settings.skyAndHaze(),
             advancedLightingSupported() ? WaterMode.valueOf(preset.name()) : settings.water(),
-            advancedLightingSupported() ? preset != Preset.OFF : settings.wetGround()));
+            advancedLightingSupported() ? preset != Preset.OFF : settings.wetGround(),
+            advancedLightingSupported() ? TorchLightMode.valueOf(preset.name()) : settings.torchLight()));
     }
 
     static void reset() {

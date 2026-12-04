@@ -4,6 +4,7 @@ import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.core.GroundWetness;
 import io.github.lkjsxc.sunsunlantern.rain.RainCover;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
+import io.github.lkjsxc.sunsunlantern.settings.TorchLightMode;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
@@ -43,20 +44,23 @@ public final class ShadowClient implements ClientModInitializer {
     }
 
     private void tick(Minecraft client) {
-        ClientLevel level = client.level != null && client.level.dimension() == Level.OVERWORLD ? client.level : null;
-        if (level != wetnessLevel) {
-            wetnessLevel = level;
+        ClientLevel level = client.level;
+        boolean overworld = level != null && level.dimension() == Level.OVERWORLD;
+        ClientLevel nextWetnessLevel = overworld ? level : null;
+        if (nextWetnessLevel != wetnessLevel) {
+            wetnessLevel = nextWetnessLevel;
             ground.reset();
         }
-        if (level != null && !client.isPaused() && level.tickRateManager().runsNormally()) {
+        if (overworld && !client.isPaused() && level.tickRateManager().runsNormally()) {
             ground.tick(level.getRainLevel(1.0f));
         }
-        if (level == null || !(LanternOptions.directEnabled()
-            || LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f))) {
+        boolean torch = LanternOptions.torchLight() != TorchLightMode.OFF;
+        boolean wet = LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f);
+        if (level == null || !(torch || overworld && (LanternOptions.directEnabled() || wet))) {
             volume.clear();
             return;
         }
-        volume.tick(level, client.gameRenderer.mainCamera().blockPosition());
+        volume.tick(level, client.gameRenderer.mainCamera().blockPosition(), torch);
     }
 
     static ShadowVolume activeVolume() {
@@ -75,12 +79,14 @@ public final class ShadowClient implements ClientModInitializer {
     }
 
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
-        if (instance != null && ShadowVolume.material(before) != ShadowVolume.material(after)) {
+        if (instance != null && (ShadowVolume.material(before) != ShadowVolume.material(after)
+            || LanternOptions.torchLight() != TorchLightMode.OFF
+                && (before.getLightEmission() > 0 || after.getLightEmission() > 0))) {
             instance.volume.dirty(level, pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
         }
     }
 
-    public static void skyChanged(ClientLevel level, SectionPos pos) {
+    public static void lightChanged(ClientLevel level, SectionPos pos) {
         if (instance != null) {
             instance.volume.dirty(level, pos.x(), pos.y(), pos.z());
         }

@@ -1,7 +1,10 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
+import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.IntStream;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -55,18 +58,23 @@ final class ShadowVolume {
         .sorted(Comparator.comparingInt(ShadowVolume::distanceFromCenter))
         .mapToInt(Integer::intValue).toArray();
 
-    private final byte[][] sections = new byte[SLOT_COUNT][];
+    private final Section[] sections = new Section[SLOT_COUNT];
     private final boolean[] captureDirty = new boolean[SLOT_COUNT];
     private final boolean[] uploadDirty = new boolean[SLOT_COUNT];
     private ClientLevel level;
     private SectionPos origin;
+    private boolean trackLights;
+    private int sourceCount;
+    private boolean lightGridDirty = true;
+
+    private record Section(byte[] blocks, List<Source> sources) {}
 
     SectionPos origin() {
         return origin;
     }
 
     byte[] data(int slot) {
-        return sections[slot];
+        return sections[slot] == null ? null : sections[slot].blocks();
     }
 
     boolean takeUpload(int slot) {
@@ -77,6 +85,26 @@ final class ShadowVolume {
 
     boolean belongsTo(ClientLevel candidate) {
         return level == candidate && origin != null;
+    }
+
+    boolean hasSources() {
+        return sourceCount > 0;
+    }
+
+    boolean takeLightGridUpdate() {
+        boolean dirty = lightGridDirty;
+        lightGridDirty = false;
+        return dirty;
+    }
+
+    List<Source> sources() {
+        var result = new ArrayList<Source>();
+        for (var section : sections) {
+            if (section != null) {
+                result.addAll(section.sources());
+            }
+        }
+        return result;
     }
 
     void clear() {
@@ -90,10 +118,15 @@ final class ShadowVolume {
         }
     }
 
-    void tick(ClientLevel next, BlockPos camera) {
+    void tick(ClientLevel next, BlockPos camera, boolean torchLight) {
         if (level != next) {
             clear();
             level = next;
+        }
+        if (torchLight != trackLights) {
+            trackLights = torchLight;
+            Arrays.fill(captureDirty, true);
+            lightGridDirty = true;
         }
         int x = (camera.getX() >> 4) - WIDTH / 2;
         int y = (camera.getY() >> 4) - HEIGHT / 2;
@@ -147,16 +180,22 @@ final class ShadowVolume {
             }
         }
         origin = next;
+        lightGridDirty = true;
     }
 
-    private void setSection(int slot, byte[] data) {
-        if (!Arrays.equals(sections[slot], data)) {
-            sections[slot] = data;
-            uploadDirty[slot] = true;
-        }
+    private void setSection(int slot, Section next) {
+        var previous = sections[slot];
+        var before = previous == null ? List.<Source>of() : previous.sources();
+        var after = next == null ? List.<Source>of() : next.sources();
+        sourceCount += after.size() - before.size();
+        lightGridDirty |= !before.equals(after);
+        byte[] previousBlocks = data(slot);
+        byte[] nextBlocks = next == null ? null : next.blocks();
+        uploadDirty[slot] |= !Arrays.equals(previousBlocks, nextBlocks);
+        sections[slot] = next;
     }
 
-    private byte[] capture(int x, int y, int z) {
+    private Section capture(int x, int y, int z) {
         var chunk = level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
         if (chunk == null || y < level.getMinSectionY() || y > level.getMaxSectionY()) {
             return null;
@@ -166,7 +205,12 @@ final class ShadowVolume {
         var sky = level.getChunkSource().getLightEngine().getLayerListener(LightLayer.SKY);
         var light = sky.getDataLayerData(SectionPos.of(x, y, z));
         var cursor = new BlockPos.MutableBlockPos();
-        var bytes = new byte[4096];
+        var block = trackLights ? level.getChunkSource().getLightEngine().getLayerListener(LightLayer.BLOCK)
+            .getDataLayerData(SectionPos.of(x, y, z)) : null;
+        var bytes = new byte[4096 * 2];
+        boolean hasLights = trackLights && !section.hasOnlyAir()
+            && section.maybeHas(state -> state.getLightEmission() > 0);
+        List<Source> sources = hasLights ? new ArrayList<>() : List.of();
         boolean empty = section.hasOnlyAir();
         boolean hasCasters = false;
         // X/Z fill a 16 x 16 plane. Four planes fit per row of 64 x 64 texture tiles.
@@ -176,20 +220,26 @@ final class ShadowVolume {
                 int inherited = light == null
                     ? sky.getLightValue(cursor.set((x << 4) + ox, y << 4, (z << 4) + oz)) : 0;
                 for (int oy = 0; oy < 16; oy++) {
-                    int type = empty ? OTHER : material(section.getBlockState(ox, oy, oz));
+                    var state = empty ? null : section.getBlockState(ox, oy, oz);
+                    int type = empty ? OTHER : material(state);
+                    int emission = hasLights ? state.getLightEmission() : 0;
+                    if (emission > 0) {
+                        sources.add(TorchSources.from(state, (x << 4) + ox, (y << 4) + oy, (z << 4) + oz, emission));
+                    }
                     boolean solid = type >= OPAQUE;
                     hasCasters |= solid || type == LEAVES;
                     int skyLight = solid ? 0 : light == null ? inherited : light.get(ox, oy, oz);
                     int index = ox + ((oy & 3) << 4) + ((oz + ((oy >> 2) << 4)) << 6);
                     // Non-solid entries use two material bits and four sky bits. Solids start at 64.
-                    bytes[index] = (byte) (type | (skyLight << 2));
+                    bytes[2 * index] = (byte) (type | (skyLight << 2));
+                    bytes[2 * index + 1] = (byte) ((block == null ? 0 : block.get(ox, oy, oz)) | (emission << 4));
                 }
             }
         }
         if (hasCasters) {
             bytes[0] |= HAS_CASTERS;
         }
-        return bytes;
+        return new Section(bytes, List.copyOf(sources));
     }
 
     static int material(BlockState state) {

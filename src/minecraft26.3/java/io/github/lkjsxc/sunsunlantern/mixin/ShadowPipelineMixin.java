@@ -26,12 +26,7 @@ abstract class ShadowPipelineMixin {
 
     @Inject(method = "<clinit>", at = @At("RETURN"))
     private static void lantern$registerShadowPipeline(CallbackInfo callback) {
-        register(ShadowRenderer.PIPELINE);
-        register(ShadowRenderer.ATMOSPHERE_PIPELINE);
-        register(ShadowRenderer.WET_PIPELINE);
-        register(ShadowRenderer.WET_ATMOSPHERE_PIPELINE);
-        register(ShadowRenderer.WET_REFLECTIONS_PIPELINE);
-        register(ShadowRenderer.WET_REFLECTIONS_HAZE_PIPELINE);
+        ShadowRenderer.register(ShadowPipelineMixin::register);
         register(AtmosphereRenderer.SKY);
         register(AtmosphereRenderer.OPAQUE_SKY);
         register(AtmosphereRenderer.HAZE);

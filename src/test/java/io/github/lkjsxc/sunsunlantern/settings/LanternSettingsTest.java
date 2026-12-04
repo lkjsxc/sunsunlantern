@@ -17,8 +17,8 @@ final class LanternSettingsTest {
         Files.writeString(current, "bouncedSunlight=false\n");
         Files.writeString(legacy, "sunShadows=false\n");
 
-        assertEquals(new LanternSettings(false, false, true, WaterMode.OFF, true), LanternSettings.load(directory));
-        assertEquals("bouncedSunlight=false\nsunShadows=false\nskyAndHaze=true\nwater=off\nwetGround=true\n",
+        assertEquals(new LanternSettings(false, false, true, WaterMode.OFF, true, TorchLightMode.FAST), LanternSettings.load(directory));
+        assertEquals("bouncedSunlight=false\nsunShadows=false\nskyAndHaze=true\nwater=off\nwetGround=true\ntorchLight=fast\n",
             Files.readString(current));
 
         LanternSettings.DEFAULTS.save(directory);
@@ -31,10 +31,10 @@ final class LanternSettingsTest {
         Path current = directory.resolve("sunsunlantern.properties");
 
         assertEquals(LanternSettings.DEFAULTS, LanternSettings.load(directory));
-        assertEquals("bouncedSunlight=true\nsunShadows=true\nskyAndHaze=true\nwater=full\nwetGround=true\n",
+        assertEquals("bouncedSunlight=true\nsunShadows=true\nskyAndHaze=true\nwater=full\nwetGround=true\ntorchLight=full\n",
             Files.readString(current));
 
-        var light = new LanternSettings(true, false, false, WaterMode.FAST, false);
+        var light = new LanternSettings(true, false, false, WaterMode.FAST, false, TorchLightMode.OFF);
         light.save(directory);
         assertEquals(light, LanternSettings.load(directory));
     }
@@ -44,6 +44,6 @@ final class LanternSettingsTest {
         Path current = directory.resolve("sunsunlantern.properties");
         Files.writeString(current, "bouncedSunlight=false\nsunShadows=false\nskyAndHaze=false\nwater=off\n");
 
-        assertEquals(new LanternSettings(false, false, false, WaterMode.OFF, false), LanternSettings.load(directory));
+        assertEquals(new LanternSettings(false, false, false, WaterMode.OFF, false, TorchLightMode.OFF), LanternSettings.load(directory));
     }
 }

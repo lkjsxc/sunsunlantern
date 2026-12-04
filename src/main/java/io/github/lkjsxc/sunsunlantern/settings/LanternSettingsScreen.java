@@ -25,6 +25,7 @@ final class LanternSettingsScreen extends Screen {
     private CycleButton<Boolean> direct;
     private CycleButton<Boolean> sky;
     private CycleButton<WaterMode> water;
+    private CycleButton<TorchLightMode> torchLight;
     private CycleButton<Boolean> wetGround;
 
     LanternSettingsScreen(Screen parent) {
@@ -57,6 +58,14 @@ final class LanternSettingsScreen extends Screen {
         sky = addToggle(rows, rowWidth, "sky", LanternOptions.skyEnabled(),
             !shaderBlocked && advancedLighting, LanternOptions::setSky);
         if (advancedLighting) {
+            torchLight = rows.addChild(CycleButton.builder(TorchLightMode::label, LanternOptions.torchLight())
+                .withValues(TorchLightMode.values())
+                .withTooltip(value -> Tooltip.create(text("torch_light.tooltip")))
+                .create(0, 0, rowWidth, 20, text("torch_light"), (button, value) -> {
+                    LanternOptions.setTorchLight(value);
+                    refreshValues();
+                }));
+            torchLight.active = !shaderBlocked;
             water = rows.addChild(CycleButton.builder(WaterMode::label, LanternOptions.water())
                 .withValues(WaterMode.values())
                 .withTooltip(value -> Tooltip.create(text("water.tooltip." + value.key())))
@@ -110,6 +119,7 @@ final class LanternSettingsScreen extends Screen {
         direct.setValue(LanternOptions.directEnabled());
         sky.setValue(LanternOptions.skyEnabled());
         if (water != null) {
+            torchLight.setValue(LanternOptions.torchLight());
             water.setValue(LanternOptions.water());
             wetGround.setValue(LanternOptions.wetGroundEnabled());
         }

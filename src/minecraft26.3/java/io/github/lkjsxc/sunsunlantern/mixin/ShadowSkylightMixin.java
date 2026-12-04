@@ -1,6 +1,8 @@
 package io.github.lkjsxc.sunsunlantern.mixin;
 
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowClient;
+import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
+import io.github.lkjsxc.sunsunlantern.settings.TorchLightMode;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.SectionPos;
@@ -18,8 +20,8 @@ abstract class ShadowSkylightMixin {
 
     @Inject(method = "onLightUpdate", at = @At("RETURN"))
     private void lantern$dirtyShadowSkylight(LightLayer layer, SectionPos pos, CallbackInfo callback) {
-        if (layer == LightLayer.SKY) {
-            ShadowClient.skyChanged(level, pos);
+        if (layer == LightLayer.SKY || LanternOptions.torchLight() != TorchLightMode.OFF) {
+            ShadowClient.lightChanged(level, pos);
         }
     }
 }

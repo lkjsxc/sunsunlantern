@@ -20,9 +20,9 @@ Use Java 25 and choose the jar for your Minecraft version.
 
 Put the mod jar in the instance's `mods` directory. Open **Sunsun Lantern** from Video Settings,
 the Sunsun Lantern page in Sodium, or **Configure** in Mod Menu. Settings apply live and save in
-`config/sunsunlantern.properties`. On Minecraft 26.3, **Full** enables all five settings
-with terrain reflections on water. **Fast** enables **Bounced sunlight**, **Sky and haze**
-and **Wet ground**, with sky reflections on water. **Off** uses vanilla lighting and water.
+`config/sunsunlantern.properties`. On Minecraft 26.3, **Full** enables all six settings,
+including torch shadows and terrain reflections on water. **Fast** enables **Bounced sunlight**,
+**Sky and haze**, **Wet ground** and **Torch light**, with sky reflections on water. **Off** uses vanilla lighting and water.
 
 Try bounced sunlight on a shaded rock face near a sunlit opening and allow a moment for
 terrain meshes to rebuild when toggling it. On 26.3, use **Direct sunlight and shadows**
@@ -41,6 +41,12 @@ either tier to be selected independently of the lighting preset.
 on flat stone, wood, and dirt. Puddles reflect the sky in Fast and can reflect visible terrain
 in Full. Solid roofs keep puddles out, and leaves let some rain through. Puddles recede as the
 ground dries over about a minute.
+
+**Torch light** gives nearby opaque terrain smooth, directional light in each source's colour.
+Fast adds the colour and falloff. Full also casts soft shadows and adds a faint, gently flickering
+glow around flames and lanterns. Wet surfaces pick up the light, and Full water can show the
+reflected glow in puddles. Off uses vanilla block light. Minecraft 26.2 keeps vanilla block light
+in both available presets.
 
 Sodium is optional. An installation of Iris or Vitrail gives the shader-pack renderer
 control of lighting, atmosphere, water and wet ground. The 26.2 jar provides bounced sunlight.

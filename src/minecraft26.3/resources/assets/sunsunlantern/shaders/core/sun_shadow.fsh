@@ -40,13 +40,17 @@ bool inVolume(ivec3 cell) {
     return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, 16 * SECTION_COUNTS));
 }
 
-int voxel(ivec3 cell) {
+ivec2 voxelData(ivec3 cell) {
     ivec3 section = ((cell >> 4) + AtlasOffset.xyz) % SECTION_COUNTS;
     ivec3 local = cell & 15;
     int slot = section.x + SECTION_COUNTS.x * (section.z + SECTION_COUNTS.z * section.y);
     ivec2 tile = ivec2(slot & 15, slot >> 4) << 6;
     ivec2 texel = tile + ivec2(local.x + ((local.y & 3) << 4), local.z + ((local.y >> 2) << 4));
-    return int(texelFetch(WorldBlocks, texel, 0).r * 255.0 + 0.5);
+    return ivec2(texelFetch(WorldBlocks, texel, 0).rg * 255.0 + 0.5);
+}
+
+int voxel(ivec3 cell) {
+    return voxelData(cell).r;
 }
 
 int blockMaterial(int packed) {
@@ -232,6 +236,9 @@ vec3 shadeSun(vec3 terrain, vec3 surface, vec3 normal, vec3 axis, vec3 start, fl
     return skyFill + direct * amount * visibility;
 }
 
+#ifdef LANTERN_TORCH
+#include <sunsunlantern:torch_light.glsl>
+#endif
 #ifdef LANTERN_WET
 #include <sunsunlantern:wet_ground.glsl>
 #endif
@@ -300,22 +307,34 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, float footprint, fl
         exposure = lanternGroundExposure(column, blockY);
         wet = WetGround.z * fade * exposure.x;
     }
-    if (wet == 0.0 && sun == 0.0) {
+#endif
+    bool torch = false;
+#ifdef LANTERN_TORCH
+    torch = (blockFace || normal.y > 0.5) && voxelData(receiver).g < 16;
+#endif
+#ifdef LANTERN_WET
+    if (!torch && wet == 0.0 && sun == 0.0) {
         return false;
     }
 #else
-    if (sun == 0.0) {
+    if (!torch && sun == 0.0) {
         return false;
     }
 #endif
     color = texelFetch(SceneColor, pixel, 0).rgb;
+    vec3 localLight = vec3(0.0);
+#ifdef LANTERN_TORCH
+    if (torch) {
+        color = lanternTorchDiffuse(color, surface, start, normal, fade, localLight);
+    }
+#endif
     if (sun > 0.0) {
         color = shadeSun(color, surface, normal, axis, start, sun);
     }
 #ifdef LANTERN_WET
     if (wet > 0.0) {
         color = lanternWetGround(color, fromCamera, normal, material, absorption, wet,
-            surface, column, blockY, exposure, fade, footprint);
+            surface, column, blockY, exposure, fade, footprint, localLight);
     }
 #endif
     return true;

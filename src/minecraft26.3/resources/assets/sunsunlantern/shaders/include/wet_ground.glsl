@@ -71,7 +71,7 @@ float lanternPuddleThreshold(int material) {
 }
 
 vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, vec3 surface,
-                   vec2 column, float blockY, float cover, float fade, float footprint, float threshold, bool muddy) {
+                   vec2 column, float blockY, float cover, float fade, float footprint, float threshold, bool muddy, vec3 localLight) {
     float film = fade * smoothstep(0.0, 0.19, WetGround.z);
     // Wetness raises the water line from the deepest parts of the depressions.
     float waterline = threshold + 0.34 * (1.0 - cover) + 0.22 * (1.0 - sqrt(WetGround.z));
@@ -120,6 +120,9 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
         reflected = mix(reflected, hit.rgb, hit.a * traceWeight);
     }
 #endif
+#ifdef LANTERN_TORCH
+    reflected += lanternTorchPuddle(surface + vec3(0.0, 0.03, 0.0), reflectedRay, localLight);
+#endif
     float lightAngle = max(dot(reflectedRay, vec3(AtmosphereSun.xy, 0.0)), 0.0);
     float sunCore = mix(0.70, 0.90, clear) * pow(lightAngle, mix(230.0, 400.0, clear));
     float glint = (0.16 * pow(lightAngle, 28.0) + sunCore) * day * mix(1.0, 0.22, overcast);
@@ -142,7 +145,7 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
 }
 
 vec3 lanternWetGround(vec3 terrain, vec3 fromCamera, vec3 normal, int material, float absorption, float wet,
-                      vec3 surface, vec2 column, float blockY, vec2 exposure, float fade, float footprint) {
+                      vec3 surface, vec2 column, float blockY, vec2 exposure, float fade, float footprint, vec3 localLight) {
     vec3 ground = terrain * (1.0 - absorption * wet);
     if (normal.y < 0.5) {
         return ground;
@@ -164,5 +167,5 @@ vec3 lanternWetGround(vec3 terrain, vec3 fromCamera, vec3 normal, int material, 
         return wetGround;
     }
     bool muddy = material == PUDDLE_EARTH || material == POROUS_PARTIAL;
-    return lanternPuddle(wetGround, ground, fromCamera, viewRay, surface, column, blockY, cover, fade, footprint, threshold, muddy);
+    return lanternPuddle(wetGround, ground, fromCamera, viewRay, surface, column, blockY, cover, fade, footprint, threshold, muddy, localLight);
 }
