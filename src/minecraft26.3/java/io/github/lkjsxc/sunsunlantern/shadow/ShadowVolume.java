@@ -205,8 +205,6 @@ final class ShadowVolume {
         var sky = level.getChunkSource().getLightEngine().getLayerListener(LightLayer.SKY);
         var light = sky.getDataLayerData(SectionPos.of(x, y, z));
         var cursor = new BlockPos.MutableBlockPos();
-        var block = trackLights ? level.getChunkSource().getLightEngine().getLayerListener(LightLayer.BLOCK)
-            .getDataLayerData(SectionPos.of(x, y, z)) : null;
         var bytes = new byte[4096 * 2];
         boolean hasLights = trackLights && !section.hasOnlyAir()
             && section.maybeHas(state -> state.getLightEmission() > 0);
@@ -232,7 +230,7 @@ final class ShadowVolume {
                     int index = ox + ((oy & 3) << 4) + ((oz + ((oy >> 2) << 4)) << 6);
                     // Non-solid entries use two material bits and four sky bits. Solids start at 64.
                     bytes[2 * index] = (byte) (type | (skyLight << 2));
-                    bytes[2 * index + 1] = (byte) ((block == null ? 0 : block.get(ox, oy, oz)) | (emission << 4));
+                    bytes[2 * index + 1] = (byte) emission;
                 }
             }
         }

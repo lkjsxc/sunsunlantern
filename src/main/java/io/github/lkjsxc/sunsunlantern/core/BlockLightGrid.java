@@ -12,8 +12,11 @@ public final class BlockLightGrid {
 
     private BlockLightGrid() {}
 
+    // Encoded in the point light consumed by the shader. Keep the order in sync with the shader.
+    public enum Support { NONE, DOWN, UP, NORTH, SOUTH, WEST, EAST }
+
     public record Source(int x, int y, int z, int offsetX, int offsetY, int offsetZ,
-                         int emission, int palette, boolean flame) {
+                         int emission, int palette, boolean flame, Support support, boolean solid) {
         public double centerX() { return x + offsetX / 256.0; }
         public double centerY() { return y + offsetY / 256.0; }
         public double centerZ() { return z + offsetZ / 256.0; }
@@ -34,7 +37,8 @@ public final class BlockLightGrid {
             int maxZ = maxCell(z + radius, cellsZ);
             short sx = (short) Math.round(x * 256), sy = (short) Math.round(y * 256);
             short sz = (short) Math.round(z * 256);
-            short attributes = (short) (radius | (source.palette() << 4) | (source.flame() ? 128 : 0));
+            short attributes = (short) (radius | (source.palette() << 4) | (source.flame() ? 128 : 0)
+                | (source.support().ordinal() << 8) | (source.solid() ? 2048 : 0));
             for (int cy = minCell(y - radius); cy <= maxY; cy++) {
                 for (int cz = minCell(z - radius); cz <= maxZ; cz++) {
                     for (int cx = minCell(x - radius); cx <= maxX; cx++) {

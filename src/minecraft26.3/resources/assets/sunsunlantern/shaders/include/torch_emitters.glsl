@@ -5,6 +5,7 @@ vec3 lanternTorchColor(int flags) {
     if (palette == 3) return vec3(1.0, 0.78, 0.33);
     if (palette == 4) return vec3(0.81, 0.94, 1.0);
     if (palette == 5) return vec3(1.0, 0.36, 0.085);
+    if (palette == 6) return vec3(1.0, 0.74, 0.43);
     return vec3(1.0, 0.62, 0.31);
 }
 

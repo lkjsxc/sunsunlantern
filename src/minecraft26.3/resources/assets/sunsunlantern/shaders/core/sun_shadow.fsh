@@ -286,7 +286,8 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, float footprint, fl
     if (!inVolume(receiver)) {
         return false;
     }
-    int packed = voxel(receiver);
+    ivec2 receiverData = voxelData(receiver);
+    int packed = receiverData.r;
     float fade = 1.0 - smoothstep(38.0, TRACE_RANGE, range);
     float sun = 0.0;
     if (blockFace && SunDirectionStrength.w > 0.0 && shadowMaterial(packed) == OPAQUE) {
@@ -310,7 +311,7 @@ bool shadeSurface(vec3 fromCamera, float range, ivec2 pixel, float footprint, fl
 #endif
     bool torch = false;
 #ifdef LANTERN_TORCH
-    torch = (blockFace || normal.y > 0.5) && voxelData(receiver).g < 16;
+    torch = (blockFace || normal.y > 0.5) && receiverData.g == 0;
 #endif
 #ifdef LANTERN_WET
     if (!torch && wet == 0.0 && sun == 0.0) {

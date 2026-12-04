@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
+import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -20,7 +21,7 @@ final class TorchSources {
         if (block == Blocks.SOUL_TORCH || block == Blocks.SOUL_WALL_TORCH || block == Blocks.SOUL_LANTERN
             || block == Blocks.SOUL_CAMPFIRE || block == Blocks.SOUL_FIRE) {
             palette = 1;
-        } else if (block == Blocks.REDSTONE_TORCH || block == Blocks.REDSTONE_WALL_TORCH || block == Blocks.REDSTONE_LAMP) {
+        } else if (block == Blocks.REDSTONE_TORCH || block == Blocks.REDSTONE_WALL_TORCH) {
             palette = 2;
         } else if (block == Blocks.GLOWSTONE || block == Blocks.SHROOMLIGHT) {
             palette = 3;
@@ -28,22 +29,37 @@ final class TorchSources {
             palette = 4;
         } else if (block == Blocks.LAVA) {
             palette = 5;
+        } else if (block == Blocks.REDSTONE_LAMP) {
+            palette = 6;
         }
 
         int offX = 128, offY = 128, offZ = 128;
+        Support support = Support.NONE;
         if (torch) {
             offY = 168;
+            support = Support.DOWN;
             if (state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
                 Direction awayFromWall = state.getValue(BlockStateProperties.HORIZONTAL_FACING);
                 offX -= 69 * awayFromWall.getStepX();
                 offZ -= 69 * awayFromWall.getStepZ();
                 offY = 180;
+                support = switch (awayFromWall) {
+                    case NORTH -> Support.SOUTH;
+                    case SOUTH -> Support.NORTH;
+                    case WEST -> Support.EAST;
+                    case EAST -> Support.WEST;
+                    default -> Support.DOWN;
+                };
             }
         } else if (lantern) {
-            offY = state.getValue(BlockStateProperties.HANGING) ? 148 : 68;
+            boolean hanging = state.getValue(BlockStateProperties.HANGING);
+            offY = hanging ? 148 : 68;
+            support = hanging ? Support.UP : Support.DOWN;
         } else if (campfire || fire) {
             offY = 95;
+            support = Support.DOWN;
         }
-        return new Source(x, y, z, offX, offY, offZ, emission, palette, torch || lantern || campfire || fire);
+        return new Source(x, y, z, offX, offY, offZ, emission, palette, torch || lantern || campfire || fire,
+            support, state.isSolidRender());
     }
 }

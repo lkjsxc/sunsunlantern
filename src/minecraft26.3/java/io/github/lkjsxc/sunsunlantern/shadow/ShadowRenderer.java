@@ -31,20 +31,20 @@ import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 
 public final class ShadowRenderer {
-    private static final RenderPipeline[][][] PIPELINES = new RenderPipeline[3][2][2];
+    private static final RenderPipeline[][][] PIPELINES = new RenderPipeline[3][2][TorchLightMode.values().length];
 
     static {
         for (int wet = 0; wet < 3; wet++) {
             for (int haze = 0; haze < 2; haze++) {
-                for (int torch = 0; torch < 2; torch++) {
+                for (var mode : TorchLightMode.values()) {
                     String name = switch (wet) {
                         case 1 -> "wet_ground";
                         case 2 -> "wet_ground_reflections";
                         default -> "sun_shadow";
                     };
                     if (haze != 0) name += "_haze";
-                    if (torch != 0) name += "_torch";
-                    PIPELINES[wet][haze][torch] = pipeline(name, haze != 0, wet != 0, wet == 2, torch != 0);
+                    if (mode != TorchLightMode.OFF) name += "_torch_" + mode.key();
+                    PIPELINES[wet][haze][mode.ordinal()] = pipeline(name, haze != 0, wet != 0, wet == 2, mode);
                 }
             }
         }
@@ -72,7 +72,7 @@ public final class ShadowRenderer {
 
     private ShadowRenderer() {}
 
-    private static RenderPipeline pipeline(String name, boolean haze, boolean wet, boolean reflections, boolean torch) {
+    private static RenderPipeline pipeline(String name, boolean haze, boolean wet, boolean reflections, TorchLightMode torch) {
         var shader = Identifier.fromNamespaceAndPath("sunsunlantern", "core/sun_shadow");
         var builder = RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("sunsunlantern", "pipeline/" + name))
@@ -101,8 +101,11 @@ public final class ShadowRenderer {
                     .withUniform("LanternRainCover", UniformType.COMBINED_IMAGE_SAMPLER)
                     .build());
         }
-        if (torch) {
+        if (torch != TorchLightMode.OFF) {
             builder.withShaderDefine("LANTERN_TORCH").withBindGroupLayout(TorchRenderer.TERRAIN_LAYOUT);
+        }
+        if (torch == TorchLightMode.FULL) {
+            builder.withShaderDefine("LANTERN_TORCH_FULL");
         }
         if (reflections) {
             builder.withShaderDefine("LANTERN_PUDDLE_REFLECTIONS");
@@ -127,7 +130,7 @@ public final class ShadowRenderer {
         float wetness = wetness(state);
         boolean wet = wetness > 0.0f;
         var mode = torchMode(volume);
-        int torch = mode == TorchLightMode.OFF ? 0 : 1;
+        int torch = mode.ordinal();
         boolean reflections = wet && LanternOptions.water() == WaterMode.FULL
             && RenderSystem.getCompiledPipelineNullable(PIPELINES[2][0][torch]) != null;
         int wetVariant = reflections ? 2 : wet ? 1 : 0;
@@ -164,7 +167,7 @@ public final class ShadowRenderer {
         copySceneColor(encoder, target);
 
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc((wet ? WET_FRAME_BYTES : FRAME_BYTES) + torch * TorchRenderer.FRAME_BYTES);
+            var bytes = stack.malloc((wet ? WET_FRAME_BYTES : FRAME_BYTES) + (grid == null ? 0 : TorchRenderer.FRAME_BYTES));
             camera.viewRotationMatrix.get(bytes);
             bytes.position(64);
             bytes.putFloat((float) (camera.pos.x - (origin.x() << 4)))
@@ -183,7 +186,7 @@ public final class ShadowRenderer {
                     ? Mth.smoothstep(Mth.clamp((Mth.cos(angle) + 0.06f) / 0.35f, 0.0f, 1.0f))
                         * state.skyRenderState.rainBrightness
                     : 0.0f;
-                bytes.putFloat(tick * (Mth.TWO_PI / 1024.0f)).putFloat(mode == TorchLightMode.FULL ? 1 : 0)
+                bytes.putFloat(tick * (Mth.TWO_PI / 1024.0f)).putFloat(0)
                     .putFloat(daylight).putFloat(0);
             }
             if (wet) {
@@ -217,8 +220,6 @@ public final class ShadowRenderer {
                 pass.setUniform("WorldBlocks", atlasView, nearest);
                 if (grid != null) {
                     pass.setUniform("LanternTorchGrid", grid, nearest);
-                    pass.setUniform("LanternLightmap", Minecraft.getInstance().gameRenderer.levelLightmap(),
-                        RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
                 }
                 if (wet) {
                     pass.setUniform("LanternRainCover", RainCover.SHARED.view(), nearest);
@@ -267,8 +268,10 @@ public final class ShadowRenderer {
     }
 
     private static TorchLightMode torchMode(ShadowVolume volume) {
-        return volume.hasSources() && RenderSystem.getCompiledPipelineNullable(PIPELINES[0][0][1]) != null
-            ? LanternOptions.torchLight() : TorchLightMode.OFF;
+        var mode = LanternOptions.torchLight();
+        return mode != TorchLightMode.OFF && volume.hasSources()
+            && RenderSystem.getCompiledPipelineNullable(PIPELINES[0][0][mode.ordinal()]) != null
+            ? mode : TorchLightMode.OFF;
     }
 
     private static float strength(LevelRenderState state) {

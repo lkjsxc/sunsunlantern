@@ -121,7 +121,7 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
     }
 #endif
 #ifdef LANTERN_TORCH
-    reflected += lanternTorchPuddle(surface + vec3(0.0, 0.03, 0.0), reflectedRay, localLight);
+    reflected += localLight * 0.34;
 #endif
     float lightAngle = max(dot(reflectedRay, vec3(AtmosphereSun.xy, 0.0)), 0.0);
     float sunCore = mix(0.70, 0.90, clear) * pow(lightAngle, mix(230.0, 400.0, clear));
@@ -141,6 +141,11 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
     vec3 puddle = sqrt(mix(body * body, reflected * reflected, fresnel));
     puddle += (lanternSunTint() * glint + vec3(0.13, 0.17, 0.19) * crest * mix(0.2, 1.0, day))
         * (1.0 - puddle);
+#if defined(LANTERN_TORCH_FULL) && defined(LANTERN_PUDDLE_REFLECTIONS)
+    vec3 glow = lanternTorchPuddle(surface + vec3(0.0, 0.03, 0.0), reflectedRay);
+    // The wet film spreads the flame's image along the view direction, with a brighter core.
+    puddle += glow * (0.28 + 0.09 * grazing) * (1.0 - 0.85 * day) * (1.0 - 0.55 * puddle);
+#endif
     return mix(bed, puddle, water);
 }
 

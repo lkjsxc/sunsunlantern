@@ -31,7 +31,6 @@ final class TorchRenderer {
     static final int FRAME_BYTES = 16;
     static final BindGroupLayout TERRAIN_LAYOUT = BindGroupLayout.builder()
         .withUniform("LanternTorchGrid", UniformType.COMBINED_IMAGE_SAMPLER)
-        .withUniform("LanternLightmap", UniformType.COMBINED_IMAGE_SAMPLER)
         .build();
 
     private static final int XZ = ShadowVolume.WIDTH * 16 / BlockLightGrid.CELL_SIZE;

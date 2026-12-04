@@ -169,25 +169,28 @@ when Wet ground is on.
 ## Torch light
 
 Minecraft 26.3 gathers loaded block-state emitters during the same incremental section
-capture. The green channel of the occupancy atlas holds vanilla block-light levels and
-local emission. The source grid bins emitters into eight-block cells and retains the
+capture. The green channel of the occupancy atlas holds local emission so the pass can
+leave emissive block faces intact. The source grid bins emitters into eight-block cells and retains the
 eight nearest to each cell centre whose radius can reach the cell. Section changes
 update the grid, including emissive state changes and chunk unloads. The vertex mesh
 and the game's light propagation stay in place.
 
-The opaque pass estimates the local vanilla block-light term from the live lightmap
-and replaces it with coloured per-pixel falloff. It retains the textured sky contribution
-and damps the new light on sun-exposed faces in daylight. Full traces up to three nearby
-lights through occupied voxels and softens contact-to-penumbra transitions across exposed
-block edges. Flame and lantern brightness varies smoothly using world position and time.
-Small depth-tested quads add a halo at the flame. The puddle film picks up local colour,
-and Full can add a reflected glow with occupancy visibility to the existing scene trace.
+The opaque pass rebalances the existing light's colour and adds smooth, directional
+falloff. It preserves the base texture and brightness in the centre of each pool and
+damps the effect on sun-exposed faces. Fast evaluates the source grid in a shader
+with no shadow walks or extra lightmap samples. Full traces up to three nearby
+lights through occupied voxels. A solid emitter's trace ends at its emitting face.
+The torch or lantern attachment is excluded from the trace. A fully occluded
+source retains a 44% diffuse share. Penumbrae widen as the receiver moves away
+from the occluder, and the existing scene retains ambient fill.
+
+Flame and lantern brightness varies smoothly by world position and time. Small
+depth-tested quads add a halo at the flame. Wet surfaces take on local colour, and
+Full adds a soft reflected streak within the puddle film alongside the scene trace.
 
 The Torch light setting uses `torchLight=off|fast|full`. It applies live, is bypassed with
-Iris or Vitrail installed, and is absent on 26.2. The post-process estimates the mesh's
-vanilla block light from vanilla levels, so ambient occlusion and fractional skylight
-baked by either mesher remain part of the scene input. Brightness and culling are bounded by
-the occupancy window and the per-cell list. This pass lights nearby block faces from placed emitters.
+Iris or Vitrail installed, and is absent on 26.2. The occupancy window and per-cell list
+bound the lights' reach. This pass lights nearby block faces from placed emitters.
 
 ## Direction
 
