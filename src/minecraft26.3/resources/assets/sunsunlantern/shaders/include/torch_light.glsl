@@ -171,10 +171,10 @@ int torchSkyLevel(vec3 start) {
 
 #ifndef LANTERN_UNDERWATER
 float torchGroundBounce(vec3 start, vec3 normal, vec3 source, int flags, float reach) {
-    // Sample yard ground in front of the face, towards the lit side of the opening.
+    // Sample yard ground beyond the shadow just below a raised threshold.
     vec3 tangent = vec3(-normal.z, 0.0, normal.x);
     float sideways = clamp(dot(source - start, tangent), -1.1, 1.1);
-    vec3 ground = start + normal * 0.9 + tangent * sideways;
+    vec3 ground = start + normal * 1.9 + tangent * sideways;
     ivec3 cell = ivec3(floor(ground));
     for (int step = 0; step < 3; ++step, --cell.y) {
         if (!inVolume(cell)) return 0.0;
