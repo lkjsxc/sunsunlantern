@@ -36,8 +36,29 @@ class SunBounceTest {
     @Test
     void unknownCellsOccludeBounce() {
         var terrain = fixture();
-        terrain.set(7, 3, 5, (byte) 0);
+        terrain.set(7, 3, 5, VoxelVolume.UNKNOWN);
         assertEquals(0, receiver(terrain, SunBounce.calculate(terrain)));
+    }
+
+    @Test
+    void shelteredBounceFadesAcrossTheMouthAndStopsAtAPartition() {
+        var terrain = emptyTerrain(24);
+        terrain.set(5, 2, 5, VoxelVolume.OPAQUE);
+        terrain.set(15, 4, 5, VoxelVolume.OPAQUE);
+        int nearer = receiver(terrain, SunBounce.calculate(terrain), 15);
+        terrain.set(15, 4, 5, VoxelVolume.AIR);
+        terrain.set(17, 4, 5, VoxelVolume.OPAQUE);
+        int farther = receiver(terrain, SunBounce.calculate(terrain), 17);
+        assertTrue(farther > 0 && nearer > farther);
+        terrain.set(17, 4, 5, VoxelVolume.AIR);
+        terrain.set(21, 4, 5, VoxelVolume.OPAQUE);
+        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain), 21));
+
+        terrain.set(17, 4, 5, VoxelVolume.OPAQUE);
+        for (int y = 0; y < 10; y++) {
+            terrain.set(12, y, 5, VoxelVolume.OBSTACLE);
+        }
+        assertEquals(0, receiver(terrain, SunBounce.calculate(terrain), 17));
     }
 
     @Test
@@ -60,21 +81,30 @@ class SunBounceTest {
     }
 
     private static int receiver(VoxelVolume terrain, byte[] lighting) {
-        return Byte.toUnsignedInt(lighting[terrain.index(9, 4, 5) * SunBounce.FACES + 4]);
+        return receiver(terrain, lighting, 9);
+    }
+
+    private static int receiver(VoxelVolume terrain, byte[] lighting, int x) {
+        return Byte.toUnsignedInt(lighting[terrain.index(x, 4, 5) * SunBounce.FACES + 4]);
     }
 
     private static VoxelVolume fixture() {
-        var terrain = new VoxelVolume(12, 10, 12, true);
+        var terrain = emptyTerrain(12);
+        terrain.set(5, 2, 5, VoxelVolume.OPAQUE);
+        terrain.set(9, 4, 5, VoxelVolume.OPAQUE);
+        return terrain;
+    }
+
+    private static VoxelVolume emptyTerrain(int width) {
+        var terrain = new VoxelVolume(width, 10, 12, true);
         for (int z = 0; z < 12; z++) {
-            for (int x = 0; x < 12; x++) {
+            for (int x = 0; x < width; x++) {
                 terrain.setHighestBlock(x, z, 5);
                 for (int y = 0; y < 10; y++) {
                     terrain.set(x, y, z, VoxelVolume.AIR);
                 }
             }
         }
-        terrain.set(5, 2, 5, VoxelVolume.OPAQUE);
-        terrain.set(9, 4, 5, VoxelVolume.OPAQUE);
         return terrain;
     }
 }

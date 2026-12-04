@@ -51,7 +51,9 @@ paired captures. The lightmap carries the scalar lift for full-block receivers. 
 visibility and transfer weights accumulate the material's linear red-minus-green and
 blue-minus-green from block map colours. The material colour is an approximation of texture
 reflectance. The worker publishes two signed bytes per face with the scalar field. It weights each
-face using the receiver's own sun visibility and limits saturation from strongly green map colors.
+face using the receiver's own sun visibility and limits saturation from vegetation and earth colors.
+Transport fades out at 10 blocks in the open. Sheltered faces can also receive a weaker contribution
+out to 15 blocks, weighted by their shade. Both distances require an uninterrupted path to a sunlit donor.
 The opaque pass blends samples between exposed coplanar faces and stops the blend at a solid
 partition. Daylight chroma fades with camera distance and toward the edges of each world-space
 snapshot. The texture updates only when the worker publishes a new field.

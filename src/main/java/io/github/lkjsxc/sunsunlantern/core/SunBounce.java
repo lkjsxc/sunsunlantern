@@ -8,8 +8,9 @@ public final class SunBounce {
     public static final int FACES = 6;
     public static final int MAX_SKY_COORD = 15 * 16;
     private static final int BUCKET_WIDTH = 4;
-    private static final int RANGE = 10;
-    private static final double RANGE_SQUARED = RANGE * RANGE;
+    private static final int OPEN_RANGE = 10;
+    private static final int SHELTERED_RANGE = 15;
+    private static final double FADE_START = 5.5;
     private static final double FACE_OFFSET = 0.501;
     private static final double DIFFUSE_REFLECTANCE = 0.45;
     private static final double MAX_SKY_LIFT = 0.92;
@@ -65,9 +66,10 @@ public final class SunBounce {
                     double red = LINEAR[(rgb >>> 16) & 255];
                     double green = LINEAR[(rgb >>> 8) & 255];
                     double blue = LINEAR[rgb & 255];
-                    // Green map colors represent vegetation coverage. They overstate the
-                    // saturation of diffuse reflection from a mix of stems, soil and leaves.
-                    double chroma = 1.0 / (1.0 + 6.0 * Math.max(0, green - Math.max(red, blue)));
+                    // Coverage colors overstate the saturation of mixed vegetation and earth.
+                    double greenExcess = Math.max(0, green - Math.max(red, blue));
+                    double brownExcess = Math.max(0, Math.min(red - green, green - blue));
+                    double chroma = 1.0 / (1.0 + 6.0 * greenExcess + 12.0 * brownExcess);
                     double redGreen = (red - green) * chroma;
                     double blueGreen = (blue - green) * chroma;
                     for (int n = 0; n < FACES; n++) {
@@ -103,14 +105,26 @@ public final class SunBounce {
         double sum = 0;
         double redGreen = 0;
         double blueGreen = 0;
-        int maxX = Math.min(terrain.width - 1, receiver.x + RANGE) / BUCKET_WIDTH;
-        int maxY = Math.min(terrain.height - 1, receiver.y + RANGE) / BUCKET_WIDTH;
-        int maxZ = Math.min(terrain.depth - 1, receiver.z + RANGE) / BUCKET_WIDTH;
-        for (int by = Math.max(0, receiver.y - RANGE) / BUCKET_WIDTH; by <= maxY; by++) {
-            for (int bz = Math.max(0, receiver.z - RANGE) / BUCKET_WIDTH; bz <= maxZ; bz++) {
-                for (int bx = Math.max(0, receiver.x - RANGE) / BUCKET_WIDTH; bx <= maxX; bx++) {
+        int nx = NX[receiver.normal];
+        int ny = NY[receiver.normal];
+        int nz = NZ[receiver.normal];
+        double shade = 1.0 - Math.min(1, sample.incident / 0.75);
+        boolean sheltered = !terrain.aboveTerrain(receiver.x + nx, receiver.y + ny + 1, receiver.z + nz);
+        double reach = sheltered ? shade : 0.0;
+        int range = reach > 0 ? SHELTERED_RANGE : OPEN_RANGE;
+        int rangeSquared = range * range;
+        // A source in the receiver's plane or behind it contributes no irradiance.
+        int minX = Math.max(0, receiver.x + (nx > 0 ? 1 : -range + nx)) / BUCKET_WIDTH;
+        int minY = Math.max(0, receiver.y + (ny > 0 ? 1 : -range + ny)) / BUCKET_WIDTH;
+        int minZ = Math.max(0, receiver.z + (nz > 0 ? 1 : -range + nz)) / BUCKET_WIDTH;
+        int maxX = Math.floorDiv(Math.min(terrain.width - 1, receiver.x + (nx < 0 ? -1 : range + nx)), BUCKET_WIDTH);
+        int maxY = Math.floorDiv(Math.min(terrain.height - 1, receiver.y + (ny < 0 ? -1 : range + ny)), BUCKET_WIDTH);
+        int maxZ = Math.floorDiv(Math.min(terrain.depth - 1, receiver.z + (nz < 0 ? -1 : range + nz)), BUCKET_WIDTH);
+        for (int by = minY; by <= maxY; by++) {
+            for (int bz = minZ; bz <= maxZ; bz++) {
+                for (int bx = minX; bx <= maxX; bx++) {
                     for (Donor donor : donors.get((by * bucketsZ + bz) * bucketsX + bx)) {
-                        double energy = transfer(terrain, donor, receiver);
+                        double energy = transfer(terrain, donor, receiver, rangeSquared, reach);
                         sum += energy;
                         if (color != null && energy != 0.0) {
                             redGreen += energy * donor.redGreen;
@@ -123,7 +137,6 @@ public final class SunBounce {
         if (color != null && sum > 0) {
             // The same sun visibility used for donors limits the color correction
             // on a directly illuminated receiver. It survives a skylight step at an aperture.
-            double shade = 1.0 - Math.min(1, sample.incident / 0.75);
             double weight = Math.min(1, 5.0 * Math.sqrt(sum)) * shade;
             color[index * 2] = signedColor(weight * (redGreen / sum + 0.19));
             color[index * 2 + 1] = signedColor(weight * (blueGreen / sum - 0.11));
@@ -147,7 +160,7 @@ public final class SunBounce {
         return sum / DAYLIGHT_ANGLES.length;
     }
 
-    private static double transfer(VoxelVolume terrain, Donor source, Face receiver) {
+    private static double transfer(VoxelVolume terrain, Donor source, Face receiver, int rangeSquared, double reach) {
         Face donor = source.face;
         double x = donor.surfaceX() - receiver.surfaceX();
         double y = donor.surfaceY() - receiver.surfaceY();
@@ -155,14 +168,22 @@ public final class SunBounce {
         double distance = x * x + y * y + z * z;
         double facingReceiver = -(NX[donor.normal] * x + NY[donor.normal] * y + NZ[donor.normal] * z);
         double facingDonor = NX[receiver.normal] * x + NY[receiver.normal] * y + NZ[receiver.normal] * z;
-        if (distance >= RANGE_SQUARED || distance < 0.04 || facingReceiver <= 0 || facingDonor <= 0
+        if (distance >= rangeSquared || distance < 0.04 || facingReceiver <= 0 || facingDonor <= 0
             || !terrain.clearRay(receiver.surfaceX(), receiver.surfaceY(), receiver.surfaceZ(), x, y, z, false)) {
             return 0;
         }
-        double edge = Math.max(0, (Math.sqrt(distance) / RANGE - 0.55) / 0.45);
-        double falloff = 1 - edge * edge * (3 - 2 * edge);
+        double blocks = Math.sqrt(distance);
+        double falloff = fade(blocks, OPEN_RANGE);
+        if (reach > 0) {
+            falloff += reach * (fade(blocks, SHELTERED_RANGE) - falloff);
+        }
         return DIFFUSE_REFLECTANCE * source.incident * facingDonor * facingReceiver * falloff
             / (Math.PI * distance * Math.max(1, distance));
+    }
+
+    private static double fade(double distance, int range) {
+        double edge = Math.clamp((distance - FADE_START) / (range - FADE_START), 0, 1);
+        return 1 - edge * edge * (3 - 2 * edge);
     }
 
     private static int bucket(int x, int y, int z, int bucketsX, int bucketsZ) {
