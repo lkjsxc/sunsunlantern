@@ -32,11 +32,9 @@ float lanternWaterWave(vec2 position, vec2 frequency, float phase,
     return sin(6.2831853 * (dot(position, frequency) + phase)) * visibility;
 }
 
-vec3 lanternWaterRipple(vec2 uv, bool flowing, vec3 dx, vec3 dy) {
+vec3 lanternWaterRipple(bool flowing, vec3 dx, vec3 dy, vec2 ux, vec2 uy) {
     vec3 wavePos = (lanternSurface + WaterPhase.xyz) / 256.0;
     if (flowing) {
-        vec2 ux = dFdx(uv);
-        vec2 uy = dFdy(uv);
         vec3 flow = dy * ux.x - dx * uy.x;
         float determinant = ux.x * uy.y - ux.y * uy.x;
         wavePos -= flow * (sign(determinant) * WaterPhase.w * 2.0 / max(length(flow), 1e-15));
@@ -67,16 +65,22 @@ vec3 lanternWaterRipple(vec2 uv, bool flowing, vec3 dx, vec3 dy) {
 }
 
 vec4 lanternWater(vec4 vanilla, vec2 uv) {
+    // Derivatives require uniform quad control flow. Compute them before the
+    // per-fragment atlas test (and before the flowing/still branch). Helper
+    // lanes outside a water face must still participate; otherwise Metal can
+    // reconstruct invalid normals on the edges of distant block triangles.
+    vec3 dx = dFdx(lanternSurface);
+    vec3 dy = dFdy(lanternSurface);
+    vec2 ux = dFdx(uv);
+    vec2 uy = dFdy(uv);
     bool flowing = lanternWaterSprite(uv, WaterFlowRect);
     if (!flowing && !lanternWaterSprite(uv, WaterStillRect) && !lanternWaterSprite(uv, WaterOverlayRect)) {
         return vanilla;
     }
     vec3 eyeRay = normalize(lanternSurface);
-    vec3 dx = dFdx(lanternSurface);
-    vec3 dy = dFdy(lanternSurface);
     vec3 surfaceNormal = normalize(cross(dx, dy));
     surfaceNormal *= dot(surfaceNormal, eyeRay) > 0.0 ? -1.0 : 1.0;
-    vec3 ripple = lanternWaterRipple(uv, flowing, dx, dy);
+    vec3 ripple = lanternWaterRipple(flowing, dx, dy, ux, uy);
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float sceneDepth = texelFetch(LanternOpaqueDepth, pixel, 0).r;
     float path = 32.0;
