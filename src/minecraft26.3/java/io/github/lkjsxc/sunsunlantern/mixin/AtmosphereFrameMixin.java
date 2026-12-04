@@ -3,14 +3,19 @@ package io.github.lkjsxc.sunsunlantern.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
+import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
+import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.GameRenderState;
+import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.PlayerRenderState;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Final;
@@ -21,6 +26,7 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(GameRenderer.class)
 abstract class AtmosphereFrameMixin {
     @Shadow @Final private GameRenderState gameRenderState;
+    @Shadow public abstract RenderTarget mainRenderTarget();
 
     @WrapOperation(method = "renderLevel", at = @At(value = "INVOKE", target =
         "Lnet/minecraft/client/renderer/LevelRenderer;render("
@@ -30,12 +36,36 @@ abstract class AtmosphereFrameMixin {
     private void lantern$atmosphereFrame(LevelRenderer renderer, GraphicsResourceAllocator allocator,
         boolean outline, CameraRenderState camera, GpuBufferSlice fog, Vector4f fogColor,
         boolean drawSky, boolean postEffects, Operation<Void> original, @Local(ordinal = 0) Matrix4f projection) {
-        AtmosphereRenderer.begin(gameRenderState.levelRenderState, projection, drawSky);
+        var state = gameRenderState.levelRenderState;
         try {
-            original.call(renderer, allocator, outline, camera, fog, fogColor, drawSky, postEffects);
+            var worldFog = UnderwaterRenderer.begin(state, projection, fog);
+            AtmosphereRenderer.begin(state, projection, drawSky);
+            original.call(renderer, allocator, outline, camera, worldFog, fogColor, drawSky, postEffects);
+            if (UnderwaterRenderer.active()) {
+                ShadowRenderer.draw(state, mainRenderTarget());
+            }
         } finally {
             WaterRenderer.end();
             AtmosphereRenderer.end();
+        }
+    }
+
+    @WrapOperation(method = "renderLevel", at = @At(value = "INVOKE", target =
+        "Lnet/minecraft/client/renderer/GameRenderer;render3dHud("
+            + "Lnet/minecraft/client/renderer/state/level/CameraRenderState;"
+            + "Lnet/minecraft/client/renderer/state/level/PlayerRenderState;"
+            + "Lnet/minecraft/client/renderer/state/OptionsRenderState;Z)V"))
+    private void lantern$underwaterHud(GameRenderer renderer, CameraRenderState camera, PlayerRenderState player,
+        OptionsRenderState options, boolean postEffects, Operation<Void> original) {
+        var overlay = player.waterOverlay;
+        if (UnderwaterRenderer.active()) {
+            player.waterOverlay = null;
+        }
+        try {
+            original.call(renderer, camera, player, options, postEffects);
+        } finally {
+            player.waterOverlay = overlay;
+            UnderwaterRenderer.end();
         }
     }
 }

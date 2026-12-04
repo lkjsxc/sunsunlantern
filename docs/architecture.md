@@ -134,6 +134,21 @@ screen edges, loses depth support at silhouettes or exceeds its range. The Fast
 tier uses the sky for all reflections. The `water` setting is applied each frame.
 Distant Horizons continues to render its own far water.
 
+When the Overworld camera is underwater, a composite after world transparency applies
+environmental and render-distance fog together. It uses the camera's biome water tint,
+distance reconstructed from scene depth, and the game's current water fog ranges.
+A per-channel Beer–Lambert curve attenuates red first and limits extinction to the
+environmental visibility budget. Respiration, Water Breathing and Conduit Power extend
+the range. The composite reuses the terrain block-light grid. It applies absorption after
+coloured block light, with a low navy scattering colour away from daylight.
+
+Full projects through the surface height of the camera's water column. The air-to-water
+refractive ratio sets Snell's window and the direction of sunlight in the water. A shallow
+shaft term fades by 16 blocks. Caustics use the same occupancy trace as terrain shadows
+and fade by eight blocks. Skylight and sun elevation gate the surface effects. The surface
+height is local to the camera column, and translucent objects share the nearest depth
+written by the game's world pass. Blindness, Darkness and other camera media keep normal fog.
+
 ## Wet ground
 
 The 26.3 opaque terrain pass shades wet surfaces before aerial perspective and

@@ -2,6 +2,9 @@
 #extension GL_ARB_separate_shader_objects : require
 
 #include <sunsunlantern:shadow_frame.glsl>
+#ifdef LANTERN_UNDERWATER
+#include <sunsunlantern:underwater_frame.glsl>
+#endif
 #if defined(LANTERN_HAZE) || defined(LANTERN_WET)
 #include <sunsunlantern:atmosphere.glsl>
 #else
@@ -243,6 +246,10 @@ vec3 shadeSun(vec3 terrain, vec3 surface, vec3 normal, vec3 axis, vec3 start, fl
 #include <sunsunlantern:wet_ground.glsl>
 #endif
 
+#ifdef LANTERN_UNDERWATER
+#include <sunsunlantern:underwater.glsl>
+#endif
+
 bool shadeSurface(vec3 fromCamera, float range, float footprint, float heightStep, inout vec3 color) {
     vec3 surface = CameraInVolume.xyz + fromCamera;
     vec3 fromBoundary = abs(surface - round(surface));
@@ -309,6 +316,11 @@ bool shadeSurface(vec3 fromCamera, float range, float footprint, float heightSte
         wet = WetGround.z * fade * exposure.x;
     }
 #endif
+#ifdef LANTERN_UNDERWATER_FULL
+    if (blockFace && shadowMaterial(packed) == OPAQUE) {
+        lanternCaustics(fromCamera, normal, start, footprint, color);
+    }
+#endif
     bool torch = false;
 #ifdef LANTERN_TORCH
     torch = (blockFace || normal.y > 0.5) && receiverData.g == 0;
@@ -351,13 +363,22 @@ void main() {
     vec3 fromCamera = relative.xyz / relative.w;
     float footprint = 0.0;
     float heightStep = 0.0;
-#ifdef LANTERN_WET
+#if defined(LANTERN_WET) || defined(LANTERN_UNDERWATER_FULL)
     // Take derivatives before branching by depth or receiver material.
     vec3 dx = dFdx(fromCamera);
     vec3 dy = dFdy(fromCamera);
     footprint = max(length(dx), length(dy));
     heightStep = max(abs(dx.y), abs(dy.y));
 #endif
+#ifdef LANTERN_UNDERWATER
+    vec3 color = texelFetch(SceneColor, pixel, 0).rgb;
+    vec3 ray = normalize(relative.xyz);
+    float range = sky ? max(WaterFogTint.w, 160.0) : length(fromCamera);
+    if (!sky && range <= TRACE_RANGE) {
+        shadeSurface(fromCamera, range, footprint, heightStep, color);
+    }
+    fragColor = vec4(lanternSubmerged(color, ray, range, sky), 0.0);
+#else
     if (sky) {
         discard;
     }
@@ -382,4 +403,5 @@ void main() {
         discard;
     }
     fragColor = vec4(color, 0.0);
+#endif
 }

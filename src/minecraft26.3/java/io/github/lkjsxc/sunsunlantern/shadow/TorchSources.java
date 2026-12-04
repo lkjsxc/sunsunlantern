@@ -25,7 +25,7 @@ final class TorchSources {
             palette = 2;
         } else if (block == Blocks.GLOWSTONE || block == Blocks.SHROOMLIGHT) {
             palette = 3;
-        } else if (block == Blocks.SEA_LANTERN || block == Blocks.END_ROD) {
+        } else if (block == Blocks.SEA_LANTERN || block == Blocks.END_ROD || block == Blocks.CONDUIT) {
             palette = 4;
         } else if (block == Blocks.LAVA) {
             palette = 5;

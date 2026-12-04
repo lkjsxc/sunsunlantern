@@ -51,11 +51,14 @@ public final class WaterRenderer {
         boolean full = LanternOptions.water() == WaterMode.FULL;
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
+        boolean submerged = UnderwaterRenderer.active();
         DEPTH.copy(encoder, target.getDepthTexture());
-        COLOR.copy(encoder, target.getColorTexture());
+        if (!submerged) {
+            COLOR.copy(encoder, target.getColorTexture());
+        }
 
         var camera = state.cameraRenderState.pos;
-        float rain = mc.level.getRainLevel(state.worldPartialTicks);
+        float rain = submerged ? 0.0f : mc.level.getRainLevel(state.worldPartialTicks);
         float thunder = mc.level.getThunderLevel(state.worldPartialTicks);
         rainCover = DEPTH.view;
         if (rain > 0.0f) {
@@ -73,10 +76,10 @@ public final class WaterRenderer {
             rect(bytes, atlas.getSprite(OVERLAY), OVERLAY);
             bytes.putFloat((float) (camera.x % 256.0)).putFloat((float) (camera.y % 256.0))
                 .putFloat((float) (camera.z % 256.0)).putFloat((float) (ticks % 4096.0) / 4096.0f);
-            bytes.putFloat(full ? 1.0f : 0.0f).putFloat((float) camera.y)
+            bytes.putFloat(submerged ? -1.0f : full ? 1.0f : 0.0f).putFloat((float) camera.y)
                 .putFloat(rain).putFloat(thunder);
             bytes.putFloat(RainCover.atlasCoordinate(camera.x)).putFloat(RainCover.atlasCoordinate(camera.z))
-                .putFloat(0.0f).putFloat(0.0f).flip();
+                .putFloat(UnderwaterRenderer.surfaceOpacity()).putFloat(0.0f).flip();
             frame = encoder.transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
         }
@@ -98,6 +101,10 @@ public final class WaterRenderer {
         return frame != null;
     }
 
+    public static GpuTextureView opaqueDepth() {
+        return active() ? DEPTH.view : null;
+    }
+
     static void bind(RenderPass pass, boolean alphaOnly) {
         AtmosphereRenderer.bind(pass);
         pass.setUniform("LanternWater", frame);
@@ -105,8 +112,9 @@ public final class WaterRenderer {
         pass.setUniform("LanternOpaqueDepth", DEPTH.view, nearest);
         pass.setUniform("LanternRainCover", rainCover, nearest);
         if (!alphaOnly) {
-            pass.setUniform("LanternOpaqueColor", COLOR.view,
-                RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
+            var color = UnderwaterRenderer.active() ? DEPTH.view : COLOR.view;
+            pass.setUniform("LanternOpaqueColor", color, UnderwaterRenderer.active() ? nearest
+                : RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
         }
     }
 

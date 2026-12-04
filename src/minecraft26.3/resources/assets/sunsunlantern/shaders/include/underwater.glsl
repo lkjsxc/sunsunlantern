@@ -1,0 +1,126 @@
+const float WATER_TO_AIR = 1.333;
+const float WINDOW_EDGE = 0.6612;
+
+#ifdef LANTERN_UNDERWATER_FULL
+float lanternWaterFocusing(vec2 point, float phase) {
+    float a = sin(dot(point, vec2(2.14, 1.37)) - phase * 43.0);
+    float b = sin(dot(point, vec2(-1.62, 2.54)) + phase * 31.0);
+    float c = sin(dot(point, vec2(0.72, -3.09)) + phase * 23.0);
+    vec3 lines = 1.0 - smoothstep(vec3(0.025), vec3(0.42),
+        abs(vec3(a + b * 0.53, b + c * 0.47, c + a * 0.48)));
+    return max(lines.x, max(lines.y, lines.z));
+}
+
+void lanternCaustics(vec3 fromCamera, vec3 normal, vec3 start, float footprint, inout vec3 color) {
+    float depth = WaterSurface.y - fromCamera.y;
+    float sunlight = WaterSun.z * WaterSun.w * (1.0 - smoothstep(3.0, 8.0, depth))
+        * (1.0 - smoothstep(0.15, 0.65, footprint));
+    if (depth <= 0.0 || sunlight <= 0.0 || WaterSun.y <= 0.0) {
+        return;
+    }
+    ivec3 outside = ivec3(floor(start));
+    if (!inVolume(outside)) {
+        return;
+    }
+    sunlight *= smoothstep(3.0, 11.0, float(blockSkylight(voxel(outside))));
+    vec3 light = -refract(-vec3(WaterSun.xy, 0.0), vec3(0.0, 1.0, 0.0), 1.0 / WATER_TO_AIR);
+    sunlight *= max(dot(normal, light), 0.0);
+    if (sunlight <= 0.0) {
+        return;
+    }
+    vec2 occlusion = trace(start, light);
+    vec2 surface = fromCamera.xz + WaterSurface.xz + light.xz * (depth / light.y);
+    float focus = lanternWaterFocusing(surface, WaterSurface.w);
+    color += color * (1.0 - color) * lanternSunLight(WaterSun.y)
+        * (0.43 * sunlight * focus * max(0.0, 1.0 - occlusion.x - 0.78 * occlusion.y));
+}
+
+vec3 lanternWaterWindow(vec3 scene, vec3 ray, vec2 surface, float landBehind) {
+    float phase = WaterSurface.w;
+    vec2 ripple = vec2(sin(dot(surface, vec2(1.9, 0.7)) - phase * 47.0),
+        sin(dot(surface, vec2(0.8, -2.0)) + phase * 33.0)) * 0.014;
+    vec3 up = normalize(vec3(ripple.x, 1.0, ripple.y));
+    float facing = dot(ray, up);
+    float window = smoothstep(WINDOW_EDGE - 0.018, WINDOW_EDGE + 0.023, facing);
+    vec3 airRay = refract(ray, -up, WATER_TO_AIR);
+    float day = WaterSun.w;
+    vec3 sky = mix(vec3(0.66, 0.81, 0.94), vec3(0.42, 0.60, 0.85),
+        smoothstep(0.0, 0.7, airRay.y));
+    sky = mix(sky, vec3(0.60, 0.64, 0.68), WaterFogRange.w);
+    float sunAngle = max(0.0, dot(airRay, vec3(WaterSun.xy, 0.0)));
+    sky += (1.0 - sky) * lanternSunLight(WaterSun.y)
+        * (pow(sunAngle, 40.0) * 0.18 + pow(sunAngle, 1800.0) * 0.88) * (1.0 - WaterFogRange.w);
+    sky = mix(vec3(0.022, 0.038, 0.086), sky, day);
+    sky = mix(sky, scene, landBehind * 0.72);
+    vec3 reflected = mix(vec3(0.020, 0.037, 0.077), WaterBiomeTint.rgb * vec3(0.37, 0.44, 0.47), day);
+    return mix(reflected, sky, window);
+}
+#endif
+
+vec3 lanternSubmerged(vec3 scene, vec3 ray, float range, bool background) {
+    float depth = WaterSurface.y;
+    float day = WaterSun.z * WaterSun.w;
+    float toSurface = depth / max(ray.y, 0.0001);
+    float throughSurface = float(ray.y > 0.0) * WaterSun.z
+        * smoothstep(-0.14, 0.34, range - toSurface);
+    float path = mix(range, min(range, toSurface), throughSurface);
+    vec3 biome = mix(WaterBiomeTint.rgb, WaterFogTint.rgb, 0.16);
+    vec3 shallow = 0.012 + vec3(0.23, 0.48, 0.37) * biome.gbr
+        + biome * vec3(0.15, 0.24, 0.25);
+    vec3 deep = vec3(0.012, 0.027, 0.074) + biome * vec3(0.066, 0.125, 0.21);
+    vec3 scatter = mix(shallow, deep, smoothstep(5.0, 38.0, path + 0.65 * depth));
+    scatter = mix(vec3(0.013, 0.021, 0.048) + biome * vec3(0.015, 0.021, 0.036), scatter,
+        day * exp2(-0.023 * depth));
+    float rawVisibility = max(1.0, WaterFogTint.w);
+    float fogCap = clamp((path - WaterFogRange.x) / max(1.0, rawVisibility - WaterFogRange.x), 0.0, 1.0);
+    // Per-channel Beer–Lambert absorption, bounded by the game's water visibility.
+    vec3 extinction = vec3(3.0, 1.58, 0.80) / (max(24.0, rawVisibility) * 0.72);
+    vec3 absorption = min(vec3(fogCap), 1.0 - exp2(-extinction * path));
+    vec3 lit = scene;
+    vec3 shafts = vec3(0.0);
+#ifndef LANTERN_UNDERWATER_FULL
+    if (background && throughSurface > 0.0) {
+        float detail = 0.84 + 0.24 * max(scene.r, max(scene.g, scene.b));
+        vec3 surfaceColor = scatter * detail * mix(0.78, 1.24, day);
+        lit = mix(scene, surfaceColor, throughSurface);
+    }
+#endif
+    // At the interface retain the air horizon above water and the clear-water tint below it.
+    vec3 entry = scene;
+    if (WaterBiomeTint.w < 1.0 && WaterSun.z > 0.0) {
+        float above = smoothstep(-0.022, 0.024, ray.y);
+        vec3 air = mix(vec3(0.66, 0.81, 0.94), vec3(0.42, 0.60, 0.85), smoothstep(0.0, 0.7, ray.y));
+        air = mix(air, vec3(0.60, 0.64, 0.68), WaterFogRange.w);
+        air = mix(vec3(0.025, 0.041, 0.081), air, WaterSun.w);
+        vec3 nearWater = shallow * vec3(0.46, 0.44, 0.67) + vec3(0.01, 0.04, 0.085);
+        vec3 surfaceWater = mix(scatter * 0.57, nearWater, WaterSun.w);
+        float far = background ? 1.0 : smoothstep(10.0, 50.0, range);
+        entry = mix(scene, mix(surfaceWater, air, above), WaterSun.z * max(throughSurface, far));
+#ifndef LANTERN_UNDERWATER_FULL
+        // Fast keeps the unrefracted surface view while the camera is crossing.
+        lit = mix(lit, entry, throughSurface * (1.0 - WaterBiomeTint.w));
+#endif
+    }
+#ifdef LANTERN_UNDERWATER_FULL
+    if (throughSurface > 0.0) {
+        vec2 surface = WaterSurface.xz + ray.xz * toSurface;
+        lit = mix(lit, lanternWaterWindow(scene, ray, surface, float(!background)), throughSurface);
+    }
+    float shaft = day * (1.0 - smoothstep(3.0, 16.0, depth))
+        * smoothstep(0.18, 0.8, ray.y) * (1.0 - exp2(-0.15 * path));
+    if (shaft > 0.0) {
+        vec3 waterSun = -refract(-vec3(WaterSun.xy, 0.0), vec3(0.0, 1.0, 0.0), 1.0 / WATER_TO_AIR);
+        vec2 corridor = WaterSurface.xz + ray.xz * min(path * 0.6, 16.0) + waterSun.xz * depth;
+        float band = 0.5 + 0.5 * sin(dot(corridor, vec2(0.53, 0.72)) + WaterSurface.w * 19.0);
+        float detail = 0.5 + 0.5 * sin(dot(corridor, vec2(-0.37, 1.16)) - WaterSurface.w * 13.0);
+        float alignment = max(0.0, dot(ray, waterSun));
+        shafts = vec3(0.025, 0.067, 0.078) * shaft * band * detail * alignment * alignment;
+    }
+#endif
+    float horizontal = max(length(ray.xz), abs(ray.y)) * range;
+    float edge = background ? 1.0 : clamp((horizontal - WaterFogRange.y)
+        / max(1.0, WaterFogRange.z - WaterFogRange.y), 0.0, 1.0);
+    absorption = max(absorption, vec3(edge * (1.0 - throughSurface)));
+    vec3 submerged = mix(lit, scatter, absorption);
+    return mix(entry, submerged + shafts * (1.0 - submerged), WaterBiomeTint.w);
+}

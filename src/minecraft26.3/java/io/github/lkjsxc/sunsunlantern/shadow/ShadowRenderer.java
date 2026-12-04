@@ -20,6 +20,9 @@ import io.github.lkjsxc.sunsunlantern.rain.RainCover;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.TorchLightMode;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
+import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
+import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
@@ -49,6 +52,7 @@ public final class ShadowRenderer {
     }
 
     private static final RenderPipeline[][][] PIPELINES = new RenderPipeline[3][2][TorchPass.values().length];
+    private static final RenderPipeline[][] UNDERWATER = new RenderPipeline[2][TorchPass.values().length];
 
     static {
         for (int wet = 0; wet < 3; wet++) {
@@ -62,9 +66,14 @@ public final class ShadowRenderer {
                     if (haze != 0) name += "_haze";
                     if (torch.mode != TorchLightMode.OFF) name += "_torch_" + torch.mode.key();
                     if (torch.held) name += "_held";
-                    PIPELINES[wet][haze][torch.ordinal()] = pipeline(name, haze != 0, wet != 0, wet == 2, torch);
+                    PIPELINES[wet][haze][torch.ordinal()] = pipeline(name, haze != 0, wet != 0, wet == 2, torch, WaterMode.OFF);
                 }
             }
+        }
+        for (var torch : TorchPass.values()) {
+            String suffix = "_" + torch.name().toLowerCase(Locale.ROOT);
+            UNDERWATER[0][torch.ordinal()] = pipeline("underwater_fast" + suffix, false, false, false, torch, WaterMode.FAST);
+            UNDERWATER[1][torch.ordinal()] = pipeline("underwater_full" + suffix, false, false, false, torch, WaterMode.FULL);
         }
     }
 
@@ -74,6 +83,11 @@ public final class ShadowRenderer {
                 for (var pipeline : haze) {
                     register.accept(pipeline);
                 }
+            }
+        }
+        for (var tier : UNDERWATER) {
+            for (var pipeline : tier) {
+                register.accept(pipeline);
             }
         }
         register.accept(TorchRenderer.HALO);
@@ -88,10 +102,12 @@ public final class ShadowRenderer {
     private static boolean loggedWet;
     private static boolean loggedTorch;
     private static boolean loggedHeldTorch;
+    private static boolean loggedUnderwater;
 
     private ShadowRenderer() {}
 
-    private static RenderPipeline pipeline(String name, boolean haze, boolean wet, boolean reflections, TorchPass torch) {
+    private static RenderPipeline pipeline(String name, boolean haze, boolean wet, boolean reflections,
+        TorchPass torch, WaterMode underwater) {
         var shader = Identifier.fromNamespaceAndPath("sunsunlantern", "core/sun_shadow");
         var builder = RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("sunsunlantern", "pipeline/" + name))
@@ -133,7 +149,22 @@ public final class ShadowRenderer {
         if (reflections) {
             builder.withShaderDefine("LANTERN_PUDDLE_REFLECTIONS");
         }
+        if (underwater != WaterMode.OFF) {
+            builder.withShaderDefine("LANTERN_UNDERWATER")
+                .withBindGroupLayout(BindGroupLayout.builder()
+                    .withUniform("LanternUnderwater", UniformType.UNIFORM_BUFFER)
+                    .build());
+            if (underwater == WaterMode.FULL) {
+                builder.withShaderDefine("LANTERN_UNDERWATER_FULL");
+            }
+        }
         return builder.build();
+    }
+
+    public static boolean supportsUnderwater(WaterMode mode) {
+        var volume = ShadowClient.activeVolume();
+        return volume != null && RenderSystem.getCompiledPipelineNullable(
+            UNDERWATER[mode == WaterMode.FULL ? 1 : 0][torchPass(volume).ordinal()]) != null;
     }
 
     public static boolean shouldDraw(LevelRenderState state) {
@@ -150,14 +181,16 @@ public final class ShadowRenderer {
         var camera = state.cameraRenderState;
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
-        float wetness = wetness(state);
+        boolean underwater = UnderwaterRenderer.active();
+        float wetness = underwater ? 0.0f : wetness(state);
         boolean wet = wetness > 0.0f;
         var torchPass = torchPass(volume);
         int torch = torchPass.ordinal();
         boolean reflections = wet && LanternOptions.water() == WaterMode.FULL
             && RenderSystem.getCompiledPipelineNullable(PIPELINES[2][0][torch]) != null;
         int wetVariant = reflections ? 2 : wet ? 1 : 0;
-        var terrainPipeline = PIPELINES[wetVariant][0][torch];
+        var terrainPipeline = underwater
+            ? UNDERWATER[UnderwaterRenderer.mode() == WaterMode.FULL ? 1 : 0][torch] : PIPELINES[wetVariant][0][torch];
         var hazePipeline = PIPELINES[wetVariant][1][torch];
         var atmosphere = AtmosphereRenderer.active()
             ? RenderSystem.getCompiledPipelineNullable(hazePipeline) : null;
@@ -209,7 +242,7 @@ public final class ShadowRenderer {
             bytes.putInt(origin.x() << 4).putInt(origin.y() << 4).putInt(origin.z() << 4).putInt(0);
             float angle = state.skyRenderState.sunAngle;
             bytes.putFloat(-Mth.sin(angle)).putFloat(Mth.cos(angle)).putFloat(0)
-                .putFloat(strength(state));
+                .putFloat(underwater ? 0.0f : strength(state));
             if (torch != 0) {
                 float tick = (level.getGameTime() & 1023) + (level.tickRateManager().runsNormally() ? state.worldPartialTicks : 0);
                 float daylight = level.dimension() == Level.OVERWORLD
@@ -246,8 +279,12 @@ public final class ShadowRenderer {
                 pass.setUniform("ShadowFrame", frame);
                 pass.setUniform("SceneColor", sceneColorView, reflections
                     ? RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR) : nearest);
-                pass.setUniform("SceneDepth", target.getDepthTextureView(), nearest);
+                var opaqueDepth = underwater ? WaterRenderer.opaqueDepth() : null;
+                pass.setUniform("SceneDepth", opaqueDepth != null ? opaqueDepth : target.getDepthTextureView(), nearest);
                 pass.setUniform("WorldBlocks", atlasView, nearest);
+                if (underwater) {
+                    pass.setUniform("LanternUnderwater", UnderwaterRenderer.frame());
+                }
                 if (grid != null) {
                     pass.setUniform("LanternTorchGrid", grid, nearest);
                 }
@@ -260,9 +297,13 @@ public final class ShadowRenderer {
                 }
                 pass.draw(3, 1, 0, 0);
             }
-            if (torchPass.mode == TorchLightMode.FULL) {
+            if (!underwater && torchPass.mode == TorchLightMode.FULL) {
                 TorchRenderer.drawHalos(encoder, target, frame, origin, state);
             }
+        }
+        if (underwater && !loggedUnderwater) {
+            loggedUnderwater = true;
+            LanternClient.LOGGER.info("Underwater pass ready on {}", device.getDeviceInfo().backendName());
         }
         return atmosphere != null;
     }

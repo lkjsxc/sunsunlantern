@@ -80,6 +80,16 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
     vec3 eyeRay = normalize(lanternSurface);
     vec3 surfaceNormal = normalize(cross(dx, dy));
     surfaceNormal *= dot(surfaceNormal, eyeRay) > 0.0 ? -1.0 : 1.0;
+    if (WaterView.x < 0.0) {
+        // The underwater composite resolves the underside from the camera's water column.
+        if (surfaceNormal.y < -0.65 && lanternSurface.y > 0.0) {
+            if (WaterRainOrigin.z == 0.0) {
+                discard;
+            }
+            vanilla.a *= WaterRainOrigin.z;
+        }
+        return vanilla;
+    }
     vec3 ripple = lanternWaterRipple(flowing, dx, dy, ux, uy);
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float sceneDepth = texelFetch(LanternOpaqueDepth, pixel, 0).r;

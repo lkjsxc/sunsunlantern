@@ -37,6 +37,12 @@ Overworld water reflects the same atmosphere with ripples, sun glint and clearer
 shallows. Full water adds reflections from visible terrain. The Water setting allows
 either tier to be selected independently of the lighting preset.
 
+Underwater, the Water setting controls how the biome's water colour and distance affect
+visibility. Fast attenuates red light first and carries local torch and lantern colours
+through the water. Water Breathing, Respiration and Conduit Power extend visibility.
+Full also refracts the sky through Snell's window and adds shallow sun shafts and moving
+caustics in sunlight. Off uses the game's underwater rendering.
+
 **Wet ground** darkens exposed terrain in rain, gives stone a soft sheen, and leaves puddles
 on flat stone, wood, and dirt. Puddles reflect the sky in Fast and can reflect visible terrain
 in Full. Solid roofs keep puddles out, and leaves let some rain through. Puddles recede as the

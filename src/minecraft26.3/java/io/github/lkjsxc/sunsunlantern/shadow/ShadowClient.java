@@ -5,6 +5,7 @@ import io.github.lkjsxc.sunsunlantern.core.GroundWetness;
 import io.github.lkjsxc.sunsunlantern.rain.RainCover;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.TorchLightMode;
+import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
@@ -58,7 +59,8 @@ public final class ShadowClient implements ClientModInitializer {
         boolean torch = LanternOptions.torchLight() != TorchLightMode.OFF;
         heldLights.update(torch && level != null ? client.player : null);
         boolean wet = LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f);
-        if (level == null || !(torch || overworld && (LanternOptions.directEnabled() || wet))) {
+        if (level == null || !(torch || overworld && (LanternOptions.directEnabled() || wet
+            || LanternOptions.water() != WaterMode.OFF))) {
             volume.clear();
             return;
         }

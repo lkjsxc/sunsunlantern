@@ -19,6 +19,7 @@ import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowClient;
+import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -83,12 +84,13 @@ public final class AtmosphereRenderer {
     public static void begin(LevelRenderState state, Matrix4fc projection, boolean drawSky) {
         var mc = Minecraft.getInstance();
         var camera = state.cameraRenderState;
-        boolean skyEnabled = LanternOptions.skyEnabled() && drawSky;
+        boolean waterSurface = UnderwaterRenderer.replacesSurface();
+        boolean skyEnabled = LanternOptions.skyEnabled() && drawSky && !waterSurface;
         boolean needsSkyFrame = LanternOptions.water() != WaterMode.OFF
             || ShadowClient.wetness(state.worldPartialTicks) > 0.0f;
         if ((!skyEnabled && !needsSkyFrame)
             || mc.level == null || mc.level.dimension() != Level.OVERWORLD
-            || state.renderWireframeTerrain || camera.fogType != FogType.NONE
+            || state.renderWireframeTerrain || (camera.fogType != FogType.NONE && !waterSurface)
             || (mc.getCameraEntity() instanceof LivingEntity living
                 && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS)))) {
             return;
