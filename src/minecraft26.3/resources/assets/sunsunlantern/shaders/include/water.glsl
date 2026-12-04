@@ -23,6 +23,15 @@ bool lanternWaterSprite(vec2 uv, vec4 rect) {
     return all(greaterThan(uv, rect.xy)) && all(lessThan(uv, rect.zw));
 }
 
+// The phase is periodic over 256 world blocks so the camera-relative origin can wrap.
+// Filter each spectral component independently using its projected cycles per pixel.
+float lanternWaterWave(vec2 position, vec2 frequency, float phase,
+                       vec2 dx, vec2 dy) {
+    float cycles = max(abs(dot(dx, frequency)), abs(dot(dy, frequency))) / 256.0;
+    float visibility = 1.0 - smoothstep(0.20, 0.50, cycles);
+    return sin(6.2831853 * (dot(position, frequency) + phase)) * visibility;
+}
+
 vec3 lanternWaterRipple(vec2 uv, bool flowing, vec3 dx, vec3 dy) {
     vec3 wavePos = (lanternSurface + WaterPhase.xyz) / 256.0;
     if (flowing) {
@@ -32,13 +41,29 @@ vec3 lanternWaterRipple(vec2 uv, bool flowing, vec3 dx, vec3 dy) {
         float determinant = ux.x * uy.y - ux.y * uy.x;
         wavePos -= flow * (sign(determinant) * WaterPhase.w * 2.0 / max(length(flow), 1e-15));
     }
-    const float TAU = 6.2831853;
     float footprint = max(length(dx), length(dy));
-    float wave = sin(TAU * (dot(wavePos, vec3(25.0, 0.0, 14.0)) - WaterPhase.w * 96.0));
-    float detail = sin(TAU * (dot(wavePos, vec3(-58.0, 0.0, 74.0)) + WaterPhase.w * 61.0));
+    float distanceToCamera = length(lanternSurface);
+    // Preserve the original two near-field waves. At distance, distribute their
+    // energy among different directions and wavelengths instead of coherent stripes.
+    float distant = smoothstep(14.0, 36.0, distanceToCamera);
+    float wave = lanternWaterWave(wavePos.xz, vec2(25.0, 14.0), -WaterPhase.w * 96.0, dx.xz, dy.xz);
+    float detail = lanternWaterWave(wavePos.xz, vec2(-58.0, 74.0), WaterPhase.w * 61.0, dx.xz, dy.xz);
     wave *= 1.0 - smoothstep(0.45, 2.7, footprint);
     detail *= 1.0 - smoothstep(0.15, 0.85, footprint);
-    return wave * vec3(0.048, 0.0, 0.027) + detail * vec3(-0.020, 0.0, 0.026);
+    vec3 original = wave * vec3(0.048, 0.0, 0.027) + detail * vec3(-0.020, 0.0, 0.026);
+    if (distant == 0.0) return original;
+    float rotated = lanternWaterWave(wavePos.xz, vec2(-23.0, 37.0), WaterPhase.w * 79.0 + 0.37, dx.xz, dy.xz);
+    float crossing = lanternWaterWave(wavePos.xz, vec2(43.0, -11.0), -WaterPhase.w * 113.0 + 0.19, dx.xz, dy.xz);
+    float fine = lanternWaterWave(wavePos.xz, vec2(91.0, -35.0), WaterPhase.w * 137.0 + 0.73, dx.xz, dy.xz);
+    vec3 spectrum = original * 0.40
+        + rotated * vec3(-0.014, 0.0, 0.023)
+        + crossing * vec3(0.018, 0.0, -0.005)
+        + fine * vec3(0.010, 0.0, -0.004);
+    // The unresolved waves contribute roughness rather than a coherent per-pixel slope.
+    // Keep the horizon stable even at an exceptionally high render resolution.
+    float resolve = (1.0 - smoothstep(0.12, 0.65, footprint))
+        * (1.0 - smoothstep(30.0, 100.0, distanceToCamera));
+    return mix(original, spectrum * resolve, distant);
 }
 
 vec4 lanternWater(vec4 vanilla, vec2 uv) {
