@@ -52,8 +52,9 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
     vec3 surfaceNormal = normalize(cross(dx, dy));
     surfaceNormal *= dot(surfaceNormal, eyeRay) > 0.0 ? -1.0 : 1.0;
     if (WaterView.x < 0.0) {
-        // The underwater composite resolves the underside from the camera's water column.
-        if (surfaceNormal.y < -0.65 && lanternSurface.y > 0.0) {
+        // The underwater composite resolves the water-to-air underside near the camera's
+        // surface height; keep submerged water faces against glass and underwater pockets.
+        if (surfaceNormal.y < -0.65 && lanternSurface.y > max(0.0, WaterRainOrigin.w - 0.55)) {
             if (WaterRainOrigin.z == 0.0) {
                 discard;
             }

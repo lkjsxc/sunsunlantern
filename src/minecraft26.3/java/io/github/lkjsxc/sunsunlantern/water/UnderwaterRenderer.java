@@ -30,6 +30,7 @@ public final class UnderwaterRenderer {
     private static GpuBufferSlice frame;
     private static WaterMode mode = WaterMode.OFF;
     private static float surfaceOpacity = 1.0f;
+    private static float surfaceDepth;
 
     private UnderwaterRenderer() {}
 
@@ -116,6 +117,7 @@ public final class UnderwaterRenderer {
             mode = requested;
             surfaceOpacity = requested == WaterMode.FULL ? 0.0f
                 : Mth.smoothstep(Mth.clamp((depth - 0.50f) / 1.0f, 0.0f, 1.0f));
+            surfaceDepth = depth;
             return upload(encoder, worldFog);
         }
     }
@@ -145,9 +147,14 @@ public final class UnderwaterRenderer {
         return surfaceOpacity;
     }
 
+    static float surfaceDepth() {
+        return surfaceDepth;
+    }
+
     public static void end() {
         frame = null;
         mode = WaterMode.OFF;
         surfaceOpacity = 1.0f;
+        surfaceDepth = 0.0f;
     }
 }

@@ -77,7 +77,7 @@ public final class WaterRenderer {
             bytes.putFloat(submerged ? -1.0f : full ? 1.0f : 0.0f).putFloat((float) camera.y)
                 .putFloat(rain).putFloat(thunder);
             bytes.putFloat(RainCover.atlasCoordinate(camera.x)).putFloat(RainCover.atlasCoordinate(camera.z))
-                .putFloat(UnderwaterRenderer.surfaceOpacity()).putFloat(0.0f).flip();
+                .putFloat(UnderwaterRenderer.surfaceOpacity()).putFloat(UnderwaterRenderer.surfaceDepth()).flip();
             frame = encoder.transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
         }

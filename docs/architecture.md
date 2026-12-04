@@ -146,8 +146,11 @@ biome, and the original water fog supplies the daytime distance brightness. Fast
 retains the game's translucent underside in shallow water. Away from daylight the
 scattering colour settles into navy.
 
-Full projects through the surface height of the camera's water column. The air-to-water
-refractive ratio sets Snell's window and the direction of sunlight in the water. A shallow
+Full projects through the surface height of the camera's water column, while
+preserving submerged water faces below that surface height against glass and
+underwater pockets. The air-to-water refractive ratio sets Snell's window and
+the direction of sunlight in the water, with a softened rim transition and
+semi-transparent murky tint in shallow green biomes. A shallow
 shaft term fades by 16 blocks. Caustics and shafts use the terrain occupancy trace and
 skylight. Caustics fade by eight blocks, and shafts also require sky access above the
 camera's water column. The local column supplies the surface height. The composite samples
