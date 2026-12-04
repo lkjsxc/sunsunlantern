@@ -58,7 +58,9 @@ public class Forest implements ClientModInitializer {
     private void tick(Minecraft mc) {
         if (!started && mc.gui.screen() instanceof TitleScreen title) {
             started = true;
-            mc.createWorldOpenFlows().createFreshLevel("FarWater", MinecraftServer.DEMO_SETTINGS,
+            if (System.getenv("FAR_WATER_EXISTING") != null) {
+                mc.createWorldOpenFlows().openWorld("FarWater", () -> {throw new IllegalStateException("Could not open FarWater");});
+            } else mc.createWorldOpenFlows().createFreshLevel("FarWater", MinecraftServer.DEMO_SETTINGS,
                 new WorldOptions(170000159059739488L, true, false), WorldPresets::createNormalWorldDimensions, title);
         }
         var server = mc.getSingleplayerServer();
@@ -85,9 +87,12 @@ public class Forest implements ClientModInitializer {
         String label = NAMES[scene]+"-"+MODES[mode]+"-"+sample;
         if (captureTick == 0) {
             if (sample == 0) water(MODES[mode]);
-            pose(server,scene,sample*0.35);
-            captureTick = ticks + (mode == 0 && sample == 0 ? 300 : sample == 0 ? 65 : 12);
+            pose(server,scene,sample == 0 || System.getenv("FAR_WATER_CONTINUOUS") == null ? sample*0.35 : (sample-1)*0.35);
+            int warmup = Integer.parseInt(System.getenv().getOrDefault("FAR_WATER_WARMUP", System.getenv("FAR_WATER_EXISTING") != null ? "600" : "300"));
+            captureTick = ticks + (mode == 0 && sample == 0 ? warmup : sample == 0 ? 65 : 12);
             System.out.println("FarWater pose "+label);
+        } else if (ticks < captureTick && sample > 0 && System.getenv("FAR_WATER_CONTINUOUS") != null) {
+            pose(server,scene,((sample-1)+(12.0-(captureTick-ticks))/12.0)*0.35);
         } else if (ticks == captureTick) {
             Screenshot.grab(mc.gameDirectory, label + ".png", mc.gameRenderer.mainRenderTarget(), 1,
                 message -> System.out.println(message.getString()));
