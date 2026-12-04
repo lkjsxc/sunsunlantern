@@ -186,7 +186,8 @@ from the occluder, and the existing scene retains ambient fill.
 
 Flame and lantern brightness varies smoothly by world position and time. Small
 depth-tested quads add a halo at the flame. Wet surfaces take on local colour, and
-Full adds a soft reflected streak within the puddle film alongside the scene trace.
+Full adds a narrow reflected streak with a fading tail alongside the scene trace. The existing
+rain-ring normals bend and break up the lantern reflection.
 
 The Torch light setting uses `torchLight=off|fast|full`. It applies live, is bypassed with
 Iris or Vitrail installed, and is absent on 26.2. The occupancy window and per-cell list

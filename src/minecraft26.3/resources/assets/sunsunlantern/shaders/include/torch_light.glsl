@@ -159,14 +159,24 @@ vec3 lanternTorchPuddle(vec3 surface, vec3 reflectedRay) {
         vec3 offset = source.xyz - surface;
         float t = dot(offset, reflectedRay);
         if (t <= 0.0 || t > 14.0) continue;
-        float width = 0.31 + 0.023 * t;
-        vec2 miss = vec2(dot(offset, sideways), dot(offset, upward) * 0.44) / width;
-        float spot = 1.0 - smoothstep(0.0, 1.0, dot(miss, miss));
-        if (spot > 0.0) {
+        float width = 0.20 + 0.016 * t;
+        vec2 miss = vec2(dot(offset, sideways), dot(offset, upward)) / width;
+        miss.x *= 1.05 + 0.42 * abs(sideways.z);
+        // Negative vertical miss is the near side of the mirror point.
+        float tail = 1.0 - smoothstep(0.25, 7.5, -miss.y);
+        float head = 1.0 - smoothstep(0.05, 1.65, miss.y);
+        float taper = mix(0.47, 1.0, tail);
+        float across = abs(miss.x) / taper;
+        float body = (1.0 - smoothstep(0.10, 1.0, across)) * head * tail;
+        if (body > 0.0) {
+            float core = (1.0 - smoothstep(0.0, 0.61, across))
+                * (1.0 - smoothstep(0.05, 1.05, abs(miss.y)));
             float distance = length(offset);
             float seen = torchVisibility(surface, source.xyz, offset / distance, distance, flags);
-            glow += lanternTorchColor(flags) * spot * spot * seen
-                * lanternTorchFlicker(flags, ivec3(floor(source.xyz)));
+            vec3 tint = lanternTorchColor(flags);
+            vec3 coreTint = mix(tint, vec3(1.0, 0.90, 0.72), 0.28);
+            glow += (tint * body * 0.58 + coreTint * core * 0.74)
+                * seen * lanternTorchFlicker(flags, ivec3(floor(source.xyz)));
         }
     }
     return glow;

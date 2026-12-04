@@ -92,6 +92,9 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
 
     vec3 reflectedRay = vec3(viewRay.x, -viewRay.y, viewRay.z);
     float crest = 0.0;
+#if defined(LANTERN_TORCH_FULL) && defined(LANTERN_PUDDLE_REFLECTIONS)
+    vec2 streakRipple = vec2(0.0);
+#endif
     float ringDetail = 1.0 - smoothstep(0.065, 0.28, footprint);
     if (WetGround.w > 0.0 && ringDetail > 0.0) {
         vec2 dropOffset;
@@ -99,6 +102,9 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
         if (drop.z > 0.0) {
             float exposed = lanternColumnExposure(floor(column - dropOffset), blockY);
             crest = drop.z * exposed * WetGround.w * ringDetail;
+#if defined(LANTERN_TORCH_FULL) && defined(LANTERN_PUDDLE_REFLECTIONS)
+            streakRipple = drop.xy * (0.38 * exposed * WetGround.w * ringDetail);
+#endif
         }
     }
 
@@ -142,9 +148,14 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
     puddle += (lanternSunTint() * glint + vec3(0.13, 0.17, 0.19) * crest * mix(0.2, 1.0, day))
         * (1.0 - puddle);
 #if defined(LANTERN_TORCH_FULL) && defined(LANTERN_PUDDLE_REFLECTIONS)
-    vec3 glow = lanternTorchPuddle(surface + vec3(0.0, 0.03, 0.0), reflectedRay);
-    // The wet film spreads the flame's image along the view direction, with a brighter core.
-    puddle += glow * (0.28 + 0.09 * grazing) * (1.0 - 0.85 * day) * (1.0 - 0.55 * puddle);
+    vec3 streakRay = reflectedRay;
+    if (crest > 0.0) {
+        streakRay = reflect(viewRay, normalize(vec3(streakRipple.x, 1.0, streakRipple.y)));
+    }
+    // Only the lantern streak uses the rain-tilted reflection; retain the puddle's flat sky mirror.
+    vec3 glow = lanternTorchPuddle(surface + vec3(0.0, 0.03, 0.0), streakRay);
+    puddle += glow * (0.28 + 0.09 * grazing) * (1.0 - 0.85 * day)
+        * (1.0 - 0.32 * crest) * (1.0 - 0.55 * puddle);
 #endif
     return mix(bed, puddle, water);
 }
