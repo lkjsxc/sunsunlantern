@@ -30,6 +30,7 @@ jobs:
           cp pack/client-overrides/options.txt metal-probe/run/options.txt
           echo 'pauseOnLostFocus:false' >> metal-probe/run/options.txt
           echo 'onboardAccessibility:false' >> metal-probe/run/options.txt
+          echo 'tutorialStep:none' >> metal-probe/run/options.txt
           python3 - <<'PY'
           import hashlib, json, os, pathlib, urllib.request
           for mod in json.load(open("pack/modrinth.index.json"))["files"]:

@@ -33,7 +33,7 @@ public class Forest implements ClientModInitializer {
             var server = mc.getSingleplayerServer();
             server.execute(() -> {
                 for (String command : new String[]{"difficulty peaceful", "gamemode creative @a",
-                    "weather clear", "time set 4000", "tp @a -806.5 97.26 -370.5 -30 12",
+                    "weather clear", "time set 4000", "setblock -807 107 -371 minecraft:barrier", "tp @a -806.5 108 -370.5 -30 18",
                     "setblock -805 97 -366 minecraft:lantern"}) {
                     server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command);
                 }
