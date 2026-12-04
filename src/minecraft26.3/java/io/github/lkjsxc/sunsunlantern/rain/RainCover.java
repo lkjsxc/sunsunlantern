@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
@@ -87,7 +88,7 @@ public final class RainCover {
             }
         }
         if (changed) {
-            encoder.writeToTexture(texture, bytes, 0, 0, 0, 0, SIZE, SIZE);
+            TextureUpload.write(encoder, texture, bytes, 0, 0, SIZE, SIZE);
         }
     }
 

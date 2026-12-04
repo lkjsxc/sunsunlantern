@@ -16,6 +16,7 @@ import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import java.util.Comparator;
@@ -79,7 +80,7 @@ final class TorchRenderer {
             var bytes = MemoryUtil.memCalloc(GRID_WIDTH * GRID_HEIGHT * BlockLightGrid.BYTES_PER_LIGHT);
             try {
                 BlockLightGrid.pack(sources, x, y, z, XZ, Y, XZ, bytes);
-                encoder.writeToTexture(grid, bytes, 0, 0, 0, 0, GRID_WIDTH, GRID_HEIGHT);
+                TextureUpload.write(encoder, grid, bytes, 0, 0, GRID_WIDTH, GRID_HEIGHT);
             } finally {
                 MemoryUtil.memFree(bytes);
             }
