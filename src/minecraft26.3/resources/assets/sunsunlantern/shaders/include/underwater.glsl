@@ -58,8 +58,9 @@ vec3 lanternWaterWindow(vec3 scene, vec3 ray, vec2 surface, bool background,
     sky = mix(vec3(0.022, 0.038, 0.086), sky, day);
     vec3 reflectedRay = reflect(ray, up);
     float rippleLight = clamp(0.64 - reflectedRay.y * 0.22 + 9.0 * (ripple.x - ripple.y), 0.38, 0.92);
+    float crest = sin(dot(surface, vec2(0.92, 1.41)) + phase * 37.0);
     vec3 reflected = mix(vec3(0.019, 0.032, 0.072),
-        mix(scatter * 0.86, shallow, rippleLight), day);
+        mix(scatter * 0.86, shallow, rippleLight) * (0.96 + 0.12 * crest), day);
     vec3 transmitted = background ? sky : mix(sky, scene * vec3(0.78, 0.95, 1.0), 0.82);
     return mix(reflected, transmitted, window);
 }
@@ -144,11 +145,14 @@ vec3 lanternSubmerged(vec3 scene, vec3 ray, float range, bool background) {
         / max(1.0, WaterFogRange.z - WaterFogRange.y), 0.0, 1.0);
     absorption = max(absorption, vec3(edge * (1.0 - throughSurface)));
     vec3 submerged = mix(lit, scatter, absorption);
-    float farWater = background ? 1.0 : smoothstep(8.0, 25.0, path);
+    float farWater = background ? 1.0
+        : smoothstep(mix(8.0, 19.0, clearWater), mix(25.0, 48.0, clearWater), path);
     float daylightFloor = smoothstep(0.05, 0.36, day) * max(farWater, 0.64 * throughSurface);
     float luma = dot(submerged, WATER_LUMA);
     float fogLuma = max(0.19, dot(WaterOriginalFog.rgb, WATER_LUMA));
-    submerged = mix(submerged, vec3(1.0), daylightFloor * max(fogLuma - luma, 0.0)
-        / max(1.0 - luma, 0.0001));
+    vec3 hazeTint = mix(vec3(0.31, 0.70, 1.0), vec3(0.19, 0.85, 0.96), clearWater);
+    vec3 fill = (1.0 - submerged) * hazeTint;
+    submerged += fill * min(1.0, daylightFloor * max(fogLuma - luma, 0.0)
+        / max(dot(fill, WATER_LUMA), 0.0001));
     return mix(entry, submerged + shafts * (1.0 - submerged), WaterBiomeTint.w);
 }
