@@ -70,7 +70,7 @@ public class Forest implements ClientModInitializer {
                 }
             });
         }
-        if (ticks < 400 || mc.gui.screen() != null) return;
+        if (step >= CASES.length || ticks < 400 || mc.gui.screen() != null) return;
         String label = CASES[step][0];
         if (captureTick == 0) {
             if (label.equals("rain")) {
