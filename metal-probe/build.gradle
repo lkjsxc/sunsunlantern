@@ -1,0 +1,14 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17.21'
+}
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:26.3'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.168.0+26.3'
+}
+loom.runs.client {
+    runDir 'run'
+    programArgs '--width', '960', '--height', '540', '--username', 'Dev'
+    vmArg '-Xmx3G'
+}

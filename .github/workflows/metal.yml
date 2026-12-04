@@ -1,16 +1,53 @@
-name: Metal device check
+name: Metal forest capture
 on:
   push:
     branches: [diagnostic/macos-metal-20261204]
 permissions:
   contents: read
 jobs:
-  device:
+  render:
     runs-on: macos-15
-    timeout-minutes: 5
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        lantern: [control, alpha13]
     steps:
-      - name: Enumerate Metal devices
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.6.0'
+      - name: Install scene settings and released mods
+        env:
+          LANTERN: ${{ matrix.lantern }}
         run: |
-          sw_vers
-          arch
-          swift -e 'import Metal; print(MTLCopyAllDevices().map(\.name)); guard MTLCreateSystemDefaultDevice() != nil else { exit(1) }'
+          mkdir -p metal-probe/run/{mods,config}
+          cp pack/client-overrides/config/* metal-probe/run/config/
+          cp pack/client-overrides/options.txt metal-probe/run/options.txt
+          echo 'pauseOnLostFocus:false' >> metal-probe/run/options.txt
+          echo 'onboardAccessibility:false' >> metal-probe/run/options.txt
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, urllib.request
+          for mod in json.load(open("pack/modrinth.index.json"))["files"]:
+              path = mod["path"]
+              if "fabric-api" in path or ("sunsunlantern" in path and os.environ["LANTERN"] == "control"):
+                  continue
+              data = urllib.request.urlopen(mod["downloads"][0]).read()
+              assert hashlib.sha512(data).hexdigest() == mod["hashes"]["sha512"]
+              pathlib.Path("metal-probe/run",path).write_bytes(data)
+          PY
+      - name: Launch Minecraft and capture the forest
+        timeout-minutes: 17
+        run: gradle -p metal-probe --no-daemon runClient
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: metal-${{ matrix.lantern }}
+          path: |
+            metal-probe/run/screenshots/forest.png
+            metal-probe/run/logs/latest.log
+            metal-probe/run/crash-reports/*.txt
