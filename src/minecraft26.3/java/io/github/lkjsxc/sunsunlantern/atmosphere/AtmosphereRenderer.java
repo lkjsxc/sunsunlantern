@@ -33,6 +33,8 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.material.FogType;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
+import org.joml.Vector4f;
+import org.joml.Vector4fc;
 import org.lwjgl.system.MemoryStack;
 
 public final class AtmosphereRenderer {
@@ -45,6 +47,7 @@ public final class AtmosphereRenderer {
     public static final RenderPipeline HAZE = pipeline("haze", false, false);
 
     private static final Matrix4f NEAR_CLIP_TO_WORLD = new Matrix4f();
+    private static final Vector4f WATER_PHASE = new Vector4f();
     private static float sunX;
     private static float sunY;
     private static float daylight;
@@ -108,6 +111,10 @@ public final class AtmosphereRenderer {
         float openAir = Mth.smoothstep(Mth.clamp((skyLight - 6) / 6.0f, 0.0f, 1.0f));
         daylight = openAir * Mth.smoothstep(Mth.clamp(sunY / 0.14f, 0.0f, 1.0f));
         cameraHeight = (float) camera.pos.y;
+        double ticks = mc.level.getGameTime() + state.worldPartialTicks;
+        // Share camera-relative periodic phase between the near and LOD terrain passes.
+        WATER_PHASE.set((float) (camera.pos.x % 256.0), (float) (camera.pos.y % 256.0),
+            (float) (camera.pos.z % 256.0), (float) (ticks % 4096.0) / 4096.0f);
         float rain = 1.0f - state.skyRenderState.rainBrightness;
         weather = Mth.clamp(rain * 0.75f + mc.level.getThunderLevel(state.worldPartialTicks) * 0.25f, 0.0f, 1.0f);
         projection.mul(camera.viewRotationMatrix, NEAR_CLIP_TO_WORLD).invert();
@@ -148,6 +155,10 @@ public final class AtmosphereRenderer {
 
     public static GpuBufferSlice frame() {
         return nearFrame;
+    }
+
+    public static Vector4fc waterPhase() {
+        return WATER_PHASE;
     }
 
     public static Matrix4fc clipToWorld() {

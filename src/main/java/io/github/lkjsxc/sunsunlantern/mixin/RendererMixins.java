@@ -15,7 +15,8 @@ public final class RendererMixins implements IMixinConfigPlugin {
             return false;
         }
         if (mixinClassName.endsWith(".DistantHorizonsAtmosphereMixin")
-            || mixinClassName.endsWith(".DistantHorizonsFogMixin")) {
+            || mixinClassName.endsWith(".DistantHorizonsFogMixin")
+            || mixinClassName.contains(".DistantHorizonsWater")) {
             return loader.getModContainer("distanthorizons")
                 .map(mod -> mod.getMetadata().getVersion().getFriendlyString().equals("3.3.4"))
                 .orElse(false);

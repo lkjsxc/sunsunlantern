@@ -7,7 +7,8 @@
     "ShadowPipelineMixin", "ShadowPassMixin", "ShadowBlocksMixin", "ShadowSkylightMixin", "ShadowFrameTimingMixin",
     "AtmosphereFrameMixin", "AtmosphereSkyMixin", "AtmosphereCloudMixin",
     "WaterShaderSourceMixin", "WaterStockTerrainMixin", "WaterSodiumTerrainMixin",
-    "DistantHorizonsAtmosphereMixin", "DistantHorizonsFogMixin"
+    "DistantHorizonsAtmosphereMixin", "DistantHorizonsFogMixin",
+    "DistantHorizonsWaterMixin", "DistantHorizonsWaterPassMixin", "DistantHorizonsWaterShaderMixin"
   ],
   "injectors": {"defaultRequire": 1}
 }

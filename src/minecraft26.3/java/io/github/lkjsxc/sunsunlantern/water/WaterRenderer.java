@@ -65,8 +65,6 @@ public final class WaterRenderer {
             RainCover.SHARED.prepare(encoder, mc.level, state.cameraRenderState.blockPos);
             rainCover = RainCover.SHARED.view();
         }
-        // Express the periodic wave phase around the camera to retain precision at large coordinates.
-        double ticks = mc.level.getGameTime() + state.worldPartialTicks;
         try (var stack = MemoryStack.stackPush()) {
             var bytes = stack.malloc(160);
             AtmosphereRenderer.clipToWorld().invert(WORLD_TO_CLIP).get(bytes);
@@ -74,8 +72,8 @@ public final class WaterRenderer {
             rect(bytes, atlas.getSprite(STILL), STILL);
             rect(bytes, atlas.getSprite(FLOW), FLOW);
             rect(bytes, atlas.getSprite(OVERLAY), OVERLAY);
-            bytes.putFloat((float) (camera.x % 256.0)).putFloat((float) (camera.y % 256.0))
-                .putFloat((float) (camera.z % 256.0)).putFloat((float) (ticks % 4096.0) / 4096.0f);
+            var phase = AtmosphereRenderer.waterPhase();
+            bytes.putFloat(phase.x()).putFloat(phase.y()).putFloat(phase.z()).putFloat(phase.w());
             bytes.putFloat(submerged ? -1.0f : full ? 1.0f : 0.0f).putFloat((float) camera.y)
                 .putFloat(rain).putFloat(thunder);
             bytes.putFloat(RainCover.atlasCoordinate(camera.x)).putFloat(RainCover.atlasCoordinate(camera.z))
@@ -123,18 +121,19 @@ public final class WaterRenderer {
         end();
         DEPTH.close();
         COLOR.close();
+        DistantWaterRenderer.close();
     }
 
-    private static final class SceneCopy {
+    static final class SceneCopy {
         private final String name;
         private GpuTexture texture;
-        private GpuTextureView view;
+        GpuTextureView view;
 
-        private SceneCopy(String name) {
+        SceneCopy(String name) {
             this.name = name;
         }
 
-        private void copy(CommandEncoder encoder, GpuTexture source) {
+        void copy(CommandEncoder encoder, GpuTexture source) {
             int width = source.getWidth(0);
             int height = source.getHeight(0);
             if (texture == null || texture.getWidth(0) != width || texture.getHeight(0) != height
@@ -148,7 +147,7 @@ public final class WaterRenderer {
             encoder.copyTextureToTexture(source, texture, 0, 0, 0, 0, 0, width, height);
         }
 
-        private void close() {
+        void close() {
             if (view != null) {
                 view.close();
                 view = null;
