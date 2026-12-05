@@ -52,5 +52,5 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 distanceToEye = abs(lanternGiPosition);
     float radius = max(distanceToEye.x, max(distanceToEye.y, distanceToEye.z));
     coverage *= 1.0 - smoothstep(float(size) * 0.25, float(size) * 0.5, radius);
-    return giToDisplay(giToLinear(albedo) * (direct.rgb + first + higher) + emitted);
+    return giToLinear(albedo) * (direct.rgb + first + higher) + emitted;
 }

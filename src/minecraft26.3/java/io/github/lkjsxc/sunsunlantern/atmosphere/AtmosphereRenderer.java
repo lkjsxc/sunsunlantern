@@ -218,7 +218,7 @@ public final class AtmosphereRenderer {
     }
 
     public static boolean drawFarHaze(FarFrameView view) {
-        if (!active() || (ViewCelestial.bridged() && view.celestial != ViewCelestial.state()) || view.alreadyFogged || !FarOptics.canHaze(view.caps, view.alpha, volumeOrigin != null)) return false;
+        if (!active() || (ViewCelestial.bridged() && (view.celestial != ViewCelestial.state() || view.exposureGain != ViewCelestial.gain())) || view.alreadyFogged || !FarOptics.canHaze(view.caps, view.alpha, volumeOrigin != null)) return false;
         boolean inspection = InspectionLayer.current() == InspectionLayer.FOG;
         boolean premultiplied = view.alpha == FarOptics.Alpha.PREMULTIPLIED;
         var pipeline = inspection ? (premultiplied ? PREMULTIPLIED_INSPECTION : FOG_INSPECTION)
@@ -269,7 +269,7 @@ public final class AtmosphereRenderer {
             bytes.putFloat(view == null ? 0 : view.range.scale).putFloat(view == null ? 0 : view.range.bias)
                 .putFloat(view == null ? 0 : view.clearDepth).putFloat(view != null && view.providerOwnsFade ? 1 : 0);
             if (ViewCelestial.bridged()) {
-                CelestialUniforms.atmosphere(bytes, ViewCelestial.state(), 1, openAir);
+                CelestialUniforms.atmosphere(bytes, ViewCelestial.state(), ViewCelestial.gain(), openAir);
             } else {
                 bytes.position(bytes.capacity());
             }

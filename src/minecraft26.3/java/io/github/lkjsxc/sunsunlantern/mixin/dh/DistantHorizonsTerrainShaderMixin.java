@@ -33,8 +33,8 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     #include <sunsunlantern:dh_normal.glsl>
                     void main()""").replace("vertexColor *= vColor;", """
                         vertexColor *= vColor;
-                        vertexColor.rgb = lanternCoarseDiffuse(vColor.rgb, vertexColor.rgb, dhNormal(irisNormal),
-                            vec2(float(lights >> 4u), float(lights & 15u)) / 15.0, AtmospherePrimary, AtmosphereBeam.rgb, AtmosphereSkyLight);"""));
+                        vertexColor.rgb = lanternDisplay(lanternCoarseLinear(vColor.rgb, vertexColor.rgb, dhNormal(irisNormal),
+                            vec2(float(lights >> 4u), float(lights & 15u)) / 15.0, AtmospherePrimary, AtmosphereBeam.rgb, AtmosphereSkyLight), AtmosphereBeam.w);"""));
             }
             return;
         }

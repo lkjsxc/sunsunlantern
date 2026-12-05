@@ -26,6 +26,8 @@ public final class DiffuseField {
         private final int sweeps;
         public final long sliceNs;
 
+        public int finalSweep() { return sweeps; }
+
         Quality(int samples, int nearbySamples, int cornerSamples, int gapSamples, int reach, int sweeps, long sliceNs) {
             this.reach = reach;
             this.sweeps = sweeps;

@@ -18,6 +18,7 @@ public final class FarFrameView {
     public float clearDepth;
     /** Borrowed frame sample; null means the legacy/unbridged view. */
     public CelestialState celestial;
+    public float exposureGain = 1;
     public boolean providerOwnsFade, alreadyFogged;
 
     public void clear() {
@@ -25,6 +26,7 @@ public final class FarFrameView {
         color = depth = null;
         range = null;
         celestial = null;
+        exposureGain = 1;
         alpha = Alpha.UNKNOWN;
         providerOwnsFade = alreadyFogged = false;
     }

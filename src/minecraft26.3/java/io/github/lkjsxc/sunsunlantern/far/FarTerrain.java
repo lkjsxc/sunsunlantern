@@ -19,7 +19,7 @@ public final class FarTerrain {
     }
 
     public static boolean supportsUnderwater() { return !unadapted && potential == 0; }
-    public static void beginFrame() { potential = provider == null ? 0 : provider.beginFrame(ViewCelestial.bridged() ? ViewCelestial.state() : null); }
+    public static void beginFrame() { potential = provider == null ? 0 : provider.beginFrame(ViewCelestial.bridged() ? ViewCelestial.state() : null, ViewCelestial.gain()); }
     public static void endFrame() {
         potential = 0;
         if (provider != null) provider.endFrame();

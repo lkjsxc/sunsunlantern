@@ -9,6 +9,12 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
+import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
+import io.github.lkjsxc.sunsunlantern.core.ViewExposure;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import net.minecraft.client.Minecraft;
 import io.github.lkjsxc.sunsunlantern.far.FarTerrain;
 import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
@@ -27,6 +33,13 @@ import org.spongepowered.asm.mixin.injection.At;
 
 @Mixin(GameRenderer.class)
 abstract class AtmosphereFrameMixin {
+    @Unique private final ViewExposure lantern$exposure = new ViewExposure();
+
+    @Inject(method = "render", at = @At("HEAD"))
+    private void lantern$resetExposureOnDisconnect(CallbackInfo ci) {
+        if (Minecraft.getInstance().level == null) lantern$exposure.reset();
+    }
+
     @Shadow @Final private GameRenderState gameRenderState;
     @Shadow public abstract RenderTarget mainRenderTarget();
 
@@ -40,7 +53,9 @@ abstract class AtmosphereFrameMixin {
         boolean drawSky, boolean postEffects, Operation<Void> original, @Local(ordinal = 0) Matrix4f projection) {
         var state = gameRenderState.levelRenderState;
         try {
-            ViewCelestial.begin(state);
+            ViewCelestial.begin(state, lantern$exposure);
+            GiTerrain.prepare(state, projection);
+            ViewCelestial.freeze(GiTerrain.metering());
             FarTerrain.beginFrame();
             var worldFog = UnderwaterRenderer.begin(state, projection, fog);
             AtmosphereRenderer.begin(state, projection, drawSky);
@@ -49,6 +64,7 @@ abstract class AtmosphereFrameMixin {
                 ShadowRenderer.draw(state, mainRenderTarget());
             }
         } finally {
+            GiTerrain.end();
             FarTerrain.endFrame();
             WaterRenderer.end();
             AtmosphereRenderer.end();

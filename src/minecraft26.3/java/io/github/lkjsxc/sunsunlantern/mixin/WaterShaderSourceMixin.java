@@ -45,12 +45,16 @@ abstract class WaterShaderSourceMixin {
                         vec3 normal;
                         vec3 gi = lanternDiffuse(lanternAlbedo.rgb, coverage, normal);
                         if (GiOptions.y == 0) {
-                            fragColor = vec4(gi, color.a);
+                            vec3 radiance = gi;
                             if (coverage < 1.0) {
-                                vec3 coarse = lanternCoarseDiffuse(lanternAlbedo.rgb * lanternMaterialTint,
+                                vec3 coarse = lanternCoarseLinear(lanternAlbedo.rgb * lanternMaterialTint,
                                     color.rgb, normal, lanternBlockSky, GiPrimary, GiBeam.rgb, GiSkyLight);
-                                fragColor = mix(calculateFinalColor(vec4(coarse, color.a)), fragColor, coverage);
+                                radiance = mix(coarse, gi, coverage);
                             }
+                            // One mapping to the existing RGBA8_UNORM target. Native fog remains
+                            // display-space on the coarse route until a world HDR resolve exists.
+                            vec4 mapped = vec4(lanternDisplay(radiance, GiBeam.w), color.a);
+                            fragColor = coverage < 1.0 ? mix(calculateFinalColor(mapped), mapped, coverage) : mapped;
                         } else if (GiOptions.y == 6) {
                             fragColor = calculateFinalColor(vec4(0, 0, 0, color.a));
                         } else {

@@ -23,6 +23,8 @@ import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import io.github.lkjsxc.sunsunlantern.core.GiFramePolicy;
+import io.github.lkjsxc.sunsunlantern.core.VisibleFaceMeter;
+import org.joml.Matrix4f;
 import io.github.lkjsxc.sunsunlantern.core.CelestialGiKey;
 import io.github.lkjsxc.sunsunlantern.core.CelestialUniforms;
 import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
@@ -85,7 +87,10 @@ public final class GiTerrain extends RenderPipeline {
     private static CelestialGiKey celestialKey = new CelestialGiKey();
     private static boolean skylitCamera;
     private static boolean loggedPipeline;
-    private static boolean complete;
+    private static boolean complete, prepared;
+    private static final VisibleFaceMeter METER = new VisibleFaceMeter();
+    private static final Matrix4f CLIP_TO_WORLD = new Matrix4f();
+    private static final Vector4f RAY = new Vector4f();
 
     private record Update(ClientLevel world, long generation, DiffuseField field, GiScene snapshot, Domain bounds, Quality quality,
                           List<DiffuseField.Band> bands,
@@ -146,8 +151,9 @@ public final class GiTerrain extends RenderPipeline {
         return true;
     }
 
-    public static void begin(LevelRenderState state) {
+    public static void prepare(LevelRenderState state, Matrix4f projection) {
         frame = null;
+        prepared = false;
         if (!ENABLED) return;
         var level = Minecraft.getInstance().level;
         var volume = ShadowClient.activeVolume();
@@ -165,6 +171,12 @@ public final class GiTerrain extends RenderPipeline {
                 solverWorld = null;
                 celestialKey = new CelestialGiKey();
                 generation++;
+                METER.revoke(generation);
+            } else if (volume == null && domain != null) {
+                generation++;
+                METER.revoke(generation);
+                domain = null;
+                complete = false;
             }
             return;
         }
@@ -212,8 +224,25 @@ public final class GiTerrain extends RenderPipeline {
             scene = nextScene;
             complete = false;
             generation++;
+            METER.revoke(generation);
+            ViewCelestial.meter().beginMetering();
             encoder.clearColorTexture(field, new Vector4f());
             if (TIMING) LanternClient.LOGGER.info("GI invalidation epoch={} ns={}", generation, System.nanoTime());
+        }
+
+        boolean meter = InspectionLayer.current() == InspectionLayer.COLOR;
+        long meterStart = TIMING ? System.nanoTime() : 0;
+        if (meter) {
+            projection.mul(camera.viewRotationMatrix, CLIP_TO_WORLD).invert();
+            METER.beginSelection();
+            // One ray per 8x4 screen stratum. No readback or per-frame sample allocation.
+            for (int j = 0; j < 4; j++) for (int i = 0; i < 8; i++) {
+                RAY.set((i + 0.5f) / 4 - 1, (j + 0.5f) / 2 - 1, 0.5f, 1);
+                CLIP_TO_WORLD.transform(RAY);
+                if (RAY.w != 0) METER.select(scene, domain, camera.pos.x, camera.pos.y, camera.pos.z,
+                    RAY.x / RAY.w, RAY.y / RAY.w, RAY.z / RAY.w);
+            }
+            METER.endSelection();
         }
 
         if (pending != null && pending.isDone()) {
@@ -231,23 +260,33 @@ public final class GiTerrain extends RenderPipeline {
                     for (var band : update.bands) {
                         staging.asShortBuffer().put(band.texels());
                         TextureUpload.write(encoder, field, staging, 0, band.y() * SIZE + band.z(), ROW_WIDTH, 1);
+                        METER.accept(generation, band, SIZE, quality.finalSweep());
                     }
                     complete = solver.complete();
+                    if (complete) METER.complete(generation);
                     if (TIMING) {
                         LanternClient.LOGGER.info("GI worker epoch={} sweep={} ns={} rows={} bytes={} complete={}",
                             generation, update.sweeps, update.elapsedNs, update.bands.size(), update.bufferBytes, complete);
                     }
                 }
-            } catch (java.util.concurrent.CompletionException failure) {
-                LanternClient.LOGGER.error("Diffuse terrain calculation failed", failure.getCause());
+            } catch (RuntimeException failure) {
+                LanternClient.LOGGER.error("Diffuse terrain calculation or publication failed", failure);
                 complete = true;
                 solver = null;
                 solverScene = null;
                 solverDomain = null;
                 solverWorld = null;
+                pending = null;
+                METER.revoke(generation);
+                ViewCelestial.meter().beginMetering();
                 encoder.clearColorTexture(field, new Vector4f());
             }
             pending = null;
+        }
+        if (meter) {
+            METER.meter(generation, ViewCelestial.meter());
+            if (TIMING) LanternClient.LOGGER.info("GI meter epoch={} complete={} samples={} ns={}",
+                generation, complete, ViewCelestial.meter().acceptedSamples(), System.nanoTime() - meterStart);
         }
         if (pending == null && !complete) {
             GiScene captured = scene;
@@ -278,20 +317,33 @@ public final class GiTerrain extends RenderPipeline {
             }, WORKER);
         }
 
+        prepared = true;
+    }
+
+    public static boolean metering() { return prepared && InspectionLayer.current() == InspectionLayer.COLOR; }
+
+    public static void begin(LevelRenderState state) {
+        if (!prepared) return;
+        var camera = state.cameraRenderState;
+        var device = RenderSystem.getDevice();
+        var encoder = device.createCommandEncoder();
         try (var stack = MemoryStack.stackPush()) {
             var bytes = stack.malloc(32 + CelestialUniforms.PRIMARY_BYTES);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
                 .putFloat((float) (camera.pos.z - domain.z())).putFloat(0);
             bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(0).putInt(0);
-            CelestialUniforms.primary(bytes, ViewCelestial.state(), 1);
+            CelestialUniforms.primary(bytes, ViewCelestial.state(), ViewCelestial.gain());
             bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
                 GpuBuffer.USAGE_UNIFORM);
         }
     }
 
+    public static void end() { frame = null; prepared = false; }
+
     static void close() {
-        frame = null;
+        end();
+        METER.revoke(++generation);
         WORKER.shutdownNow();
         if (field != null) {
             fieldView.close();

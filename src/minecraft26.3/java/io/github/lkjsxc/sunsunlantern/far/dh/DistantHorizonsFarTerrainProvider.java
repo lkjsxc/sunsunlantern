@@ -26,12 +26,14 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
     private RenderParams params;
     private boolean active, fogHookVisited;
     private CelestialState celestial;
+    private float exposureGain = 1;
 
     private DistantHorizonsFarTerrainProvider() {}
 
-    @Override public int beginFrame(CelestialState celestial) {
+    @Override public int beginFrame(CelestialState celestial, float exposureGain) {
         endFrame();
         this.celestial = celestial;
+        this.exposureGain = exposureGain;
         active = Config.Client.Advanced.Debugging.rendererMode.get() != EDhApiRendererMode.DISABLED;
         return active ? HAZE | WATER : 0;
     }
@@ -56,6 +58,7 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
         out.worldToClip.set(projection).transpose().invert(out.clipToWorld);
         if (!out.clipToWorld.isFinite()) return false;
         out.celestial = celestial;
+        out.exposureGain = exposureGain;
         out.color = color;
         out.depth = depth;
         out.width = color.getWidth(0);
@@ -127,6 +130,7 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
         release();
         active = false;
         celestial = null;
+        exposureGain = 1;
         fogHookVisited = false;
         endTerrain();
     }

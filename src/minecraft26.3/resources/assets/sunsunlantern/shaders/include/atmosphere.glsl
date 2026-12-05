@@ -1,4 +1,5 @@
 #include <sunsunlantern:sun_light.glsl>
+#include <sunsunlantern:display_mapping.glsl>
 
 layout(std140) uniform LanternAtmosphere {
     mat4 AtmosphereClipToWorld;
@@ -29,7 +30,7 @@ vec3 lanternPrimaryTint() {
     return lanternSharedCelestial() ? AtmosphereBeam.rgb : lanternSunLight(AtmosphereSun.y) / lanternSunLight(AtmosphereSun.y).r;
 }
 vec3 lanternSkyDisplay(vec3 linear) {
-    return mix(12.92 * linear, 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), linear));
+    return lanternLinearToSRGB(linear);
 }
 
 float lanternDusk() {
@@ -64,8 +65,10 @@ mat3 lanternSkyPalette() {
 }
 
 vec3 lanternHorizon(vec2 rayXZ, float horizontalLength, mat3 palette) {
-    vec2 sunXZ = lanternSharedCelestial() ? AtmosphereSolar.xz : vec2(sign(AtmosphereSun.x), 0.0);
-    float towardSun = 0.5 + 0.5 * dot(rayXZ, sunXZ) / (horizontalLength * max(length(sunXZ), 0.001));
+    vec2 sunXZ = AtmosphereSolar.xz;
+    float towardSun = 0.5 + 0.5 * (lanternSharedCelestial()
+        ? dot(rayXZ, sunXZ) / (horizontalLength * max(length(sunXZ), 0.001))
+        : rayXZ.x * sign(AtmosphereSun.x) / horizontalLength);
     return mix(palette[0], palette[1], towardSun * towardSun);
 }
 

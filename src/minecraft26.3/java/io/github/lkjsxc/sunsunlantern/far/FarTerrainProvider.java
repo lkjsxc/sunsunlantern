@@ -5,7 +5,7 @@ import io.github.lkjsxc.sunsunlantern.core.CelestialState;
 /** Render-thread only. beginFrame advertises potential capabilities, acquire validates
  * the current stage and never transfers ownership of any GPU resource. */
 public interface FarTerrainProvider extends AutoCloseable {
-    int beginFrame(CelestialState celestial);
+    int beginFrame(CelestialState celestial, float exposureGain);
     boolean acquire(FarStage stage, FarFrameView out);
     void endFrame();
     @Override void close();
