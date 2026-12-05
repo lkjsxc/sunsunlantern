@@ -23,19 +23,20 @@ bool lanternGiContains(ivec3 cell, int size) {
     return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, ivec3(size)));
 }
 
-vec4 lanternGiNeighbor(ivec3 cell, int face, int size) {
+vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility) {
     if (!lanternGiContains(cell, size)) return vec4(0.0);
     ivec3 slot = lanternGiSlot(cell, size);
     int row = slot.y * size + slot.z;
     if (texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r != 1.0) return vec4(0.0);
-    vec3 incident = texelFetch(LanternRadiance, ivec2(5 * (6 * slot.x + face), row), 0).rgb;
-    return vec4(incident, any(greaterThan(incident, vec3(0.0))) ? 1.0 : 0.0);
+    vec4 incident = texelFetch(LanternRadiance, ivec2(5 * (6 * slot.x + face), row), 0);
+    if (incident.a != visibility || all(equal(incident.rgb, vec3(0.0)))) return vec4(0.0);
+    return vec4(incident.rgb, 1.0);
 }
 
-vec3 lanternGiInterpolate(vec3 incident, vec3 world, vec3 axis, ivec3 cell, int face, int size) {
-    // An exactly dark face, unpublished face or missing neighbor cannot receive
-    // light from the filter. Gather only along the same oriented surface.
-    if (all(equal(incident, vec3(0.0)))) return incident;
+vec3 lanternGiInterpolate(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int face, int size) {
+    // Keep the directional beam unfiltered. Shaded faces can borrow only from
+    // published faces with the same orientation and sky visibility.
+    if (incident.a >= 3.0 || all(equal(incident.rgb, vec3(0.0)))) return incident.rgb;
     ivec3 u = axis.x > 0.5 ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
     ivec3 v = axis.z > 0.5 ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
     vec3 center = world - vec3(cell) - 0.5;
@@ -43,12 +44,12 @@ vec3 lanternGiInterpolate(vec3 incident, vec3 world, vec3 axis, ivec3 cell, int 
     u *= delta.x < 0.0 ? -1 : 1;
     v *= delta.y < 0.0 ? -1 : 1;
     vec2 w = abs(delta);
-    vec4 sideU = lanternGiNeighbor(cell + u, face, size);
-    vec4 sideV = lanternGiNeighbor(cell + v, face, size);
-    vec3 left = mix(incident, sideV.rgb, w.y * sideV.a);
-    vec3 right = mix(incident, sideU.rgb, sideU.a);
+    vec4 sideU = lanternGiNeighbor(cell + u, face, size, incident.a);
+    vec4 sideV = lanternGiNeighbor(cell + v, face, size, incident.a);
+    vec3 left = mix(incident.rgb, sideV.rgb, w.y * sideV.a);
+    vec3 right = mix(incident.rgb, sideU.rgb, sideU.a);
     if (sideU.a * sideV.a > 0.0) {
-        vec4 diagonal = lanternGiNeighbor(cell + u + v, face, size);
+        vec4 diagonal = lanternGiNeighbor(cell + u + v, face, size, incident.a);
         right = mix(right, diagonal.rgb, w.y * diagonal.a);
     } else if (sideU.a == 0.0) {
         right = left;
@@ -92,7 +93,7 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     if (GiOptions.y == 2) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb);
     if (GiOptions.y == 3) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).rgb);
     if (GiOptions.y == 4) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).rgb);
-    if (GiOptions.y == 5) return vec3(incident.a - 1.0);
+    if (GiOptions.y == 5) return vec3(incident.a - (incident.a >= 3.0 ? 3.0 : 1.0));
 
     vec3 edge = min(world, float(size) - world);
     coverage = smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)));
@@ -102,5 +103,5 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 distanceToEye = abs(lanternGiPosition);
     float radius = max(distanceToEye.x, max(distanceToEye.y, distanceToEye.z));
     coverage *= 1.0 - smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius);
-    return reflectance * lanternGiInterpolate(incident.rgb, world, axis, cell, face, size) + emitted;
+    return reflectance * lanternGiInterpolate(incident, world, axis, cell, face, size) + emitted;
 }

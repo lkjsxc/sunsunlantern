@@ -70,7 +70,7 @@ public final class DiffuseField {
         int material, computedLevel, tracedSamples, skyHits;
         float sky;
         byte emission;
-        boolean topologyChanged;
+        boolean topologyChanged, sunlit;
 
         FaceState(Quality quality) {
             light = new float[3 * (quality.sweeps + 1)];
@@ -371,6 +371,7 @@ public final class DiffuseField {
             int slot = blockSlot + normal;
             boolean changed = ray.primary.write(current.light, 0);
             if (!reuseRadiance || changedMaterial || changed) primaryChanges.set(slot);
+            current.sunlit = ray.primary.sunlit();
             current.emission = (byte) scene.emission(blockX, blockY, blockZ);
             current.primaryVersion = epoch;
             current.computedLevel = 0;
@@ -535,8 +536,8 @@ public final class DiffuseField {
             float direct = state.light[c];
             float first = sweep == 0 ? 0 : state.light[3 + c];
             float higher = sweep < 2 ? 0 : Math.max(0, state.light[sweep * 3 + c] - first);
-            // The color pass interpolates the combined incident light. Inspection
-            // and exposure can still address each contributing layer.
+            // Only matching shaded faces can interpolate their incident light.
+            // Inspection and exposure can still address each contributing layer.
             pendingTexels[to + c] = Float.floatToFloat16(direct + first + higher);
             pendingTexels[to + 4 + c] = Float.floatToFloat16(direct);
             pendingTexels[to + 8 + c] = Float.floatToFloat16(first);
@@ -544,7 +545,9 @@ public final class DiffuseField {
             int light = Byte.toUnsignedInt(state.emission);
             pendingTexels[to + 16 + c] = Float.floatToFloat16(((light & 15) / 15.0f) * VoxelTransport.emitterTint(light >> 4, c));
         }
-        pendingTexels[to + 3] = Float.floatToFloat16(1 + state.sky);
+        // Combined radiance alpha: zero for absent faces, [1, 2] for shaded
+        // faces and [3, 4] for beam-lit faces. The offset preserves sky visibility.
+        pendingTexels[to + 3] = Float.floatToFloat16((state.sunlit ? 3 : 1) + state.sky);
         pendingTexels[to + 7] = Float.floatToFloat16(1);
     }
 

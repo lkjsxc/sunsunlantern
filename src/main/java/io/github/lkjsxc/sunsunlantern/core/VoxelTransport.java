@@ -185,6 +185,7 @@ public final class VoxelTransport {
         private double px, py, pz;
         private int nx, ny, nz;
         private float red, green, blue;
+        private boolean sunlit;
         private List<Emitter> lights;
         private List<HeldLight> held;
         private int emitter, heldEmitter;
@@ -198,9 +199,9 @@ public final class VoxelTransport {
             ny = DY[normal];
             nz = DZ[normal];
             double cosine = nx * sun.x + ny * sun.y + nz * sun.z;
-            float solar = sun.power > 0 && cosine > 0
-                && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY
-                ? (float) cosine * sun.power : 0;
+            sunlit = sun.power > 0 && cosine > 0
+                && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY;
+            float solar = sunlit ? (float) cosine * sun.power : 0;
             float sky = sun.skyPower * skyVisibility;
             red = solar * sun.red + sky * sun.skyRed;
             green = solar * sun.green + sky * sun.skyGreen;
@@ -211,6 +212,8 @@ public final class VoxelTransport {
         }
 
         boolean complete() { return emitter == lights.size() && heldEmitter == held.size(); }
+
+        boolean sunlit() { return sunlit; }
 
         void step(Scene scene, Ray ray) {
             if (emitter < lights.size()) {

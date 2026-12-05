@@ -41,6 +41,38 @@ final class VoxelTransportCacheTest {
         }
     }
 
+    @Test void publishedFacesMarkTheBeamBoundaryBeforeAndAfterConvergence() {
+        var scene = new Rooms();
+        for (var quality : Quality.values()) {
+            var field = new DiffuseField(scene, START, SUN, quality);
+            checkPublishedBoundary(field, quality, true);
+            scene.shutter(true);
+            field.restart(scene, SUN, new DirtyRegions().block(7, 12, 7).blockColumn(7, 7));
+            checkPublishedBoundary(field, quality, false);
+            scene.shutter(false);
+        }
+    }
+
+    private static void checkPublishedBoundary(DiffuseField field, Quality quality, boolean open) {
+        int bands = 0;
+        while (!field.complete()) {
+            for (var band : field.advance(quality.sliceNs)) {
+                if (band.y() != 3 || band.z() != 7) continue;
+                float shaft = visibility(band, 7);
+                float shade = visibility(band, 8);
+                assertTrue(shade >= 1 && shade <= 2);
+                assertTrue(open ? shaft >= 3 && shaft <= 4 : shaft >= 1 && shaft <= 2);
+                bands++;
+            }
+        }
+        assertEquals(quality.finalSweep() + 1, bands);
+    }
+
+    private static float visibility(DiffuseField.Band band, int x) {
+        int upwardFace = x * 6 + 1;
+        return Float.float16ToFloat(band.texels()[upwardFace * DiffuseField.LAYERS * 4 + 3]);
+    }
+
     @Test void localShutterCoalescesColumnAndPreservesUnrelatedLitRoom() {
         for (var quality : Quality.values()) {
             var scene = new Rooms();
