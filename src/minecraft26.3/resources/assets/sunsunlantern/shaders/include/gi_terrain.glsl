@@ -8,6 +8,7 @@ layout(std140) uniform LanternGi {
     vec4 GiSun;
 };
 uniform sampler2D LanternRadiance;
+uniform sampler2D LanternRadianceValid;
 
 #include <sunsunlantern:coarse_diffuse.glsl>
 
@@ -24,7 +25,11 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     int size = GiOptions.x;
     ivec3 cell = ivec3(floor(world - 0.025 * normal));
     if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ivec3(size)))) return vec3(0.0);
-    ivec2 texel = ivec2(5 * (6 * cell.x + face), cell.y * size + cell.z);
+    ivec3 origin = ivec3(GiOptions.z, GiOptions.z >> 5, GiOptions.z >> 10);
+    ivec3 slot = (origin + cell) & (size - 1);
+    int row = slot.y * size + slot.z;
+    if (texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r == 0.0) return vec3(0.0);
+    ivec2 texel = ivec2(5 * (6 * slot.x + face), row);
     vec4 direct = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0);
     if (GiOptions.y == 7) {
         // Keep mask air black, and use orientation and distance to expose overlapping blockers.

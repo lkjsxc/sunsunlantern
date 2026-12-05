@@ -1,11 +1,13 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
+import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 /** Immutable references to staged client captures. The worker never reads Minecraft state. */
 final class GiScene implements VoxelTransport.Scene {
@@ -52,9 +54,36 @@ final class GiScene implements VoxelTransport.Scene {
         return nearby == null ? new GiScene(this) : this;
     }
 
-    boolean geometryEquals(GiScene other) {
+    boolean sameCapture(GiScene other) {
         return other != null && x == other.x && y == other.y && z == other.z
             && Arrays.equals(sections, other.sections);
+    }
+
+    boolean changedKnownGeometry(GiScene other) {
+        if (other == null) return false;
+        for (int i = 0; i < sections.length; i++) {
+            var a = sections[i];
+            if (a == null) continue;
+            var b = other.section(x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH);
+            if (b != null && (a.cells() != b.cells() && !Arrays.equals(a.cells(), b.cells())
+                || a.tops() != b.tops() && !Arrays.equals(a.tops(), b.tops()))) return true;
+        }
+        return false;
+    }
+
+    boolean changedSources(GiScene other) {
+        if (other == null) return false;
+        return hasChangedSourcesIn(other) || other.hasChangedSourcesIn(this);
+    }
+
+    private boolean hasChangedSourcesIn(GiScene other) {
+        for (int i = 0; i < sections.length; i++) {
+            var a = sections[i];
+            if (a == null || a.sources().isEmpty()) continue;
+            var b = other.section(x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH);
+            if (b == null || !a.sources().equals(b.sources())) return true;
+        }
+        return false;
     }
 
     private void add(List<Emitter> lights, Source s) {
@@ -77,14 +106,36 @@ final class GiScene implements VoxelTransport.Scene {
         }
     }
 
-    boolean sameVisibility(GiScene other) {
-        if (other == null || x != other.x || y != other.y || z != other.z) return false;
+    DirtyRegions dirtySince(GiScene other) {
+        if (other == null) return DirtyRegions.all();
+        var dirty = DirtyRegions.empty();
+        compare(other, dirty);
+        if (x != other.x || y != other.y || z != other.z) other.compare(this, dirty);
+        return dirty;
+    }
+
+    private void compare(GiScene other, DirtyRegions dirty) {
         for (int i = 0; i < sections.length; i++) {
+            int sx = x + i % WIDTH, sy = y + i / (WIDTH * WIDTH), sz = z + i / WIDTH % WIDTH;
             var a = sections[i];
-            var b = other.sections[i];
-            if (a != b && (a == null || b == null || a.cells() != b.cells() || a.tops() != b.tops())) return false;
+            var b = other.section(sx, sy, sz);
+            if (a == b) continue;
+            if (a == null || b == null || !Arrays.equals(a.tops(), b.tops())) {
+                dirty.column(sx, sz);
+            } else if (a.cells() != b.cells() && !Arrays.equals(a.cells(), b.cells())) {
+                dirty.section(sx, sy, sz);
+            }
         }
-        return true;
+    }
+
+    void rememberColumns(Set<Long> columns) {
+        for (int i = 0; i < sections.length; i++) {
+            if (sections[i] != null) columns.add(columnKey(x + i % WIDTH, z + i / WIDTH % WIDTH));
+        }
+    }
+
+    static long columnKey(int x, int z) {
+        return (long) x << 32 | Integer.toUnsignedLong(z);
     }
 
     private int index(int sx, int sy, int sz) {

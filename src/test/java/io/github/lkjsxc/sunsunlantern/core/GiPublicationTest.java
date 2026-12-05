@@ -1,0 +1,128 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class GiPublicationTest {
+    private static final int SIZE = 8;
+    private static final GiPublication.Upload NO_UPLOAD = (offset, x, y, width) -> {};
+
+    @Test
+    void coalescesSunAndEmitterRevisionsWithoutRestartingTheInFlightBounce() {
+        var publication = new GiPublication(SIZE);
+        publication.domain(new Domain(0, 0, 0, SIZE));
+        var initial = publication.solve(false);
+        assertEquals(SIZE, publication.publish(initial, 0, 0, 1, 1L, NO_UPLOAD));
+
+        for (long now = 2; now < 100; now++) {
+            publication.sourceChanged(now);
+            assertSame(initial, publication.solve(false));
+            assertTrue(publication.accepts(initial));
+        }
+
+        var next = publication.solve(true);
+        assertEquals(98, next.source() - initial.source());
+        assertEquals(initial.visibility(), next.visibility());
+        assertEquals(SIZE, publication.coverage());
+        assertEquals(0, publication.publish(initial, 0, 0, 1, 100L, NO_UPLOAD));
+        assertEquals(0, publication.publish(next, 0, 0, 0, 100L, NO_UPLOAD));
+        assertEquals(SIZE, publication.publish(next, 0, 0, 1, 101L, NO_UPLOAD));
+        publication.expire(Long.MAX_VALUE / 2);
+        assertEquals(SIZE, publication.coverage());
+    }
+
+    @Test
+    void expiringOldSourceClearsItsMaskAndRejectsLateRadiance() {
+        var publication = new GiPublication(SIZE);
+        publication.domain(new Domain(0, 0, 0, SIZE));
+        var ticket = publication.solve(false);
+        publication.publish(ticket, 0, 0, 1, 1L, NO_UPLOAD);
+        publication.sourceChanged(2L);
+
+        long later = 60_000_000_000L;
+        publication.expire(later);
+        assertEquals(0, publication.coverage());
+        assertEquals(0, publication.publish(ticket, 0, 0, 1, later,
+            (offset, x, y, width) -> fail("expired light reached the texture")));
+        var mask = bytes(publication);
+        while (mask.hasRemaining()) assertEquals(0, mask.get());
+    }
+
+    @Test
+    void preservesTheExactWorldOverlapInBothDirectionsAndAlongADiagonal() {
+        assertOverlap(new Domain(3, 1, 6, SIZE), new Domain(6, 1, 6, SIZE));
+        assertOverlap(new Domain(-3, -1, -6, SIZE), new Domain(-6, -1, -6, SIZE));
+        assertOverlap(new Domain(-6, 3, -2, SIZE), new Domain(-3, 1, -5, SIZE));
+        assertOverlap(new Domain(-6, 3, -2, SIZE), new Domain(10, 1, -5, SIZE));
+    }
+
+    @Test
+    void recenterRejectsLateRowsEvenWhenTheCameraReturnsBeforeTheNextJob() {
+        var publication = new GiPublication(SIZE);
+        var start = new Domain(-4, 3, -2, SIZE);
+        publication.domain(start);
+        var old = publication.solve(false);
+        publication.publish(old, 4, 4, 1, 1L, NO_UPLOAD);
+        publication.domain(new Domain(0, 3, -2, SIZE));
+        publication.domain(start);
+        assertEquals(4, publication.coverage());
+        assertEquals(0, publication.publish(old, 4, 4, 1, 2L,
+            (offset, x, y, width) -> fail("old domain reached the texture")));
+    }
+
+    @Test
+    void shutterRevokesLightBeforeAnyClosedGeometryCanPublish() {
+        var publication = new GiPublication(SIZE);
+        publication.domain(new Domain(5, -1, -3, SIZE));
+        var open = publication.solve(false);
+        List<List<Integer>> uploads = new ArrayList<>();
+        publication.publish(open, 1, 2, 1, 1L, (offset, x, y, width) -> uploads.add(List.of(offset, x, y, width)));
+        assertEquals(List.of(List.of(0, 5, 7, 3), List.of(3, 0, 7, 5)), uploads);
+        assertEquals(SIZE, publication.coverage());
+        publication.invalidate();
+        assertEquals(0, publication.coverage());
+        var mask = bytes(publication);
+        while (mask.hasRemaining()) assertEquals(0, mask.get());
+
+        var closed = publication.solve(false);
+        assertTrue(closed.visibility() > open.visibility());
+        assertEquals(open.source(), closed.source());
+        assertEquals(0, publication.publish(open, 1, 2, 6, 2L,
+            (offset, x, y, width) -> fail("stale shutter light reached the texture")));
+        assertEquals(SIZE, publication.publish(closed, 1, 2, 0, 3L, NO_UPLOAD));
+    }
+
+    private static void assertOverlap(Domain from, Domain to) {
+        var publication = new GiPublication(SIZE);
+        publication.domain(from);
+        var ticket = publication.solve(false);
+        for (int y = 0; y < SIZE; y++) {
+            for (int z = 0; z < SIZE; z++) publication.publish(ticket, y, z, 1, 0L, NO_UPLOAD);
+        }
+        publication.domain(to);
+        var mask = bytes(publication);
+        int expectedCoverage = 0;
+        for (int y = to.y(); y < to.y() + SIZE; y++) {
+            for (int z = to.z(); z < to.z() + SIZE; z++) {
+                for (int x = to.x(); x < to.x() + SIZE; x++) {
+                    boolean expected = from.face(x, y, z, 0) >= 0;
+                    int pos = (Math.floorMod(y, SIZE) * SIZE + Math.floorMod(z, SIZE)) * SIZE + Math.floorMod(x, SIZE);
+                    assertEquals(expected, mask.get(pos) != 0, "world cell " + x + "," + y + "," + z);
+                    if (expected) expectedCoverage++;
+                }
+            }
+        }
+        assertEquals(expectedCoverage, publication.coverage());
+    }
+
+    private static ByteBuffer bytes(GiPublication publication) {
+        var mask = ByteBuffer.allocate(SIZE * SIZE * SIZE);
+        assertTrue(publication.writeMask(mask));
+        return mask;
+    }
+}

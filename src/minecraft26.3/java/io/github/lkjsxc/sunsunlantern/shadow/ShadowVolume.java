@@ -102,6 +102,11 @@ final class ShadowVolume {
         }
     }
 
+    void transportColumnChanged(ClientLevel changed, int x, int z) {
+        if (changed != level || origin == null) return;
+        for (int y = origin.y(); y < origin.y() + HEIGHT; y++) transportChanged(changed, x, y, z);
+    }
+
     SectionPos origin() {
         return origin;
     }
@@ -215,12 +220,7 @@ final class ShadowVolume {
     }
 
     void chunkChanged(ClientLevel changed, int x, int z) {
-        if (changed != level || origin == null) {
-            return;
-        }
-        for (int y = origin.y(); y < origin.y() + HEIGHT; y++) {
-            transportChanged(changed, x, y, z);
-        }
+        transportColumnChanged(changed, x, z);
     }
 
     void dirty(ClientLevel changed, int x, int y, int z) {
@@ -323,13 +323,8 @@ final class ShadowVolume {
                     int skyLight = solid ? 0 : light == null ? inherited : light.get(ox, oy, oz);
                     int index = blockIndex(ox, oy, oz);
                     if (cells != null && !empty) {
-                        if (solid) {
-                            cursor.set((x << 4) + ox, (y << 4) + oy, (z << 4) + oz);
-                            int rgb = state.getMapColor(level, cursor).calculateARGBColor(MapColor.Brightness.HIGH);
-                            cells[ox + 16 * (oz + 16 * oy)] = VoxelTransport.DIFFUSE | (rgb & 0xffffff);
-                        } else if (type == LEAVES || state.canOcclude() || !state.getFluidState().isEmpty()) {
-                            cells[ox + 16 * (oz + 16 * oy)] = VoxelTransport.BLOCKER;
-                        }
+                        cursor.set((x << 4) + ox, (y << 4) + oy, (z << 4) + oz);
+                        cells[ox + 16 * (oz + 16 * oy)] = transportMaterial(type, state, level, cursor);
                     }
                     // Non-solid entries use two material bits and four sky bits. Solids start at 64.
                     bytes[2 * index] = (byte) (type | (skyLight << 2));
@@ -353,6 +348,21 @@ final class ShadowVolume {
         }
         return new Section(bytes, columnMasks, immutableSources,
             sources.stream().anyMatch(source -> source.spill() == Spill.VERTICAL), transport);
+    }
+
+    static boolean changesTransport(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
+        var blocksHorizon = Heightmap.Types.MOTION_BLOCKING.isOpaque();
+        return blocksHorizon.test(before) != blocksHorizon.test(after)
+            || transportMaterial(material(before), before, level, pos) != transportMaterial(material(after), after, level, pos);
+    }
+
+    private static int transportMaterial(int type, BlockState state, ClientLevel level, BlockPos pos) {
+        if (type >= OPAQUE) {
+            int rgb = state.getMapColor(level, pos).calculateARGBColor(MapColor.Brightness.HIGH);
+            return VoxelTransport.DIFFUSE | (rgb & 0xffffff);
+        }
+        return type == LEAVES || state.canOcclude() || !state.getFluidState().isEmpty()
+            ? VoxelTransport.BLOCKER : VoxelTransport.AIR;
     }
 
     static int material(BlockState state) {

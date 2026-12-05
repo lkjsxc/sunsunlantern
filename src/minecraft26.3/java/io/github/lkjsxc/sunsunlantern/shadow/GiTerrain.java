@@ -19,11 +19,14 @@ import io.github.lkjsxc.sunsunlantern.InspectionLayer;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.core.GiPublication;
+import io.github.lkjsxc.sunsunlantern.core.GiPublication.Ticket;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,7 +41,6 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.material.FogType;
-import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -46,13 +48,17 @@ public final class GiTerrain extends RenderPipeline {
     public static final boolean ENABLED = Boolean.getBoolean("sunsunlantern.gi");
     public static final Identifier STOCK = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_terrain");
     public static final Identifier SODIUM = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_sodium");
-    private static final int SIZE = 32, ROW_WIDTH = SIZE * 6 * DiffuseField.LAYERS;
+    private static final int SIZE = 32, TEXELS_PER_CELL = 6 * DiffuseField.LAYERS;
+    private static final int ROW_WIDTH = SIZE * TEXELS_PER_CELL;
+    private static final GiPublication PUBLICATION = new GiPublication(SIZE);
+    private static final HashSet<Long> CAPTURED_COLUMNS = new HashSet<>();
     private static final String QUALITY_OVERRIDE = System.getProperty("sunsunlantern.giQuality", "");
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final Map<RenderPipeline, GiTerrain> VARIANTS = new IdentityHashMap<>();
     private static final BindGroupLayout LAYOUT = BindGroupLayout.builder()
         .withUniform("LanternGi", UniformType.UNIFORM_BUFFER)
         .withUniform("LanternRadiance", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("LanternRadianceValid", UniformType.COMBINED_IMAGE_SAMPLER)
         .build();
     private static final java.util.concurrent.ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
         var thread = new Thread(task, "Sunsun Lantern diffuse field");
@@ -63,27 +69,29 @@ public final class GiTerrain extends RenderPipeline {
 
     private static GpuTexture field;
     private static GpuTextureView fieldView;
+    private static GpuTexture validity;
+    private static GpuTextureView validityView;
     private static ByteBuffer staging;
+    private static ByteBuffer mask;
     private static GpuBufferSlice frame;
     private static ClientLevel world;
     private static GiScene scene;
     private static Domain domain;
     private static Sun sun;
     private static Quality quality;
-    private static long generation;
+    private static boolean geometryDirty;
     private static CompletableFuture<Update> pending;
     private static DiffuseField solver;
     private static GiScene solverScene;
-    private static Domain solverDomain;
     private static Quality solverQuality;
-    private static long solverGeneration;
+    private static Ticket solverTicket;
+    private static ClientLevel solverWorld;
     private static boolean skylitCamera;
     private static boolean loggedPipeline;
     private static boolean complete;
 
-    private record Update(long generation, DiffuseField field, GiScene snapshot, Domain bounds, Quality quality,
-                          List<DiffuseField.Band> bands,
-                          long elapsedNs, long bufferBytes, int sweeps) {}
+    private record Update(ClientLevel world, Ticket ticket, DiffuseField field, GiScene snapshot, Quality quality,
+                          List<DiffuseField.Band> bands, long elapsedNs, long rebuilds, int sweeps) {}
 
     private GiTerrain(RenderPipeline original, Identifier shader) {
         super(Identifier.fromNamespaceAndPath("sunsunlantern", "gi/" + original.getLocation().getNamespace()
@@ -123,6 +131,10 @@ public final class GiTerrain extends RenderPipeline {
         return frame != null;
     }
 
+    static void geometryChanged(ClientLevel level, int sx, int sz) {
+        if (level == world && CAPTURED_COLUMNS.contains(GiScene.columnKey(sx, sz))) geometryDirty = true;
+    }
+
     public static boolean bind(RenderPass pass, RenderPipeline original, boolean sodium) {
         if (!active() || original == null) return false;
         var variant = VARIANTS.computeIfAbsent(original, pipeline -> new GiTerrain(pipeline, sodium ? SODIUM : STOCK));
@@ -137,6 +149,7 @@ public final class GiTerrain extends RenderPipeline {
         var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         pass.setUniform("LanternGi", frame);
         pass.setUniform("LanternRadiance", fieldView, nearest);
+        pass.setUniform("LanternRadianceValid", validityView, nearest);
         return true;
     }
 
@@ -154,8 +167,10 @@ public final class GiTerrain extends RenderPipeline {
                 scene = null;
                 solver = null;
                 solverScene = null;
-                solverDomain = null;
-                generation++;
+                solverTicket = null;
+                solverWorld = null;
+                CAPTURED_COLUMNS.clear();
+                PUBLICATION.invalidate();
             }
             return;
         }
@@ -183,80 +198,147 @@ public final class GiTerrain extends RenderPipeline {
         var encoder = device.createCommandEncoder();
         if (field == null) {
             field = device.createTexture("Sunsun Lantern diffuse radiance",
-                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT,
+                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
                 GpuFormat.RGBA16_FLOAT, ROW_WIDTH, SIZE * SIZE, 1, 1);
             fieldView = device.createTextureView(field);
+            validity = device.createTexture("Sunsun Lantern radiance validity",
+                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
+                GpuFormat.R8_UNORM, SIZE, SIZE * SIZE, 1, 1);
+            validityView = device.createTextureView(validity);
             staging = MemoryUtil.memAlloc(ROW_WIDTH * 8);
+            mask = MemoryUtil.memAlloc(SIZE * SIZE * SIZE);
         }
-        if (world != level || !next.equals(domain) || !nextSun.equals(sun) || nextQuality != quality || !nextScene.geometryEquals(scene)) {
-            world = level;
-            domain = next;
-            sun = nextSun;
-            quality = nextQuality;
-            scene = nextScene;
-            complete = false;
-            generation++;
-            encoder.clearColorTexture(field, new Vector4f());
-            if (TIMING) LanternClient.LOGGER.info("GI invalidation epoch={} ns={}", generation, System.nanoTime());
+        long now = System.nanoTime();
+        boolean reset = world != level || nextQuality != quality;
+        boolean recenter = !next.equals(domain);
+        boolean changedScene = !nextScene.sameCapture(scene);
+        boolean changedSun = !nextSun.equals(sun);
+        boolean visibilityChanged = geometryDirty || changedScene && nextScene.changedKnownGeometry(scene);
+        int before = PUBLICATION.coverage();
+        if (reset || visibilityChanged) {
+            // Higher bounces can depend on donors throughout the domain. Revoke the
+            // publication when a captured column changed, including rows in other rooms.
+            PUBLICATION.invalidate();
+            CAPTURED_COLUMNS.clear();
         }
+        if (recenter) {
+            PUBLICATION.domain(next);
+            // Every retained receiver is less than one domain width from the old
+            // capture origin. Keep all columns which any such capture could have used.
+            int sx = next.x() >> 4, sz = next.z() >> 4;
+            CAPTURED_COLUMNS.removeIf(key -> Math.abs((int) (key >> 32) - sx) > 6 || Math.abs(key.intValue() - sz) > 6);
+        }
+        if (changedSun || changedScene) PUBLICATION.sourceChanged(now);
+        PUBLICATION.expire(now);
+        if (TIMING && (reset || visibilityChanged || recenter || changedSun || changedScene)) {
+            LanternClient.LOGGER.info("GI transition ns={} reset={} recenter={} geometry={} sun={} capture={} emitter={} before={} retained={}",
+                now, reset, recenter, visibilityChanged, changedSun, changedScene, changedScene && nextScene.changedSources(scene),
+                before, PUBLICATION.coverage());
+        }
+        world = level;
+        domain = next;
+        sun = nextSun;
+        quality = nextQuality;
+        scene = nextScene;
+        geometryDirty = false;
 
         if (pending != null && pending.isDone()) {
             try {
                 var update = pending.join();
-                solver = update.field;
-                solverScene = update.snapshot;
-                solverDomain = update.bounds;
-                solverQuality = update.quality;
-                solverGeneration = update.generation;
-                if (update.generation == generation) {
+                if (update.world == world) {
+                    solver = update.field;
+                    solverScene = update.snapshot;
+                    solverQuality = update.quality;
+                    solverTicket = update.ticket;
+                    solverWorld = update.world;
+                }
+                if (PUBLICATION.accepts(update.ticket)) {
+                    long uploadStart = System.nanoTime();
+                    int uploaded = 0, indirect = 0;
                     for (var band : update.bands) {
-                        staging.asShortBuffer().put(band.texels());
-                        TextureUpload.write(encoder, field, staging, 0, band.y() * SIZE + band.z(), ROW_WIDTH, 1);
+                        int cells = PUBLICATION.publish(update.ticket, band.y(), band.z(), band.sweep(), now,
+                            (offset, x, y, width) -> {
+                                int texels = width * TEXELS_PER_CELL;
+                                staging.clear();
+                                staging.asShortBuffer().put(band.texels(), offset * TEXELS_PER_CELL * 4, texels * 4);
+                                staging.limit(texels * 8);
+                                TextureUpload.write(encoder, field, staging, x * TEXELS_PER_CELL, y, texels, 1);
+                            });
+                        uploaded += cells;
+                        if (band.sweep() > 0 && cells > 0) indirect++;
                     }
                     complete = solver.complete();
                     if (TIMING) {
-                        LanternClient.LOGGER.info("GI worker epoch={} sweep={} ns={} rows={} bytes={} complete={}",
-                            generation, update.sweeps, update.elapsedNs, update.bands.size(), update.bufferBytes, complete);
+                        LanternClient.LOGGER.info("GI publish ns={} first={} covered={} cells={} uploadNs={} visibility={} source={}",
+                            System.nanoTime(), indirect, PUBLICATION.coverage(), uploaded, System.nanoTime() - uploadStart,
+                            update.ticket.visibility(), update.ticket.source());
+                        LanternClient.LOGGER.info("GI worker epoch={} sweep={} ns={} rows={} rebuilds={} complete={}",
+                            update.ticket.visibility(), update.sweeps, update.elapsedNs, update.bands.size(), update.rebuilds, complete);
                     }
+                } else if (TIMING) {
+                    LanternClient.LOGGER.info("GI discarded ns={} visibility={} source={}",
+                        now, update.ticket.visibility(), update.ticket.source());
                 }
             } catch (java.util.concurrent.CompletionException failure) {
                 LanternClient.LOGGER.error("Diffuse terrain calculation failed", failure.getCause());
-                complete = true;
+                PUBLICATION.invalidate();
+                solver = null;
+                solverScene = null;
+                solverTicket = null;
             }
             pending = null;
         }
-        if (pending == null && !complete) {
-            GiScene captured = scene;
-            Domain bounds = domain;
-            Sun lighting = sun;
-            DiffuseField previous = bounds.equals(solverDomain) && nextQuality == solverQuality ? solver : null;
-            boolean reuseVisibility = captured.sameVisibility(solverScene);
-            long previousRevision = solverGeneration;
-            long revision = generation;
-            pending = CompletableFuture.supplyAsync(() -> {
-                long start = System.nanoTime();
-                var task = previous;
-                if (task == null) {
-                    task = new DiffuseField(captured.prepare(), bounds, lighting, nextQuality);
-                } else if (previousRevision != revision) {
-                    task.restart(captured.prepare(), lighting, reuseVisibility);
-                }
-                var bands = task.advance(nextQuality.sliceNs);
-                long elapsed = System.nanoTime() - start;
-                return new Update(revision, task, captured, bounds, nextQuality, bands, elapsed, task.complete() && TIMING ? task.bufferBytes() : 0,
-                    task.completedSweeps());
-            }, WORKER);
+        if (pending == null) {
+            var ticket = PUBLICATION.solve(complete);
+            if (!complete || ticket != solverTicket) {
+                schedule(level, ticket, scene, sun, quality);
+            }
+        }
+        mask.clear();
+        if (PUBLICATION.writeMask(mask)) {
+            TextureUpload.write(encoder, validity, mask, 0, 0, SIZE, SIZE * SIZE);
         }
 
         try (var stack = MemoryStack.stackPush()) {
             var bytes = stack.malloc(48);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
                 .putFloat((float) (camera.pos.z - domain.z())).putFloat(0);
-            bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(0).putInt(0);
+            int atlasOrigin = (domain.x() & 31) | (domain.y() & 31) << 5 | (domain.z() & 31) << 10;
+            bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(atlasOrigin).putInt(0);
             bytes.putFloat((float) sun.x()).putFloat((float) sun.y()).putFloat(sun.power()).putFloat(0).flip();
             frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
                 GpuBuffer.USAGE_UNIFORM);
         }
+    }
+
+    private static void schedule(ClientLevel level, Ticket ticket, GiScene captured, Sun lighting, Quality preset) {
+        var previous = solverWorld == level && preset == solverQuality ? solver : null;
+        var priorScene = solverScene;
+        var priorTicket = solverTicket;
+        if (priorTicket != ticket) {
+            complete = false;
+            captured.rememberColumns(CAPTURED_COLUMNS);
+            if (TIMING) LanternClient.LOGGER.info("GI solve ns={} visibility={} source={}",
+                System.nanoTime(), ticket.visibility(), ticket.source());
+        }
+        pending = CompletableFuture.supplyAsync(() -> {
+            long start = System.nanoTime();
+            var task = previous;
+            GiScene prepared = priorScene;
+            if (priorTicket != ticket || task == null) {
+                prepared = captured.sameCapture(priorScene) && previous != null ? priorScene : captured.prepare();
+                if (task == null) {
+                    task = new DiffuseField(prepared, ticket.domain(), lighting, preset);
+                } else {
+                    task.recenter(prepared, ticket.domain(), lighting, captured.dirtySince(priorScene));
+                }
+            }
+            long rebuilds = task.visibilityRebuilds();
+            var bands = task.advance(Math.max(0, preset.sliceNs - (System.nanoTime() - start)));
+            long elapsed = System.nanoTime() - start;
+            return new Update(level, ticket, task, prepared, preset, bands, elapsed,
+                task.visibilityRebuilds() - rebuilds, task.completedSweeps());
+        }, WORKER);
     }
 
     static void close() {
@@ -265,8 +347,11 @@ public final class GiTerrain extends RenderPipeline {
         if (field != null) {
             fieldView.close();
             field.close();
+            validityView.close();
+            validity.close();
             field = null;
             MemoryUtil.memFree(staging);
+            MemoryUtil.memFree(mask);
         }
     }
 }

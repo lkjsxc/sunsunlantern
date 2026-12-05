@@ -1,0 +1,147 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+
+/** Render-side validity and source scheduling for a world-coordinate toroidal radiance atlas. */
+public final class GiPublication {
+    @FunctionalInterface
+    public interface Upload {
+        void write(int rowOffset, int x, int y, int width);
+    }
+
+    public record Ticket(Domain domain, long visibility, long source) {}
+
+    private static final long SOURCE_RETENTION_NS = 20_000_000_000L;
+    private final int size;
+    private final Source[] cells;
+    private Domain domain;
+    private long visibility;
+    private Source latest = new Source(0);
+    private Source solving;
+    private Ticket ticket;
+    private boolean maskDirty;
+    private int coverage;
+
+    private static final class Source {
+        final long revision;
+        long supersededAt;
+        boolean superseded;
+
+        Source(long revision) {
+            this.revision = revision;
+        }
+
+        boolean expired(long now) {
+            return superseded && now - supersededAt >= SOURCE_RETENTION_NS;
+        }
+    }
+
+    public GiPublication(int size) {
+        this.size = size;
+        cells = new Source[size * size * size];
+    }
+
+    /** Revoke the atlas before any draw after a world, quality or visibility change. */
+    public void invalidate() {
+        visibility++;
+        Arrays.fill(cells, null);
+        coverage = 0;
+        maskDirty = true;
+    }
+
+    public void domain(Domain next) {
+        if (next.size() != size) throw new IllegalArgumentException("atlas size changed");
+        if (domain != null && !domain.equals(next)) {
+            ticket = null;
+            for (int y = domain.y(); y < domain.y() + size; y++) {
+                for (int z = domain.z(); z < domain.z() + size; z++) {
+                    for (int x = domain.x(); x < domain.x() + size; x++) {
+                        if (next.face(x, y, z, 0) < 0) remove(index(x, y, z));
+                    }
+                }
+            }
+        }
+        domain = next;
+    }
+
+    public void sourceChanged(long now) {
+        latest.supersededAt = now;
+        latest.superseded = true;
+        latest = new Source(latest.revision + 1);
+    }
+
+    /** Keep one coherent solve in flight. Only an incompatible domain or visibility can interrupt it. */
+    public Ticket solve(boolean complete) {
+        if (ticket == null || ticket.visibility != visibility || !ticket.domain.equals(domain)
+            || complete && solving != latest) {
+            solving = latest;
+            ticket = new Ticket(domain, visibility, latest.revision);
+        }
+        return ticket;
+    }
+
+    public boolean accepts(Ticket result) {
+        return result == ticket && result.visibility == visibility && result.domain.equals(domain);
+    }
+
+    public void expire(long now) {
+        for (int i = 0; i < cells.length; i++) {
+            if (cells[i] != null && cells[i].expired(now)) remove(i);
+        }
+    }
+
+    public int publish(Ticket result, int y, int z, int sweep, long now, Upload upload) {
+        if (!accepts(result) || solving.expired(now)) return 0;
+        int atlasY = Math.floorMod(domain.y() + y, size) * size + Math.floorMod(domain.z() + z, size);
+        int firstX = Math.floorMod(domain.x(), size);
+        int uploaded = 0;
+        // Split at the physical end of the texture. Primary bands fill holes and
+        // leave visible bounced light until a replacement indirect band arrives.
+        for (int offset = 0; offset < size;) {
+            int atlasX = (firstX + offset) % size;
+            int slot = atlasY * size + atlasX;
+            if (sweep == 0 && cells[slot] != null) {
+                offset++;
+                continue;
+            }
+            int limit = Math.min(size - offset, size - atlasX);
+            int width = 1;
+            while (width < limit && (sweep > 0 || cells[slot + width] == null)) width++;
+            upload.write(offset, atlasX, atlasY, width);
+            for (int i = slot; i < slot + width; i++) {
+                if (cells[i] == null) {
+                    coverage++;
+                    maskDirty = true;
+                }
+                cells[i] = solving;
+            }
+            uploaded += width;
+            offset += width;
+        }
+        return uploaded;
+    }
+
+    public boolean writeMask(ByteBuffer pixels) {
+        if (!maskDirty) return false;
+        for (Source source : cells) pixels.put(source == null ? (byte) 0 : (byte) 255);
+        pixels.flip();
+        maskDirty = false;
+        return true;
+    }
+
+    public int coverage() { return coverage; }
+
+    private int index(int x, int y, int z) {
+        return (Math.floorMod(y, size) * size + Math.floorMod(z, size)) * size + Math.floorMod(x, size);
+    }
+
+    private void remove(int index) {
+        if (cells[index] != null) {
+            cells[index] = null;
+            coverage--;
+            maskDirty = true;
+        }
+    }
+}

@@ -280,10 +280,20 @@ blocks and advances six indirect sweeps with a 1.5 ms slice. Fast traces 12
 directions up to 12 blocks and advances four sweeps with a 0.75 ms slice. Every
 sweep reads the preceding sweep's radiance and skips rows without receivers.
 Use `-Dsunsunlantern.giQuality=fast` or `full` to measure the GI tiers with
-other settings held fixed. A changed
-lamp or sun can reuse those links. Geometry changes clear visible history
-immediately and rebuild the links in slices. Camera rotation needs no transport
-work and moving outside the cache's inner region recenters it.
+other settings held fixed.
+
+A world or quality change starts with an empty publication. Geometry edits in
+captured columns revoke their potentially dependent indirect light before the
+next terrain draw. The worker uses section changes to rebuild affected links.
+A camera recenter keeps the overlapping world cells in a wrapped texture and
+invalidates new cells through a separate validity texture. It needs no radiance
+copy. Camera rotation needs no transport work.
+
+Sun, rain and emitter updates coalesce while a compatible solve publishes its
+bands. Newly exposed cells can use primary light immediately. An overlapping
+cell keeps its published bounce until a replacement indirect band is ready.
+Superseded estimates expire after 20 seconds. Track first indirect light, solver
+convergence and frame intervals separately when evaluating this path.
 
 Each exposed face stores primary, first-bounce and higher-order incident
 linear RGB, sampled sky visibility and self-emission. The terrain shader

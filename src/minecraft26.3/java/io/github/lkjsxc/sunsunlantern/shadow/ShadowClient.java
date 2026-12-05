@@ -53,8 +53,10 @@ public final class ShadowClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) ->
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
-        ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) ->
-            volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
+        ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
+            volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z());
+            if (GiTerrain.ENABLED) GiTerrain.geometryChanged(level, chunk.getPos().x(), chunk.getPos().z());
+        });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             GiTerrain.close();
             ShadowRenderer.close();
@@ -113,7 +115,13 @@ public final class ShadowClient implements ClientModInitializer {
 
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
         if (instance != null && GiTerrain.ENABLED && before != after) {
-            instance.volume.transportChanged(level, pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
+            int x = pos.getX() >> 4, z = pos.getZ() >> 4;
+            if (ShadowVolume.changesTransport(level, pos, before, after)) {
+                GiTerrain.geometryChanged(level, x, z);
+                instance.volume.transportColumnChanged(level, x, z);
+            } else {
+                instance.volume.dirty(level, x, pos.getY() >> 4, z);
+            }
         }
         if (instance != null && (ShadowVolume.material(before) != ShadowVolume.material(after)
             || LanternOptions.torchLight() != TorchLightMode.OFF
