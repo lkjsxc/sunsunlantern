@@ -219,6 +219,7 @@ public final class GiTerrain extends RenderPipeline {
         boolean recenter = !next.equals(domain);
         boolean changedScene = !nextScene.sameCapture(scene);
         boolean changedSun = !nextSun.equals(sun);
+        boolean changedEmitters = changedScene && nextScene.changedSources(scene);
         boolean visibilityChanged = geometryDirty || changedScene && nextScene.changedKnownGeometry(scene);
         int before = PUBLICATION.coverage();
         if (recenter) {
@@ -234,11 +235,12 @@ public final class GiTerrain extends RenderPipeline {
             PUBLICATION.invalidate(visibilityChanged && !reset);
             CAPTURED_COLUMNS.clear();
         }
-        if (changedSun || changedScene) PUBLICATION.sourceChanged(now);
+        if (changedScene) PUBLICATION.captureChanged();
+        if (changedSun || changedEmitters) PUBLICATION.sourceChanged(now);
         PUBLICATION.expire(now);
         if (TIMING && (reset || visibilityChanged || recenter || changedSun || changedScene)) {
             LanternClient.LOGGER.info("GI transition ns={} reset={} recenter={} geometry={} sun={} capture={} emitter={} before={} retained={}",
-                now, reset, recenter, visibilityChanged, changedSun, changedScene, changedScene && nextScene.changedSources(scene),
+                now, reset, recenter, visibilityChanged, changedSun, changedScene, changedEmitters,
                 before, PUBLICATION.coverage());
         }
         world = level;
@@ -274,7 +276,7 @@ public final class GiTerrain extends RenderPipeline {
                         if (band.sweep() > 0 && cells > 0) indirect++;
                     }
                     if (update.sweeps > 0 && update.snapshot.sameCapture(scene)) {
-                        PUBLICATION.finishPrimary(update.ticket);
+                        PUBLICATION.finishPrimary(update.ticket, now);
                     }
                     complete = solver.complete();
                     if (TIMING) {

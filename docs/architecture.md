@@ -293,7 +293,8 @@ copy. Camera rotation needs no transport work.
 Sun, rain and emitter updates coalesce while a compatible solve publishes its
 bands. Newly exposed cells can use primary light immediately. An overlapping
 cell keeps its published bounce until a replacement indirect band is ready.
-Superseded estimates expire after 20 seconds. Track first indirect light, solver
+Superseded source estimates expire after 20 seconds. Newly captured terrain
+queues a refresh without aging an unchanged source. Track first indirect light, solver
 convergence and frame intervals separately when evaluating this path.
 
 Each exposed face stores primary, first-bounce and higher-order incident

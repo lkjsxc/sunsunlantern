@@ -37,6 +37,29 @@ final class GiPublicationTest {
     }
 
     @Test
+    void coalescesCaptureRefreshesWithoutAgingUnchangedLightSources() {
+        var publication = new GiPublication(SIZE);
+        publication.domain(new Domain(0, 0, 0, SIZE));
+        var first = publication.solve(false);
+        publication.publish(first, 0, 0, 1, 0L, NO_UPLOAD);
+        publication.captureChanged();
+        publication.captureChanged();
+
+        long later = 60_000_000_000L;
+        publication.expire(later);
+        assertSame(first, publication.solve(false));
+        assertEquals(SIZE, publication.coverage());
+        assertEquals(SIZE, publication.publish(first, 0, 0, 2, later, NO_UPLOAD));
+
+        var next = publication.solve(true);
+        assertNotSame(first, next);
+        assertEquals(first, next);
+        assertFalse(publication.accepts(first));
+        assertSame(next, publication.solve(true));
+        assertEquals(SIZE, publication.coverage());
+    }
+
+    @Test
     void expiringOldSourceClearsItsMaskAndRejectsLateRadiance() {
         var publication = new GiPublication(SIZE);
         publication.domain(new Domain(0, 0, 0, SIZE));
@@ -97,7 +120,7 @@ final class GiPublicationTest {
         assertEquals(SIZE, publication.publish(closed, 1, 2, 0, 3L, NO_UPLOAD));
         int row = 7 * SIZE;
         assertEquals(255, Byte.toUnsignedInt(bytes(publication).get(row)));
-        publication.finishPrimary(closed);
+        publication.finishPrimary(closed, 3L);
         assertEquals(0, bytes(publication).get(0));
     }
 

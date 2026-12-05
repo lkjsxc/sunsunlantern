@@ -23,6 +23,7 @@ public final class GiPublication {
     private Source latest = new Source(0);
     private Source solving;
     private Ticket ticket;
+    private boolean capturePending;
     private boolean maskDirty;
     private int coverage;
 
@@ -55,8 +56,8 @@ public final class GiPublication {
     }
 
     /** Primary scanned every receiver in this snapshot. Unrepresented faces may use mesh light. */
-    public void finishPrimary(Ticket result) {
-        if (accepts(result) && !revoked.isEmpty()) {
+    public void finishPrimary(Ticket result, long now) {
+        if (accepts(result) && !solving.expired(now) && !revoked.isEmpty()) {
             revoked.clear();
             maskDirty = true;
         }
@@ -84,6 +85,10 @@ public final class GiPublication {
         domain = next;
     }
 
+    public void captureChanged() {
+        capturePending = true;
+    }
+
     public void sourceChanged(long now) {
         latest.supersededAt = now;
         latest.superseded = true;
@@ -93,7 +98,8 @@ public final class GiPublication {
     /** Keep one coherent solve in flight. Only an incompatible domain or visibility can interrupt it. */
     public Ticket solve(boolean complete) {
         if (ticket == null || ticket.visibility != visibility || !ticket.domain.equals(domain)
-            || complete && solving != latest) {
+            || complete && (solving != latest || capturePending)) {
+            capturePending = false;
             solving = latest;
             ticket = new Ticket(domain, visibility, latest.revision);
         }
