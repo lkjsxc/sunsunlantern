@@ -68,9 +68,9 @@ public final class LanternOptions {
         return advancedLighting;
     }
 
-    /** The Bounced sunlight setting used by the settings screen and both lighting paths. */
+    /** Whether the saved bounce choice is on and the renderer permits either lighting path. */
     public static boolean bounceEnabled() {
-        return !shadersInstalled() && settings.bouncedSunlight();
+        return bouncePath(settings) != BouncePath.OFF;
     }
 
     /** Whether the installed renderer and current settings allow multi-bounce terrain lighting. */

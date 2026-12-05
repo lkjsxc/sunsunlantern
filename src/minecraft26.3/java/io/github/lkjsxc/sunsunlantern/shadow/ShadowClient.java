@@ -114,7 +114,7 @@ public final class ShadowClient implements ClientModInitializer {
     }
 
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
-        if (instance != null && LanternOptions.giEnabled() && before != after) {
+        if (instance != null && level.dimension() == Level.OVERWORLD && LanternOptions.giEnabled() && before != after) {
             instance.volume.transportChanged(level, pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
         }
         if (instance != null && (ShadowVolume.material(before) != ShadowVolume.material(after)
