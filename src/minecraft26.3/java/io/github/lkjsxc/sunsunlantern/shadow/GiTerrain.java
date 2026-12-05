@@ -17,6 +17,8 @@ import com.mojang.renderpearl.api.vertex.VertexFormat;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField;
+import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
@@ -44,7 +46,7 @@ public final class GiTerrain extends RenderPipeline {
     public static final Identifier STOCK = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_terrain");
     public static final Identifier SODIUM = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_sodium");
     private static final int SIZE = 32, ROW_WIDTH = SIZE * 6 * DiffuseField.LAYERS;
-    private static final long WORK_BUDGET = 1_500_000;
+    private static final String QUALITY_OVERRIDE = System.getProperty("sunsunlantern.giQuality", "");
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final Map<RenderPipeline, GiTerrain> VARIANTS = new IdentityHashMap<>();
     private static final BindGroupLayout LAYOUT = BindGroupLayout.builder()
@@ -66,18 +68,20 @@ public final class GiTerrain extends RenderPipeline {
     private static GiScene scene;
     private static Domain domain;
     private static Sun sun;
+    private static Quality quality;
     private static long generation;
     private static CompletableFuture<Update> pending;
     private static DiffuseField solver;
     private static GiScene solverScene;
     private static Domain solverDomain;
+    private static Quality solverQuality;
     private static long solverGeneration;
     private static boolean skylitCamera;
     private static boolean loggedPipeline;
     private static boolean complete;
     private static volatile Layer layer = Layer.COLOR;
 
-    private record Update(long generation, DiffuseField field, GiScene snapshot, Domain bounds,
+    private record Update(long generation, DiffuseField field, GiScene snapshot, Domain bounds, Quality quality,
                           List<DiffuseField.Band> bands,
                           long elapsedNs, long bufferBytes, int sweeps) {}
 
@@ -179,6 +183,11 @@ public final class GiTerrain extends RenderPipeline {
         double angle = Math.rint(state.skyRenderState.sunAngle * 96 / Math.PI) * Math.PI / 96;
         float brightness = Math.clamp((float) Math.cos(angle) / 0.18f, 0, 1) * state.skyRenderState.rainBrightness;
         var nextSun = new Sun(-Math.sin(angle), Math.cos(angle), 0, Math.round(brightness * 8) / 8.0f);
+        Quality nextQuality = switch (QUALITY_OVERRIDE) {
+            case "fast" -> Quality.FAST;
+            case "full" -> Quality.FULL;
+            default -> LanternOptions.fullDiffuseQuality() ? Quality.FULL : Quality.FAST;
+        };
         var nextScene = new GiScene(volume, (next.x() >> 4) - 2, (next.y() >> 4) - 1, (next.z() >> 4) - 2);
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
@@ -189,10 +198,11 @@ public final class GiTerrain extends RenderPipeline {
             fieldView = device.createTextureView(field);
             staging = MemoryUtil.memAlloc(ROW_WIDTH * 8);
         }
-        if (world != level || !next.equals(domain) || !nextSun.equals(sun) || !nextScene.geometryEquals(scene)) {
+        if (world != level || !next.equals(domain) || !nextSun.equals(sun) || nextQuality != quality || !nextScene.geometryEquals(scene)) {
             world = level;
             domain = next;
             sun = nextSun;
+            quality = nextQuality;
             scene = nextScene;
             complete = false;
             generation++;
@@ -206,6 +216,7 @@ public final class GiTerrain extends RenderPipeline {
                 solver = update.field;
                 solverScene = update.snapshot;
                 solverDomain = update.bounds;
+                solverQuality = update.quality;
                 solverGeneration = update.generation;
                 if (update.generation == generation) {
                     for (var band : update.bands) {
@@ -228,7 +239,7 @@ public final class GiTerrain extends RenderPipeline {
             GiScene captured = scene;
             Domain bounds = domain;
             Sun lighting = sun;
-            DiffuseField previous = bounds.equals(solverDomain) ? solver : null;
+            DiffuseField previous = bounds.equals(solverDomain) && nextQuality == solverQuality ? solver : null;
             boolean reuseVisibility = captured.sameVisibility(solverScene);
             long previousRevision = solverGeneration;
             long revision = generation;
@@ -236,13 +247,13 @@ public final class GiTerrain extends RenderPipeline {
                 long start = System.nanoTime();
                 var task = previous;
                 if (task == null) {
-                    task = new DiffuseField(captured.prepare(), bounds, lighting);
+                    task = new DiffuseField(captured.prepare(), bounds, lighting, nextQuality);
                 } else if (previousRevision != revision) {
                     task.restart(captured.prepare(), lighting, reuseVisibility);
                 }
-                var bands = task.advance(WORK_BUDGET);
+                var bands = task.advance(nextQuality.sliceNs);
                 long elapsed = System.nanoTime() - start;
-                return new Update(revision, task, captured, bounds, bands, elapsed, task.complete() && TIMING ? task.bufferBytes() : 0,
+                return new Update(revision, task, captured, bounds, nextQuality, bands, elapsed, task.complete() && TIMING ? task.bufferBytes() : 0,
                     task.completedSweeps());
             }, WORKER);
         }

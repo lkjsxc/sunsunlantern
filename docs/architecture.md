@@ -269,10 +269,16 @@ stock and Sodium opaque terrain. The 26.2 build retains its existing renderer.
 
 A client capture adds map-color reflectance and placed light sources to the
 staged shadow sections. The lighting worker takes immutable section references
-and advances a 32³ world-space, six-face cache. One bounded worker slice can run
-per render frame. Rays use conservative voxel visibility and stop at unknown
-geometry. The worker caches the first faces hit by 24 cosine-weighted samples
-and sweeps the cache six times using the preceding sweep's radiance. A changed
+and advances a 32³ world-space, six-face cache. Directional daylight, diffuse sky
+and placed lights inject primary illumination into the same linear RGB field
+and share material, visibility and indirect transport. One bounded worker
+slice can run per render frame. Rays use conservative voxel visibility and
+stop at unknown geometry. Full traces 24 cosine-weighted directions up to 18
+blocks and advances six indirect sweeps with a 1.5 ms slice. Fast traces 12
+directions up to 12 blocks and advances four sweeps with a 0.75 ms slice. Every
+sweep reads the preceding sweep's radiance and skips rows without receivers.
+Use `-Dsunsunlantern.giQuality=fast` or `full` to measure the GI tiers with
+other settings held fixed. A changed
 lamp or sun can reuse those links. Geometry changes clear visible history
 immediately and rebuild the links in slices. Camera rotation needs no transport
 work and moving outside the cache's inner region recenters it.

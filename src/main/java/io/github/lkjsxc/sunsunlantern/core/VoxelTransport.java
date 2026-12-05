@@ -148,9 +148,9 @@ public final class VoxelTransport {
 
     /** Project cosine-weighted local hemisphere coordinates onto one of the six faces. */
     static int gather(Scene scene, Ray ray, double x, double y, double z, int face,
-                      double u, double v, double w) {
-        if (DX[face] != 0) return ray.cast(scene, x, y, z, DX[face] * w, u, v, 18, true);
-        if (DY[face] != 0) return ray.cast(scene, x, y, z, u, DY[face] * w, v, 18, true);
-        return ray.cast(scene, x, y, z, u, v, DZ[face] * w, 18, true);
+                      double u, double v, double w, double reach) {
+        if (DX[face] != 0) return ray.cast(scene, x, y, z, DX[face] * w, u, v, reach, true);
+        if (DY[face] != 0) return ray.cast(scene, x, y, z, u, DY[face] * w, v, reach, true);
+        return ray.cast(scene, x, y, z, u, v, DZ[face] * w, reach, true);
     }
 }

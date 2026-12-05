@@ -71,6 +71,10 @@ public final class LanternOptions {
             && !(advancedLighting && Boolean.getBoolean("sunsunlantern.gi"));
     }
 
+    public static boolean fullDiffuseQuality() {
+        return settings.sunShadows();
+    }
+
     public static boolean coloredBounceEnabled() {
         return advancedLightingSupported() && bounceEnabled();
     }

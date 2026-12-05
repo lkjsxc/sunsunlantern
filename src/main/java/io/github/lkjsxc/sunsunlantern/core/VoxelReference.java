@@ -76,7 +76,7 @@ public final class VoxelReference {
             double angle = random.nextDouble(2 * Math.PI);
             double radius = Math.sqrt(radiusSquared);
             int hit = VoxelTransport.gather(scene, ray, face.px(), face.py(), face.pz(), face.normal,
-                radius * Math.cos(angle), radius * Math.sin(angle), Math.sqrt(1 - radiusSquared));
+                radius * Math.cos(angle), radius * Math.sin(angle), Math.sqrt(1 - radiusSquared), 18);
             if (!VoxelTransport.diffuse(hit)) return;
             red *= VoxelTransport.albedo(hit, 0);
             green *= VoxelTransport.albedo(hit, 1);
@@ -93,7 +93,7 @@ public final class VoxelReference {
             double angle = random.nextDouble(2 * Math.PI);
             double radius = Math.sqrt(radiusSquared);
             if (VoxelTransport.gather(scene, ray, face.px(), face.py(), face.pz(), face.normal,
-                radius * Math.cos(angle), radius * Math.sin(angle), Math.sqrt(1 - radiusSquared)) == VoxelTransport.SKY) {
+                radius * Math.cos(angle), radius * Math.sin(angle), Math.sqrt(1 - radiusSquared), 18) == VoxelTransport.SKY) {
                 visible++;
             }
         }

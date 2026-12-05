@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.VoxelReference.Face;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
@@ -108,6 +109,26 @@ final class VoxelTransportTest {
         return new Emitter(6.5, 6.65625, 7.5, power, power * 0.53f, power * 0.2f);
     }
 
+    @Test void sunlightAndTorchAddInTheSameCacheAtBothQualityTiers() throws Exception {
+        for (var quality : Quality.values()) {
+            var room = new Rooms();
+            double[] sunlight = mean(solve(room, SUN, quality), RECEIVERS);
+            room.lights = List.of(torch(false));
+            double[] torchlight = mean(solve(room, DARK, quality), RECEIVERS);
+            var mixed = solve(room, SUN, quality);
+            double[] together = mean(mixed, RECEIVERS);
+            for (int channel = 0; channel < together.length; channel++) {
+                assertEquals(sunlight[channel] + torchlight[channel], together[channel], 3e-8);
+            }
+            assertArrayEquals(new double[9], mean(mixed, WITNESS));
+            room.shutter(VoxelTransport.DIFFUSE | 0x707070);
+            mixed.restart(room, SUN, false);
+            while (!mixed.complete()) mixed.advance(quality.sliceNs);
+            assertArrayEquals(new double[9], mean(mixed, RECEIVERS));
+            assertArrayEquals(new double[9], mean(mixed, WITNESS));
+        }
+    }
+
     @Test void voxelCornerAndUnknownCellsDoNotTransmit() {
         var ray = new VoxelTransport.Ray();
         Scene scene = new Scene() {
@@ -123,8 +144,12 @@ final class VoxelTransportTest {
     }
 
     private static DiffuseField solve(Rooms room, Sun sun) {
-        var field = new DiffuseField(room, DOMAIN, sun);
-        while (!field.complete()) field.advance(1_500_000);
+        return solve(room, sun, Quality.FULL);
+    }
+
+    private static DiffuseField solve(Rooms room, Sun sun, Quality quality) {
+        var field = new DiffuseField(room, DOMAIN, sun, quality);
+        while (!field.complete()) field.advance(quality.sliceNs);
         return field;
     }
 
@@ -178,6 +203,13 @@ final class VoxelTransportTest {
                     print(condition, Integer.toString(lastSweep), calls, reference, mean(field, faces), field.bufferBytes());
                 }
             }
+            var fast = new DiffuseField(room, DOMAIN, sun, Quality.FAST);
+            int fastCalls = 0;
+            while (!fast.complete()) {
+                fast.advance(Quality.FAST.sliceNs);
+                fastCalls++;
+            }
+            print(condition, "fast-final", fastCalls, reference, mean(fast, faces), fast.bufferBytes());
             var volume = room.legacyVolume();
             byte[] legacyColor = new byte[24 * 24 * 24 * 12];
             byte[] coords = SunBounce.calculate(volume, legacyColor);

@@ -5,26 +5,41 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Ray;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 
 /** Worker-owned face cache. Each sweep gathers from a complete preceding sweep, so
  * propagation speed is independent of traversal order and camera orientation. */
 public final class DiffuseField {
     public static final int LAYERS = 5;
-    private static final int SAMPLES = 24;
-    private static final int SWEEPS = 6;
-    private static final double[][] HEMISPHERE = new double[SAMPLES][3];
+    public enum Quality {
+        FAST(12, 12, 4, 750_000),
+        FULL(24, 18, 6, 1_500_000);
 
-    static {
-        for (int i = 0; i < SAMPLES; i++) {
-            double r2 = (i + 0.5) / SAMPLES;
-            double phi = 2.399963229728653 * i;
-            HEMISPHERE[i] = new double[] {Math.sqrt(r2) * Math.cos(phi), Math.sqrt(r2) * Math.sin(phi), Math.sqrt(1 - r2)};
+        private final double[][] hemisphere;
+        private final int reach;
+        private final int sweeps;
+        public final long sliceNs;
+
+        Quality(int samples, int reach, int sweeps, long sliceNs) {
+            this.reach = reach;
+            this.sweeps = sweeps;
+            this.sliceNs = sliceNs;
+            hemisphere = new double[samples][3];
+            for (int i = 0; i < samples; i++) {
+                double r2 = (i + 0.5) / samples;
+                double phi = 2.399963229728653 * i;
+                hemisphere[i] = new double[] {
+                    Math.sqrt(r2) * Math.cos(phi), Math.sqrt(r2) * Math.sin(phi), Math.sqrt(1 - r2)
+                };
+            }
         }
     }
 
     private Scene scene;
     private final Domain domain;
+    private final Quality quality;
+    private final BitSet activeRows = new BitSet();
     private Sun sun;
     private final Ray ray = new Ray();
     private final float[] direct;
@@ -44,8 +59,13 @@ public final class DiffuseField {
     public record Band(int y, int z, int sweep, short[] texels) {}
 
     public DiffuseField(Scene scene, Domain domain, Sun sun) {
+        this(scene, domain, sun, Quality.FULL);
+    }
+
+    public DiffuseField(Scene scene, Domain domain, Sun sun, Quality quality) {
         this.scene = scene;
         this.domain = domain;
+        this.quality = quality;
         this.sun = sun;
         facesPerRow = domain.size() * 6;
         faceCount = facesPerRow * domain.size() * domain.size();
@@ -64,12 +84,13 @@ public final class DiffuseField {
         this.scene = scene;
         this.sun = sun;
         reuseVisibility = sameGeometry && sweep > 0;
+        if (!reuseVisibility) activeRows.clear();
         sweep = 0;
         face = 0;
     }
 
     public boolean complete() {
-        return sweep > SWEEPS;
+        return sweep > quality.sweeps;
     }
 
     /** Bound wall-clock work between faces and publish at most eight short texture rows per call. */
@@ -77,6 +98,14 @@ public final class DiffuseField {
         long end = System.nanoTime() + budgetNs;
         List<Band> bands = new ArrayList<>(8);
         while (!complete() && bands.size() < 8) {
+            if (sweep > 0 && face % facesPerRow == 0) {
+                int row = activeRows.nextSetBit(face / facesPerRow);
+                if (row < 0) {
+                    finishSweep();
+                    break;
+                }
+                face = row * facesPerRow;
+            }
             int index = face++;
             if (sweep == 0) {
                 initialize(index);
@@ -85,18 +114,12 @@ public final class DiffuseField {
             }
             if (face % facesPerRow == 0) {
                 int row = index / facesPerRow;
-                if (rowHasSurface(row)) {
+                if (activeRows.get(row)) {
                     bands.add(encode(row));
                 }
             }
             if (face == faceCount) {
-                face = 0;
-                sweep++;
-                if (sweep > 1) {
-                    var old = previous;
-                    previous = next;
-                    next = old;
-                }
+                finishSweep();
                 break;
             }
             if (System.nanoTime() >= end) break;
@@ -104,12 +127,14 @@ public final class DiffuseField {
         return bands;
     }
 
-    private boolean rowHasSurface(int row) {
-        int start = row * facesPerRow;
-        for (int index = start; index < start + facesPerRow; index++) {
-            if (material[index] != 0) return true;
+    private void finishSweep() {
+        face = 0;
+        sweep++;
+        if (sweep > 1) {
+            var old = previous;
+            previous = next;
+            next = old;
         }
-        return false;
     }
 
     private void initialize(int index) {
@@ -135,6 +160,7 @@ public final class DiffuseField {
             return;
         }
 
+        activeRows.set(index / facesPerRow);
         double px = VoxelTransport.point(x, VoxelTransport.DX[normal]);
         double py = VoxelTransport.point(y, VoxelTransport.DY[normal]);
         double pz = VoxelTransport.point(z, VoxelTransport.DZ[normal]);
@@ -147,17 +173,17 @@ public final class DiffuseField {
 
     private void traceLinks(int index, int normal, double px, double py, double pz) {
         int[] receivers = links[index];
-        if (receivers == null) receivers = new int[SAMPLES];
+        if (receivers == null) receivers = new int[quality.hemisphere.length];
         int open = 0;
-        for (int i = 0; i < SAMPLES; i++) {
-            var sample = HEMISPHERE[i];
-            int result = VoxelTransport.gather(scene, ray, px, py, pz, normal, sample[0], sample[1], sample[2]);
+        for (int i = 0; i < receivers.length; i++) {
+            var sample = quality.hemisphere[i];
+            int result = VoxelTransport.gather(scene, ray, px, py, pz, normal, sample[0], sample[1], sample[2], quality.reach);
             if (result == VoxelTransport.SKY) open++;
             receivers[i] = VoxelTransport.diffuse(result)
                 ? domain.face(ray.x, ray.y, ray.z, ray.normal) : VoxelTransport.OCCLUDED;
         }
         links[index] = receivers;
-        sky[index] = (float) open / SAMPLES;
+        sky[index] = (float) open / receivers.length;
     }
 
     private void gather(int index) {
@@ -171,9 +197,9 @@ public final class DiffuseField {
             blue += VoxelTransport.albedo(surface, 2) * (direct[from + 2] + previous[from + 2]);
         }
         int to = 3 * index;
-        next[to] = red / SAMPLES;
-        next[to + 1] = green / SAMPLES;
-        next[to + 2] = blue / SAMPLES;
+        next[to] = red / links[index].length;
+        next[to + 1] = green / links[index].length;
+        next[to + 2] = blue / links[index].length;
         if (sweep == 1) {
             System.arraycopy(next, to, first, to, 3);
         }
@@ -221,7 +247,7 @@ public final class DiffuseField {
     public long bufferBytes() {
         long base = (long) faceCount * (14 * Float.BYTES + Integer.BYTES + Byte.BYTES);
         for (var receiver : links) {
-            if (receiver != null) base += 16 + SAMPLES * Integer.BYTES;
+            if (receiver != null) base += 16 + receiver.length * Integer.BYTES;
         }
         return base;
     }
