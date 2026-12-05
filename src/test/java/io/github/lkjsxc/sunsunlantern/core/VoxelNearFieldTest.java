@@ -1,0 +1,168 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static io.github.lkjsxc.sunsunlantern.core.VoxelTransportPacing.*;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import org.junit.jupiter.api.Test;
+import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.core.VoxelReference.Face;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+
+final class VoxelNearFieldTest {
+    private static final Sun DARK = new Sun(0, 1, 0, 0);
+    private static final double[] BLACK = new double[9];
+
+    private static void finish(DiffuseField field, Quality quality) {
+        int calls = 0;
+        while (!field.complete()) {
+            assertTrue(field.advance(quality.sliceNs).size() <= 8);
+            assertTrue(++calls < 25000);
+        }
+    }
+
+    private static DiffuseField solve(Rooms scene, Sun sun, Quality quality) {
+        var field = new DiffuseField(scene, START, sun, quality);
+        finish(field, quality);
+        return field;
+    }
+
+    private static double[] patch(DiffuseField field, List<Face> faces) {
+        var rgb = new double[9];
+        for (var f : faces) {
+            var value = field.incident(f.x(), f.y(), f.z(), f.normal());
+            for (int c = 0; c < 9; c++) rgb[c] += value[c] / (double) faces.size();
+        }
+        return rgb;
+    }
+
+    private static double error(double[] actual, double[] expected) {
+        double delta = 0, energy = 0;
+        for (int c = 0; c < 9; c++) {
+            delta += Math.pow(actual[c] - expected[c], 2);
+            energy += expected[c] * expected[c];
+        }
+        return Math.sqrt(delta / energy);
+    }
+
+    private static void reference(String name, Quality quality, double[] got,
+                                  VoxelReference.Patch expected, double tolerance) {
+        double relative = error(got, expected.incident());
+        System.out.printf(Locale.ROOT, "%s %s relative %.9f reference convergence %.9f samples %d actual %s reference %s%n",
+            quality, name, relative, expected.relativeChange(), expected.samples(), Arrays.toString(got),
+            Arrays.toString(expected.incident()));
+        assertTrue(expected.relativeChange() < 0.02, "reference did not converge");
+        assertTrue(relative < tolerance, "near field vector error " + relative);
+    }
+
+    @Test void classificationIsSelectiveAndTracksNeighborSectionEdits() {
+        for (var quality : Quality.values()) {
+            var scene = new Rooms();
+            // Isolated top face just before a section boundary: no receiver-side obstacle.
+            scene.set(15, 16, 16, WALL);
+            var field = solve(scene, SUN, quality);
+            int ordinary = field.visibilitySamples(15, 16, 16, 1);
+            assertEquals(quality == Quality.FAST ? 12 : 24, ordinary);
+            long old = field.visibilityVersion(15, 16, 16, 1);
+            scene.set(17, 17, 16, WALL); // two-voxel tangent, across section boundary
+            field.restart(scene, SUN, new DirtyRegions().block(17, 17, 16));
+            finish(field, quality);
+            int near = field.visibilitySamples(15, 16, 16, 1);
+            assertTrue(near > ordinary);
+            assertTrue(field.visibilityVersion(15, 16, 16, 1) > old);
+            scene.set(16, 17, 16, WALL); // one-voxel tangent
+            field.restart(scene, SUN, new DirtyRegions().block(16, 17, 16));
+            finish(field, quality);
+            int corner = field.visibilitySamples(15, 16, 16, 1);
+            assertTrue(corner >= near && corner <= 60);
+            assertArrayEquals(solve(scene, SUN, quality).incident(15, 16, 16, 1),
+                field.incident(15, 16, 16, 1));
+            long rays = field.visibilityRays(), rebuilds = field.visibilityRebuilds();
+            field.restart(scene, TILTED, DirtyRegions.empty());
+            finish(field, quality);
+            assertEquals(rays, field.visibilityRays());
+            assertEquals(rebuilds, field.visibilityRebuilds());
+            scene.set(16, 17, 16, VoxelTransport.AIR);
+            scene.set(17, 17, 16, VoxelTransport.AIR);
+            field.restart(scene, TILTED, new DirtyRegions().block(16, 17, 16).block(17, 17, 16));
+            finish(field, quality);
+            assertEquals(ordinary, field.visibilitySamples(15, 16, 16, 1));
+            assertArrayEquals(solve(scene, TILTED, quality).incident(15, 16, 16, 1),
+                field.incident(15, 16, 16, 1));
+            System.out.printf("%s ordinary/near/corner angular samples %d/%d/%d%n", quality, ordinary, near, corner);
+        }
+    }
+
+    @Test void oneVoxelRoofApertureClosesWithoutLeakOrStaleBounce() {
+        var scene = new Rooms();
+        // A one-air-voxel ceiling passage directly above the floor. Remove the
+        // original high roof so sky samples through this slit are not dominated
+        // by a second, unrelated long-range rare-event aperture.
+        for (int x = 4; x <= 11; x++) for (int z = 4; z <= 11; z++) {
+            scene.set(x, 12, z, VoxelTransport.AIR);
+            scene.set(x, 5, z, WALL);
+        }
+        scene.set(7, 5, 7, VoxelTransport.AIR);
+        var lit = List.of(new Face(7, 3, 7, 1));
+        var around = List.of(new Face(6, 3, 7, 1), new Face(8, 3, 7, 1),
+            new Face(7, 3, 6, 1), new Face(7, 3, 8, 1));
+        var reference = new VoxelReference(scene, SUN).converge(around, 65_536);
+        for (var quality : Quality.values()) {
+            var field = solve(scene, SUN, quality);
+            double[] open = patch(field, around);
+            assertTrue(patch(field, lit)[0] > 0.9);
+            // The four neighboring floor faces face the ceiling across one air cell.
+            for (var f : around) {
+                assertEquals(quality == Quality.FAST ? 36 : 60,
+                    field.visibilitySamples(f.x(), f.y(), f.z(), f.normal()));
+            }
+            assertTrue(Arrays.stream(open).allMatch(v -> Double.isFinite(v) && v >= 0));
+            assertTrue(open[3] + open[6] > 0);
+            reference("one-voxel-aperture", quality, open, reference, quality == Quality.FAST ? 0.15 : 0.05);
+            scene.set(7, 5, 7, WALL);
+            field.restart(scene, SUN, new DirtyRegions().blockColumn(7, 7));
+            // No old generation's possibly lit face may be observed before recompute.
+            assertArrayEquals(BLACK, patch(field, around));
+            finish(field, quality);
+            assertArrayEquals(BLACK, patch(field, lit));
+            assertArrayEquals(BLACK, patch(field, around));
+            scene.set(7, 5, 7, VoxelTransport.AIR);
+            field.restart(scene, SUN, new DirtyRegions().blockColumn(7, 7));
+            finish(field, quality);
+            assertArrayEquals(open, patch(field, around));
+        }
+    }
+
+    @Test void redWallBounceAroundOneBlockDividerAndSealedCorner() {
+        var scene = new Rooms();
+        scene.shutter(true);
+        // Full-height single-voxel divider; two-block passage at the far end.
+        for (int y = 4; y <= 11; y++) for (int z = 4; z <= 9; z++) scene.set(7, y, z, WALL);
+        for (int y = 4; y <= 8; y++) for (int x = 5; x <= 6; x++)
+            scene.set(x, y, 12, VoxelTransport.DIFFUSE | 0xff2020);
+        scene.lights(List.of(new Emitter(5.5, 5.5, 7.5, 1.4f, 1.4f, 1.4f)));
+        var receivers = List.of(new Face(8, 3, 7, 1), new Face(8, 3, 8, 1),
+            new Face(9, 3, 7, 1), new Face(9, 3, 8, 1));
+        var ref = new VoxelReference(scene, DARK).converge(receivers, 65_536);
+        for (var quality : Quality.values()) {
+            var field = solve(scene, DARK, quality);
+            var open = patch(field, receivers);
+            assertArrayEquals(new double[3], Arrays.copyOf(open, 3));
+            assertTrue(open[3] + open[6] > open[4] + open[7]);
+            assertTrue(open[6] > 0);
+            reference("red-wall-divider", quality, open, ref, quality == Quality.FAST ? 0.25 : 0.20);
+            for (int y = 4; y <= 11; y++) for (int z = 10; z <= 11; z++) scene.set(7, y, z, WALL);
+            field.restart(scene, DARK, new DirtyRegions().blockColumn(7, 10).blockColumn(7, 11));
+            finish(field, quality);
+            assertArrayEquals(BLACK, patch(field, receivers));
+            for (int y = 4; y <= 11; y++) for (int z = 10; z <= 11; z++)
+                scene.set(7, y, z, VoxelTransport.AIR);
+            field.restart(scene, DARK, new DirtyRegions().blockColumn(7, 10).blockColumn(7, 11));
+            finish(field, quality);
+            assertArrayEquals(open, patch(field, receivers));
+        }
+    }
+}
