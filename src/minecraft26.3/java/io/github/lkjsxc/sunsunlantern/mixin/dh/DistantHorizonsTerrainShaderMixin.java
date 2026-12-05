@@ -23,7 +23,14 @@ abstract class DistantHorizonsTerrainShaderMixin {
         if (source == null) return;
         if (opaque) {
             if (!vertex) {
-                callback.setReturnValue(source);
+                String tile = "clamp(fragColor.rgb * (tile.rgb * 2.0), 0.0, 1.0)";
+                String noise = "if (uNoiseEnabled";
+                if (!source.contains(tile) || !source.contains(noise)) return;
+                callback.setReturnValue(source.replace("void main()", """
+                    #include <sunsunlantern:atmosphere.glsl>
+                    void main()""")
+                    .replace(tile, "fragColor.rgb * (tile.rgb * 2.0)")
+                    .replace(noise, "fragColor.rgb = lanternDisplay(fragColor.rgb, AtmosphereBeam.w);\n    " + noise));
             } else if (source.contains("vertexColor *= vColor;")) {
                 // LodQuadBuilder.putVertex packs sky | (block << 4). The two names
                 // in the Blaze3D vertex shader describe lightmap axes in reverse.
@@ -33,8 +40,8 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     #include <sunsunlantern:dh_normal.glsl>
                     void main()""").replace("vertexColor *= vColor;", """
                         vertexColor *= vColor;
-                        vertexColor.rgb = lanternDisplay(lanternCoarseLinear(vColor.rgb, vertexColor.rgb, dhNormal(irisNormal),
-                            vec2(float(lights >> 4u), float(lights & 15u)) / 15.0, AtmospherePrimary, AtmosphereBeam.rgb, AtmosphereSkyLight), AtmosphereBeam.w);"""));
+                        vertexColor.rgb = lanternCoarseLinear(vColor.rgb, vertexColor.rgb, dhNormal(irisNormal),
+                            vec2(float(lights >> 4u), float(lights & 15u)) / 15.0, AtmospherePrimary, AtmosphereBeam.rgb, AtmosphereSkyLight);"""));
             }
             return;
         }

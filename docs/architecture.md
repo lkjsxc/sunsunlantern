@@ -348,3 +348,49 @@ Voxy has no Lantern far attachment adapter.
 The fog diagnostic is available independently of GI through
 `/lanterntransport fog`. Without GI it isolates Lantern's atmospheric scatter
 on daytime terrain. With GI the near mesh can also display its native fog.
+
+### Shared per-view lighting and provider contract (26.3 GI bridge)
+
+The experimental diffuse route is admitted only when the JVM GI flag and the
+user's bounce setting are both enabled on the supported renderer. Off retains
+native/legacy routing; Fast and Full select solver quality, not a different
+coarse optical model. The frame owner freezes one celestial sample and one
+camera exposure gain before submitting the near/far frame. The asynchronous
+transport uses the hysteresis-quantized celestial key, not a second time model.
+Source changes restart primary radiance without discarding certified links;
+capture/domain/quality/world changes invalidate the atlas generation.
+
+A LOD adapter implements `FarTerrainProvider` and returns only stage-certified
+capabilities. Provider discovery is isolated in `FarProviderDiscovery`. An
+adapter (including a future Voxy adapter) must:
+
+- Borrow the exact `CelestialState` and exposure gain in `beginFrame`; copy the
+  identity and scalar into its `FarFrameView` on acquisition. Do not retain a
+  borrowed frame or GPU view after the hook, or evaluate time independently.
+- Report color/depth only when valid, single-layer, matching size/viewport,
+  with declared clip-depth range, clear depth, inverse projection and straight
+  or premultiplied alpha. Certify composition order, fog ownership and fade
+  separately. Decline replacement if the stage cannot guarantee these.
+- Feed mesh albedo, normal, block/sky light to `lanternCoarseLinear` using the
+  shared primary/beam/sky UBO. `DiffuseShaderDefines` supplies the same local
+  edge taper (3 blocks) and camera-relative full/far radii (0.25/0.5 domain
+  size). Use native LOD fade and distance-dependent material detail; no far
+  hemisphere tracing or unsupported occlusion assumptions. Native block-light
+  color is an SDR-derived proxy, not recovered HDR radiance.
+- Expose only the supported manual-display SDR path (RGBA8_UNORM, one color
+  target). Map once after linear diffuse composition, not on each light or
+  reflected pixel. Near terrain blends local and coarse radiance before the
+  operator; DH passes coarse linear radiance through its existing tile-ratio
+  modulation before the fragment mapping and native display-space noise.
+- Offer an opaque snapshot and trustworthy water surface/mask only when
+  available before transparency. Use the same atmosphere/water optical
+  helpers; don't re-expose copied SDR colors. Preserve coverage/depth and
+  native fog if acquisition fails. Do not advertise final-depth/underwater
+  support without an explicit compatible path.
+
+The current main and DH color targets are display-code UNORM. The exposure
+bridge maps the diffuse routes only. Sky, cloud, wet-ground, haze, native
+entities, water and transparency are still composed in the existing SDR
+pipeline. A scene-linear world target and final display resolve before HUD
+would be required for full exposure parity. The provider contract is not a
+claim that a second LOD adapter or this HDR migration has been implemented.

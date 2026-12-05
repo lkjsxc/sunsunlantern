@@ -84,7 +84,7 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
         endTerrain();
         if (!active || UnderwaterRenderer.active()) return;
         if (opaque) {
-            if (GiTerrain.ENABLED) DistantTerrainPipelines.prepareOpaque();
+            if (celestial != null && GiTerrain.requested()) DistantTerrainPipelines.prepareOpaque();
             return;
         }
         if (!WaterRenderer.eligible()) return;

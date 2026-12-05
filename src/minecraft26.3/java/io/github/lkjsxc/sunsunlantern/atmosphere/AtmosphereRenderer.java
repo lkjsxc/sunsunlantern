@@ -109,7 +109,7 @@ public final class AtmosphereRenderer {
         var camera = state.cameraRenderState;
         boolean waterSurface = UnderwaterRenderer.replacesSurface();
         boolean skyEnabled = LanternOptions.skyEnabled() && drawSky && !waterSurface;
-        boolean needsSkyFrame = GiTerrain.ENABLED || LanternOptions.water() != WaterMode.OFF
+        boolean needsSkyFrame = ViewCelestial.bridged() || LanternOptions.water() != WaterMode.OFF
             || ShadowClient.wetness(state.worldPartialTicks) > 0.0f;
         if ((!skyEnabled && !needsSkyFrame)
             || mc.level == null || mc.level.dimension() != Level.OVERWORLD
@@ -217,8 +217,14 @@ public final class AtmosphereRenderer {
         }
     }
 
+    /** Borrowed lighting must belong to this exact view, including the frozen gain. */
+    public static boolean matchesFrame(FarFrameView view) {
+        return nearFrame != null && view.celestial == (ViewCelestial.bridged() ? ViewCelestial.state() : null)
+            && view.exposureGain == ViewCelestial.gain();
+    }
+
     public static boolean drawFarHaze(FarFrameView view) {
-        if (!active() || (ViewCelestial.bridged() && (view.celestial != ViewCelestial.state() || view.exposureGain != ViewCelestial.gain())) || view.alreadyFogged || !FarOptics.canHaze(view.caps, view.alpha, volumeOrigin != null)) return false;
+        if (!active() || !matchesFrame(view) || view.alreadyFogged || !FarOptics.canHaze(view.caps, view.alpha, volumeOrigin != null)) return false;
         boolean inspection = InspectionLayer.current() == InspectionLayer.FOG;
         boolean premultiplied = view.alpha == FarOptics.Alpha.PREMULTIPLIED;
         var pipeline = inspection ? (premultiplied ? PREMULTIPLIED_INSPECTION : FOG_INSPECTION)

@@ -18,7 +18,7 @@ public final class ViewCelestial {
 
     public static void begin(LevelRenderState state, ViewExposure viewExposure) {
         var level = Minecraft.getInstance().level;
-        active = GiTerrain.ENABLED && level != null && level.dimension() == Level.OVERWORLD;
+        active = GiTerrain.requested() && level != null && level.dimension() == Level.OVERWORLD;
         exposure = viewExposure;
         var camera = state.cameraRenderState;
         exposure.begin(level, active && camera.fogType == FogType.NONE && !state.renderWireframeTerrain,
@@ -31,7 +31,7 @@ public final class ViewCelestial {
     }
 
     public static boolean active() { return active; }
-    public static boolean bridged() { return active && GiTerrain.ENABLED; }
+    public static boolean bridged() { return active; }
     public static CelestialState state() {
         if (!active) throw new IllegalStateException("No Overworld view");
         return FRAME;

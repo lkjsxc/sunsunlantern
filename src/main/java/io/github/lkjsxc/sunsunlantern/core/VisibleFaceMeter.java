@@ -44,11 +44,12 @@ public final class VisibleFaceMeter {
         if (!(length > 0) || !Double.isFinite(length)) return;
         dx /= length; dy /= length; dz /= length;
         // Fully weighted near coverage only; skip edge/transition pixels.
-        int material = ray.cast(scene, x, y, z, dx, dy, dz, domain.size() * 0.25, false);
+        int material = ray.cast(scene, x, y, z, dx, dy, dz, domain.size() * FarOptics.FULL_RADIUS, false);
         if (!VoxelTransport.diffuse(material)) return;
         int lx = ray.x - domain.x(), ly = ray.y - domain.y(), lz = ray.z - domain.z();
         int size = domain.size();
-        if (lx < 3 || ly < 3 || lz < 3 || lx >= size-3 || ly >= size-3 || lz >= size-3) return;
+        if (lx < FarOptics.EDGE_BLOCKS || ly < FarOptics.EDGE_BLOCKS || lz < FarOptics.EDGE_BLOCKS
+            || lx >= size-FarOptics.EDGE_BLOCKS || ly >= size-FarOptics.EDGE_BLOCKS || lz >= size-FarOptics.EDGE_BLOCKS) return;
         if (!VoxelTransport.exposed(scene, ray.x, ray.y, ray.z, ray.normal)) return;
         int row = ly * size + lz, face = 6 * lx + ray.normal;
         for (int i = 0; i < count; i++) if (rows[i] == row && faces[i] == face) return;

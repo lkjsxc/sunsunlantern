@@ -24,6 +24,7 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import io.github.lkjsxc.sunsunlantern.core.GiFramePolicy;
 import io.github.lkjsxc.sunsunlantern.core.VisibleFaceMeter;
+import io.github.lkjsxc.sunsunlantern.core.FarOptics;
 import org.joml.Matrix4f;
 import io.github.lkjsxc.sunsunlantern.core.CelestialGiKey;
 import io.github.lkjsxc.sunsunlantern.core.CelestialUniforms;
@@ -122,6 +123,17 @@ public final class GiTerrain extends RenderPipeline {
         }
     }
 
+    public static FarOptics.DiffuseTier tier() {
+        boolean full = switch (QUALITY_OVERRIDE) {
+            case "fast" -> false;
+            case "full" -> true;
+            default -> LanternOptions.fullDiffuseQuality();
+        };
+        return FarOptics.tier(ENABLED, LanternOptions.diffuseRequested(), full);
+    }
+
+    public static boolean requested() { return tier() != FarOptics.DiffuseTier.OFF; }
+
     public static boolean inspecting() {
         return InspectionLayer.current() == InspectionLayer.FOG || active() && InspectionLayer.current() != InspectionLayer.COLOR;
     }
@@ -135,7 +147,7 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original, boolean sodium) {
-        if (!active() || original == null) return false;
+        if (!active() || original == null || !DiffuseShaderDefines.sdrTarget(original)) return false;
         var variant = VARIANTS.computeIfAbsent(original, pipeline -> new GiTerrain(pipeline, sodium ? SODIUM : STOCK));
         var compiled = RenderSystem.getCompiledPipelineNullable(variant);
         if (compiled == null) return false;
@@ -155,6 +167,15 @@ public final class GiTerrain extends RenderPipeline {
         frame = null;
         prepared = false;
         if (!ENABLED) return;
+        if (!requested()) {
+            if (domain != null) {
+                generation++;
+                METER.revoke(generation);
+                domain = null;
+                complete = false;
+            }
+            return;
+        }
         var level = Minecraft.getInstance().level;
         var volume = ShadowClient.activeVolume();
         if (!ViewCelestial.active() || level == null || level.dimension() != Level.OVERWORLD || volume == null
@@ -193,11 +214,7 @@ public final class GiTerrain extends RenderPipeline {
         if (level != world) celestialKey = new CelestialGiKey();
         celestialKey.update(ViewCelestial.state());
         var nextSun = celestialKey.transport();
-        Quality nextQuality = switch (QUALITY_OVERRIDE) {
-            case "fast" -> Quality.FAST;
-            case "full" -> Quality.FULL;
-            default -> LanternOptions.fullDiffuseQuality() ? Quality.FULL : Quality.FAST;
-        };
+        Quality nextQuality = tier() == FarOptics.DiffuseTier.FULL ? Quality.FULL : Quality.FAST;
         var held = ShadowClient.heldLights().snapshot(Minecraft.getInstance().player, state.worldPartialTicks);
         var nextScene = GiScene.capture(volume, (next.x() >> 4) - 2, (next.y() >> 4) - 1, (next.z() >> 4) - 2,
             level == world ? scene : null, held);
