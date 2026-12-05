@@ -75,26 +75,40 @@ public final class VoxelTransport {
      * geometry, partial blocks and media are absorbing. Edge/corner contacts are blocked. */
     static final class Ray {
         int x, y, z, normal;
+        long casts;
+        SectionDependencies.Mask dependencies;
+        final Primary primary = new Primary();
+
+        private int cell(Scene scene, int x, int y, int z) {
+            if (dependencies != null) dependencies.visit(x, y, z);
+            return scene.cell(x, y, z);
+        }
+
+        private boolean openSky(Scene scene, int x, int y, int z) {
+            if (dependencies != null) dependencies.visit(x, y, z);
+            return scene.openSky(x, y, z);
+        }
 
         int cast(Scene scene, double ox, double oy, double oz,
                  double dx, double dy, double dz, double end, boolean sky) {
+            casts++;
             int cx = (int) Math.floor(ox), cy = (int) Math.floor(oy), cz = (int) Math.floor(oz);
             int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1, sz = dz < 0 ? -1 : 1;
             double tx = dx == 0 ? Double.POSITIVE_INFINITY : (cx + (sx > 0 ? 1 : 0) - ox) / dx;
             double ty = dy == 0 ? Double.POSITIVE_INFINITY : (cy + (sy > 0 ? 1 : 0) - oy) / dy;
             double tz = dz == 0 ? Double.POSITIVE_INFINITY : (cz + (sz > 0 ? 1 : 0) - oz) / dz;
             double ix = 1 / Math.abs(dx), iy = 1 / Math.abs(dy), iz = 1 / Math.abs(dz);
-            int material = scene.cell(cx, cy, cz);
+            int material = cell(scene, cx, cy, cz);
             if (material != AIR) return OCCLUDED;
             while (true) {
                 double t = Math.min(tx, Math.min(ty, tz));
                 if (t >= end) {
-                    return sky ? (dy > 0 && scene.openSky(cx, cy, cz) ? SKY : OCCLUDED) : AIR;
+                    return sky ? (dy > 0 && openSky(scene, cx, cy, cz) ? SKY : OCCLUDED) : AIR;
                 }
                 boolean crossX = tx <= t + 1e-10, crossY = ty <= t + 1e-10, crossZ = tz <= t + 1e-10;
                 int mask = (crossX ? 1 : 0) | (crossY ? 2 : 0) | (crossZ ? 4 : 0);
                 for (int side = (mask - 1) & mask; side > 0; side = (side - 1) & mask) {
-                    if (scene.cell(cx + ((side & 1) != 0 ? sx : 0),
+                    if (cell(scene, cx + ((side & 1) != 0 ? sx : 0),
                                    cy + ((side & 2) != 0 ? sy : 0),
                                    cz + ((side & 4) != 0 ? sz : 0)) != AIR) return OCCLUDED;
                 }
@@ -102,9 +116,9 @@ public final class VoxelTransport {
                 if (crossX) { cx += sx; tx += ix; }
                 if (crossY) { cy += sy; ty += iy; }
                 if (crossZ) { cz += sz; tz += iz; }
-                material = scene.cell(cx, cy, cz);
+                material = cell(scene, cx, cy, cz);
                 if (material == AIR) continue;
-                if (material == UNKNOWN && sky && crossY && dy > 0 && scene.openSky(previousX, previousY, previousZ)) {
+                if (material == UNKNOWN && sky && crossY && dy > 0 && openSky(scene, previousX, previousY, previousZ)) {
                     return SKY;
                 }
                 x = cx;
@@ -116,24 +130,47 @@ public final class VoxelTransport {
         }
     }
 
-    static void direct(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
-                       int normal, float skyVisibility, float[] result, int offset) {
-        int nx = DX[normal], ny = DY[normal], nz = DZ[normal];
-        double cosine = nx * sun.x + ny * sun.y + nz * sun.z;
-        float solar = sun.power > 0 && cosine > 0
-            && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY
-            ? (float) cosine * sun.power : 0;
-        float sky = 0.11f * sun.power * skyVisibility;
-        float red = solar + sky * 0.65f, green = solar * 0.96f + sky * 0.81f, blue = solar * 0.87f + sky;
-        for (Emitter light : scene.emitters((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz))) {
+    /** Resumable primary injection: one directional ray, then at most one placed
+     * emitter per step. Reference and runtime use identical arithmetic and ordering. */
+    static final class Primary {
+        private double px, py, pz;
+        private int nx, ny, nz;
+        private float red, green, blue;
+        private List<Emitter> lights;
+        private int emitter;
+
+        void begin(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
+                   int normal, float skyVisibility) {
+            this.px = px;
+            this.py = py;
+            this.pz = pz;
+            nx = DX[normal];
+            ny = DY[normal];
+            nz = DZ[normal];
+            double cosine = nx * sun.x + ny * sun.y + nz * sun.z;
+            float solar = sun.power > 0 && cosine > 0
+                && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY
+                ? (float) cosine * sun.power : 0;
+            float sky = 0.11f * sun.power * skyVisibility;
+            red = solar + sky * 0.65f;
+            green = solar * 0.96f + sky * 0.81f;
+            blue = solar * 0.87f + sky;
+            lights = scene.emitters((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz));
+            emitter = 0;
+        }
+
+        boolean complete() { return emitter == lights.size(); }
+
+        void step(Scene scene, Ray ray) {
+            Emitter light = lights.get(emitter++);
             double dx = light.x - px, dy = light.y - py, dz = light.z - pz;
             double lengthSquared = dx * dx + dy * dy + dz * dz;
-            if (lengthSquared <= 0.0001 || lengthSquared >= 144) continue;
+            if (lengthSquared <= 0.0001 || lengthSquared >= 144) return;
             double length = Math.sqrt(lengthSquared);
-            cosine = (nx * dx + ny * dy + nz * dz) / length;
-            if (cosine <= 0) continue;
+            double cosine = (nx * dx + ny * dy + nz * dz) / length;
+            if (cosine <= 0) return;
             if (ray.cast(scene, px, py, pz, dx / length, dy / length, dz / length, length - 0.0001, false) != AIR) {
-                continue;
+                return;
             }
             double range = 1 - lengthSquared / 144;
             float contribution = (float) (cosine * range * range / (lengthSquared + 0.35));
@@ -141,9 +178,22 @@ public final class VoxelTransport {
             green += light.green * contribution;
             blue += light.blue * contribution;
         }
-        result[offset] = red;
-        result[offset + 1] = green;
-        result[offset + 2] = blue;
+
+        boolean write(float[] result, int offset) {
+            boolean changed = result[offset] != red || result[offset + 1] != green || result[offset + 2] != blue;
+            result[offset] = red;
+            result[offset + 1] = green;
+            result[offset + 2] = blue;
+            return changed;
+        }
+    }
+
+    static void direct(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
+                       int normal, float skyVisibility, float[] result, int offset) {
+        Primary primary = ray.primary;
+        primary.begin(scene, sun, ray, px, py, pz, normal, skyVisibility);
+        while (!primary.complete()) primary.step(scene, ray);
+        primary.write(result, offset);
     }
 
     /** Project cosine-weighted local hemisphere coordinates onto one of the six faces. */

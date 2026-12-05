@@ -1,0 +1,60 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/** Coalesced geometry changes between two snapshots. Coordinates are world section
+ * coordinates (16 cubed). A column includes every section height, for a changed
+ * sky-height column or a chunk arrival/unload. Emitter-only changes need no regions.
+ * A caller must include every changed cell/material and every changed openSky result;
+ * use all() when the capture cannot establish a complete delta. */
+public final class DirtyRegions {
+    record Section(int x, int y, int z) {}
+    record Column(int x, int z) {}
+
+    private final Set<Section> sections = new HashSet<>();
+    private final Set<Column> columns = new HashSet<>();
+    private boolean all;
+
+    public static DirtyRegions all() {
+        var dirty = new DirtyRegions();
+        dirty.all = true;
+        return dirty;
+    }
+
+    public DirtyRegions section(int x, int y, int z) {
+        if (!all && !columns.contains(new Column(x, z))) sections.add(new Section(x, y, z));
+        return this;
+    }
+
+    public DirtyRegions block(int x, int y, int z) {
+        return section(x >> 4, y >> 4, z >> 4);
+    }
+
+    public DirtyRegions column(int x, int z) {
+        if (!all && columns.add(new Column(x, z))) sections.removeIf(s -> s.x == x && s.z == z);
+        return this;
+    }
+
+    public DirtyRegions blockColumn(int x, int z) {
+        return column(x >> 4, z >> 4);
+    }
+
+    public DirtyRegions addAll(DirtyRegions other) {
+        if (other == this || all) return this;
+        if (other.all) {
+            all = true;
+            sections.clear();
+            columns.clear();
+        } else {
+            for (var column : other.columns) column(column.x, column.z);
+            for (var section : other.sections) section(section.x, section.y, section.z);
+        }
+        return this;
+    }
+
+    public boolean isEmpty() { return !all && sections.isEmpty() && columns.isEmpty(); }
+    boolean everything() { return all; }
+    Set<Section> sections() { return sections; }
+    Set<Column> columns() { return columns; }
+}
