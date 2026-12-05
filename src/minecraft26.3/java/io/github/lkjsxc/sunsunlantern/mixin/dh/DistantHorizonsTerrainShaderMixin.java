@@ -25,6 +25,8 @@ abstract class DistantHorizonsTerrainShaderMixin {
             if (!vertex) {
                 callback.setReturnValue(source);
             } else if (source.contains("vertexColor *= vColor;")) {
+                // LodQuadBuilder.putVertex packs sky | (block << 4). The two names
+                // in the Blaze3D vertex shader describe lightmap axes in reverse.
                 callback.setReturnValue(source.replace("void main()", """
                     #include <sunsunlantern:atmosphere.glsl>
                     #include <sunsunlantern:coarse_diffuse.glsl>
@@ -32,7 +34,7 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     void main()""").replace("vertexColor *= vColor;", """
                         vertexColor *= vColor;
                         vertexColor.rgb = lanternCoarseDiffuse(vColor.rgb, vertexColor.rgb, dhNormal(irisNormal),
-                            vec2(float(lights & 15u), float(lights >> 4u)) / 15.0, AtmosphereSun.xyz);"""));
+                            vec2(float(lights >> 4u), float(lights & 15u)) / 15.0, AtmosphereSun.xyz);"""));
             }
             return;
         }

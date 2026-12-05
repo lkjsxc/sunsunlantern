@@ -44,5 +44,11 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
 
     vec3 edge = min(world, float(size) - world);
     coverage = smoothstep(0.0, 3.0, min(edge.x, min(edge.y, edge.z)));
+    // A snapped cache can move even when the receiver remains on the same face.
+    // Taper in camera space as well, so losing the far side of a tile during
+    // traversal does not switch a fully weighted receiver straight to mesh light.
+    vec3 distanceToEye = abs(lanternGiPosition);
+    float radius = max(distanceToEye.x, max(distanceToEye.y, distanceToEye.z));
+    coverage *= 1.0 - smoothstep(float(size) * 0.25, float(size) * 0.5, radius);
     return giToDisplay(giToLinear(albedo) * (direct.rgb + first + higher) + emitted);
 }

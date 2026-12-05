@@ -314,7 +314,8 @@ terrain with the same quantized sun direction, primary sun color and diffuse
 sky fill. Outside the cache, the shader uses the mesh sky-light and block-light
 channels. Coarse sunlight has no resolved blocker or bounce path. The 32³ cache
 blends from that estimate to traced incident radiance across a three-block
-collar at its six faces. Fast and Full change the worker's sampling budget.
+collar at its six faces. A camera-space taper from 8 to 16 blocks reduces the
+weight before the far side of a snapped tile can leave the field. Fast and Full change the worker's sampling budget.
 DH supplies material color and face orientation at its own mesh resolution.
 
 Both the standalone and combined opaque passes integrate aerial perspective
