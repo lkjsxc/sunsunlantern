@@ -76,7 +76,8 @@ public final class ShadowClient implements ClientModInitializer {
         heldLights.update(torch && level != null ? client.player : null);
         boolean wet = LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f);
         if (level == null || !(torch || overworld && (GiTerrain.ENABLED || LanternOptions.directEnabled() || wet
-            || LanternOptions.water() != WaterMode.OFF || LanternOptions.coloredBounceEnabled()))) {
+            || LanternOptions.water() != WaterMode.OFF || LanternOptions.coloredBounceEnabled()
+            || LanternOptions.skyEnabled()))) {
             volume.clear();
             return;
         }
@@ -87,6 +88,11 @@ public final class ShadowClient implements ClientModInitializer {
         var level = Minecraft.getInstance().level;
         return instance != null && instance.volume.belongsTo(level)
             ? instance.volume : null;
+    }
+
+    public static SectionPos volumeOrigin() {
+        var volume = activeVolume();
+        return volume == null ? null : volume.origin();
     }
 
     static HeldTorchLights heldLights() {

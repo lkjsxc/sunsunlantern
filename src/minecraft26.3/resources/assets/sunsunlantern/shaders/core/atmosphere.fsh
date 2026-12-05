@@ -4,6 +4,9 @@
 #include <sunsunlantern:atmosphere.glsl>
 
 #ifndef LANTERN_SKY
+#include <sunsunlantern:world_blocks.glsl>
+#include <sunsunlantern:aerial_perspective.glsl>
+
 uniform sampler2D AtmosphereDepth;
 #endif
 

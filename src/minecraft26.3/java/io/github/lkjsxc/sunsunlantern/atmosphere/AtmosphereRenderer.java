@@ -20,11 +20,13 @@ import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowClient;
 import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
+import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
 import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.core.SectionPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.effect.MobEffects;
@@ -50,6 +52,8 @@ public final class AtmosphereRenderer {
 
     private static final Matrix4f NEAR_CLIP_TO_WORLD = new Matrix4f();
     private static final Vector4f WATER_PHASE = new Vector4f();
+    private static final Vector4f CAMERA_IN_VOLUME = new Vector4f();
+    private static SectionPos volumeOrigin;
     private static float sunX;
     private static float sunY;
     private static float daylight;
@@ -82,6 +86,7 @@ public final class AtmosphereRenderer {
         } else {
             builder.withBindGroupLayout(BindGroupLayout.builder()
                 .withUniform("AtmosphereDepth", UniformType.COMBINED_IMAGE_SAMPLER)
+                .withUniform("WorldBlocks", UniformType.COMBINED_IMAGE_SAMPLER)
                 .build());
         }
         if (inspection) builder.withShaderDefine("LANTERN_FOG_INSPECTION");
@@ -121,6 +126,12 @@ public final class AtmosphereRenderer {
             (float) (camera.pos.z % 256.0), (float) (ticks % 4096.0) / 4096.0f);
         float rain = 1.0f - state.skyRenderState.rainBrightness;
         weather = Mth.clamp(rain * 0.75f + mc.level.getThunderLevel(state.worldPartialTicks) * 0.25f, 0.0f, 1.0f);
+        volumeOrigin = renderAtmosphere ? ShadowClient.volumeOrigin() : null;
+        if (volumeOrigin != null) {
+            CAMERA_IN_VOLUME.set((float) (camera.pos.x - volumeOrigin.minBlockX()),
+                (float) (camera.pos.y - volumeOrigin.minBlockY()),
+                (float) (camera.pos.z - volumeOrigin.minBlockZ()), mc.level.getMaxY() + 1 - volumeOrigin.minBlockY());
+        }
         projection.mul(camera.viewRotationMatrix, NEAR_CLIP_TO_WORLD).invert();
         var device = RenderSystem.getDevice();
         nearFrame = upload(device.createCommandEncoder(), NEAR_CLIP_TO_WORLD,
@@ -134,6 +145,7 @@ public final class AtmosphereRenderer {
     public static void end() {
         nearFrame = null;
         renderAtmosphere = false;
+        volumeOrigin = null;
     }
 
     public static boolean active() {
@@ -170,17 +182,22 @@ public final class AtmosphereRenderer {
     }
 
     public static void drawHaze(GpuTextureView color, GpuTextureView depth) {
-        if (active()) {
-            drawHaze(RenderSystem.getDevice().createCommandEncoder(), color, depth, nearFrame, HAZE);
+        if (active() && volumeOrigin != null) {
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            drawHaze(encoder, color, depth, nearFrame, ShadowRenderer.prepareWorldBlocks(encoder), HAZE);
         }
     }
 
     public static void drawDistantHaze(GpuTextureView color, GpuTextureView depth, Matrix4fc clipToWorld) {
+        if (volumeOrigin == null) {
+            return;
+        }
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         boolean inspection = GiTerrain.inspectingFog();
         var pipeline = inspection ? DISTANT_FOG_INSPECTION : HAZE;
         if (RenderSystem.getCompiledPipelineNullable(pipeline) == null) return;
-        drawHaze(encoder, color, depth, upload(encoder, clipToWorld, Float.MAX_VALUE, Float.MAX_VALUE), pipeline);
+        drawHaze(encoder, color, depth, upload(encoder, clipToWorld, Float.MAX_VALUE, Float.MAX_VALUE),
+            ShadowRenderer.prepareWorldBlocks(encoder), pipeline);
         if (inspection && !loggedDistantInspection) {
             loggedDistantInspection = true;
             LanternClient.LOGGER.info("Diffuse terrain fog inspection includes Distant Horizons haze");
@@ -192,22 +209,32 @@ public final class AtmosphereRenderer {
     }
 
     private static void drawHaze(CommandEncoder encoder, GpuTextureView color, GpuTextureView depth,
-        GpuBufferSlice frame, RenderPipeline pipeline) {
+        GpuBufferSlice frame, GpuTextureView atlas, RenderPipeline pipeline) {
+        var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         try (var pass = encoder.createRenderPass(() -> "Sunsun Lantern aerial perspective", color, Optional.empty())) {
             pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline));
             pass.setUniform(UNIFORM, frame);
-            pass.setUniform("AtmosphereDepth", depth, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
+            pass.setUniform("AtmosphereDepth", depth, nearest);
+            pass.setUniform("WorldBlocks", atlas, nearest);
             pass.draw(3, 1, 0, 0);
         }
     }
 
     private static GpuBufferSlice upload(CommandEncoder encoder, Matrix4fc clipToWorld, float fogStart, float fogEnd) {
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(96);
+            var bytes = stack.calloc(128);
             clipToWorld.get(bytes);
             bytes.position(64);
             bytes.putFloat(sunX).putFloat(sunY).putFloat(0).putFloat(daylight);
-            bytes.putFloat(cameraHeight).putFloat(weather).putFloat(fogStart).putFloat(fogEnd).flip();
+            bytes.putFloat(cameraHeight).putFloat(weather).putFloat(fogStart).putFloat(fogEnd);
+            if (volumeOrigin != null) {
+                CAMERA_IN_VOLUME.get(96, bytes);
+            }
+            bytes.position(112);
+            if (volumeOrigin != null) {
+                ShadowRenderer.writeAtlasOffset(bytes, volumeOrigin);
+            }
+            bytes.position(bytes.capacity()).flip();
             return encoder.transientMemory().uploadGpu(bytes,
                 RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
         }

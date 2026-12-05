@@ -45,6 +45,7 @@ final class ShadowVolume {
     private static final int PUDDLE_BRICK = 69;
     private static final int PUDDLE_EARTH = 70;
     private static final int HAS_CASTERS = 128;
+    private static final int CAPTURED = 128;
     // These materials also work when a multiplayer server supplies only vanilla block tags.
     private static final Set<Block> PUDDLE_STONE_BLOCKS = Set.of(
         Blocks.COBBLESTONE, Blocks.MOSSY_COBBLESTONE, Blocks.COBBLED_DEEPSLATE,
@@ -332,7 +333,8 @@ final class ShadowVolume {
                     }
                     // Non-solid entries use two material bits and four sky bits. Solids start at 64.
                     bytes[2 * index] = (byte) (type | (skyLight << 2));
-                    bytes[2 * index + 1] = (byte) emission;
+                    // Cleared atlas slots have no light data. Keep loaded darkness distinguishable from them.
+                    bytes[2 * index + 1] = (byte) (CAPTURED | emission);
                 }
                 int column = 2 * (ox + 16 * oz);
                 columnMasks[column] = (byte) solidMask;

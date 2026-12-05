@@ -21,12 +21,14 @@ import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.TorchLightMode;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
+import java.nio.ByteBuffer;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
@@ -213,19 +215,7 @@ public final class ShadowRenderer {
                 LanternClient.LOGGER.info("Wet ground pass ready on {}", device.getDeviceInfo().backendName());
             }
         }
-        if (atlas == null) {
-            int tile = ShadowVolume.TILE_SIZE;
-            atlas = device.createTexture("Sunsun Lantern world occupancy",
-                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT,
-                GpuFormat.RG8_UNORM, tile * ShadowVolume.ATLAS_COLUMNS,
-                ShadowVolume.ATLAS_HEIGHT + 16 * ShadowVolume.SLOT_COUNT / ShadowVolume.MASK_COLUMNS, 1, 1);
-            atlasView = device.createTextureView(atlas);
-            encoder.clearColorTexture(atlas, new Vector4f());
-            var info = device.getDeviceInfo();
-            LanternClient.LOGGER.info("Sun shadow pass ready on {} ({}, {})",
-                info.backendName(), info.name(), info.driverInfo());
-        }
-        upload(encoder, volume);
+        prepareWorldBlocks(encoder, volume);
         float bounce = underwater ? 0.0f : bounceStrength(state);
         var color = bounce > 0.0f ? LanternClient.bounceColor() : null;
         var colorView = underwater ? null : BOUNCE.prepare(encoder, color);
@@ -249,9 +239,7 @@ public final class ShadowRenderer {
             bytes.putFloat((float) (camera.pos.x - (origin.x() << 4)))
                 .putFloat((float) (camera.pos.y - (origin.y() << 4)))
                 .putFloat((float) (camera.pos.z - (origin.z() << 4))).putFloat(bounce);
-            bytes.putInt(Math.floorMod(origin.x(), ShadowVolume.WIDTH))
-                .putInt(Math.floorMod(origin.y(), ShadowVolume.HEIGHT))
-                .putInt(Math.floorMod(origin.z(), ShadowVolume.WIDTH)).putInt(0);
+            writeAtlasOffset(bytes, origin);
             bytes.putInt(origin.x() << 4).putInt(origin.y() << 4).putInt(origin.z() << 4).putInt(0);
             float angle = state.skyRenderState.sunAngle;
             bytes.putFloat(-Mth.sin(angle)).putFloat(Mth.cos(angle)).putFloat(0)
@@ -338,8 +326,31 @@ public final class ShadowRenderer {
         encoder.copyTextureToTexture(source, sceneColor, 0, 0, 0, 0, 0, target.width, target.height);
     }
 
-    private static void upload(CommandEncoder encoder, ShadowVolume volume) {
+    public static GpuTextureView prepareWorldBlocks(CommandEncoder encoder) {
+        var volume = ShadowClient.activeVolume();
+        return volume == null ? null : prepareWorldBlocks(encoder, volume);
+    }
+
+    public static void writeAtlasOffset(ByteBuffer bytes, SectionPos origin) {
+        bytes.putInt(Math.floorMod(origin.x(), ShadowVolume.WIDTH))
+            .putInt(Math.floorMod(origin.y(), ShadowVolume.HEIGHT))
+            .putInt(Math.floorMod(origin.z(), ShadowVolume.WIDTH)).putInt(0);
+    }
+
+    private static GpuTextureView prepareWorldBlocks(CommandEncoder encoder, ShadowVolume volume) {
         int tile = ShadowVolume.TILE_SIZE;
+        if (atlas == null) {
+            var device = RenderSystem.getDevice();
+            atlas = device.createTexture("Sunsun Lantern world occupancy",
+                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT,
+                GpuFormat.RG8_UNORM, tile * ShadowVolume.ATLAS_COLUMNS,
+                ShadowVolume.ATLAS_HEIGHT + 16 * ShadowVolume.SLOT_COUNT / ShadowVolume.MASK_COLUMNS, 1, 1);
+            atlasView = device.createTextureView(atlas);
+            encoder.clearColorTexture(atlas, new Vector4f());
+            var info = device.getDeviceInfo();
+            LanternClient.LOGGER.info("World occupancy atlas ready on {} ({}, {})",
+                info.backendName(), info.name(), info.driverInfo());
+        }
         try (var stack = MemoryStack.stackPush()) {
             var bytes = stack.malloc(tile * tile * 2);
             var masks = bytes.slice(0, 16 * 16 * 2);
@@ -364,6 +375,7 @@ public final class ShadowRenderer {
                 TextureUpload.write(encoder, atlas, masks, maskX, maskY, 16, 16);
             }
         }
+        return atlasView;
     }
 
     private static TorchPass torchPass(ShadowVolume volume, boolean underwater) {

@@ -114,13 +114,15 @@ The Sky and haze setting enables this pass and persists as `skyAndHaze` in
 The same haze calculation uses camera-relative positions from near opaque depth and
 from the Distant Horizons 3.3.4 Blaze3D depth before its colour composite. Near
 terrain shares its opaque pass with direct light when both effects are active. Haze
-starts at 24 blocks and weights density by altitude along the ray. It preserves
-target alpha so the LOD fade can blend the two renderers as usual. The Distant
-Horizons adapter replaces its fog during Lantern daylight frames. The pack retains
-vanilla clouds and selects the Blaze3D LOD engine.
-Existing skylight at the camera fades the atmosphere under cover and preserves
-enclosed caves. Night and non-Overworld dimensions use the game's atmosphere. Near translucent
-materials draw after the near haze.
+starts at 24 blocks and weights density by altitude along the ray. It samples
+skylight in the air along that part of the ray using the same loaded-block atlas
+as the terrain lighting pass. This keeps deep cave walls dark when the camera is
+outside. Beyond the sampled area, haze continues from the last available air light.
+It preserves target alpha so the LOD fade can blend the two renderers as usual.
+The Distant Horizons adapter replaces its fog during Lantern daylight frames.
+The pack retains vanilla clouds and selects the Blaze3D LOD engine.
+Skylight at the camera also fades the atmosphere under cover. Night and non-Overworld
+dimensions use the game's atmosphere. Near translucent materials draw after the near haze.
 
 ## Water
 
