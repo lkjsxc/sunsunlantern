@@ -5,7 +5,7 @@ import io.github.lkjsxc.sunsunlantern.core.CelestialState;
 import io.github.lkjsxc.sunsunlantern.core.ViewExposure;
 import io.github.lkjsxc.sunsunlantern.core.CameraExposure;
 import net.minecraft.world.level.material.FogType;
-import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
+import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.world.level.Level;
@@ -18,7 +18,7 @@ public final class ViewCelestial {
 
     public static void begin(LevelRenderState state, ViewExposure viewExposure) {
         var level = Minecraft.getInstance().level;
-        active = GiTerrain.requested() && level != null && level.dimension() == Level.OVERWORLD;
+        active = LanternOptions.giEnabled() && level != null && level.dimension() == Level.OVERWORLD;
         exposure = viewExposure;
         var camera = state.cameraRenderState;
         exposure.begin(level, active && camera.fogType == FogType.NONE && !state.renderWireframeTerrain,

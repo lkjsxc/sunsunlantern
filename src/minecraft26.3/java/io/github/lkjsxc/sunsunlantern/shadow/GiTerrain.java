@@ -29,6 +29,7 @@ import io.github.lkjsxc.sunsunlantern.core.GiPublication.Ticket;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -52,7 +53,6 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 public final class GiTerrain extends RenderPipeline {
-    public static final boolean ENABLED = Boolean.getBoolean("sunsunlantern.gi");
     public static final Identifier STOCK = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_terrain");
     public static final Identifier SODIUM = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_sodium");
     private static final int SIZE = 32, TEXELS_PER_CELL = 6 * DiffuseField.LAYERS;
@@ -94,6 +94,7 @@ public final class GiTerrain extends RenderPipeline {
     private static Ticket solverTicket;
     private static ClientLevel solverWorld;
     private static boolean skylitCamera;
+    private static boolean bound;
     private static boolean loggedPipeline;
     private static boolean complete, prepared;
     private static CelestialGiKey celestialKey = new CelestialGiKey();
@@ -122,7 +123,7 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     public static void registerStock(Consumer<RenderPipeline> register) {
-        if (!ENABLED) return;
+        // The saved setting can change after these variants are registered.
         for (var original : List.of(RenderPipelines.SOLID_TERRAIN, RenderPipelines.SOLID_TERRAIN_MULTIDRAW,
             RenderPipelines.CUTOUT_TERRAIN, RenderPipelines.CUTOUT_TERRAIN_MULTIDRAW)) {
             var variant = new GiTerrain(original, STOCK);
@@ -131,16 +132,14 @@ public final class GiTerrain extends RenderPipeline {
         }
     }
 
-    public static FarOptics.DiffuseTier tier() {
+    private static FarOptics.DiffuseTier tier() {
         boolean full = switch (QUALITY_OVERRIDE) {
             case "fast" -> false;
             case "full" -> true;
             default -> LanternOptions.fullDiffuseQuality();
         };
-        return FarOptics.tier(ENABLED, LanternOptions.diffuseRequested(), full);
+        return FarOptics.tier(LanternOptions.giEnabled(), full);
     }
-
-    public static boolean requested() { return tier() != FarOptics.DiffuseTier.OFF; }
 
     public static boolean inspecting() {
         return InspectionLayer.current() == InspectionLayer.FOG || active() && InspectionLayer.current() != InspectionLayer.COLOR;
@@ -151,7 +150,7 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     public static boolean active() {
-        return frame != null;
+        return bound;
     }
 
     static void geometryChanged(ClientLevel level, int sx, int sy, int sz, boolean blocksSky) {
@@ -165,10 +164,17 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original, boolean sodium) {
-        if (!active() || original == null || !DiffuseShaderDefines.sdrTarget(original)) return false;
-        var variant = VARIANTS.computeIfAbsent(original, pipeline -> new GiTerrain(pipeline, sodium ? SODIUM : STOCK));
+        if (frame == null || original == null || !DiffuseShaderDefines.sdrTarget(original)) return false;
+        var variant = VARIANTS.get(original);
+        if (variant == null) {
+            if (!sodium || !WaterPipelines.SODIUM_SOURCE.equals(original.getShaders().get(ShaderType.VERTEX))
+                || !WaterPipelines.SODIUM_SOURCE.equals(original.getShaders().get(ShaderType.FRAGMENT))) return false;
+            variant = new GiTerrain(original, SODIUM);
+            VARIANTS.put(original, variant);
+        }
         var compiled = RenderSystem.getCompiledPipelineNullable(variant);
         if (compiled == null) return false;
+        bound = true;
         if (!loggedPipeline) {
             loggedPipeline = true;
             LanternClient.LOGGER.info("Diffuse terrain ready on {} ({})",
@@ -414,6 +420,7 @@ public final class GiTerrain extends RenderPipeline {
 
     public static void end() {
         frame = null;
+        bound = false;
         prepared = false;
     }
 
@@ -422,6 +429,10 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     private static void discardCache() {
+        if (pending != null) {
+            pending.cancel(false);
+            pending = null;
+        }
         world = null;
         domain = null;
         scene = null;

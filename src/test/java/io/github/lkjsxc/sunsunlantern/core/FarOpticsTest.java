@@ -78,10 +78,9 @@ class FarOpticsTest {
         }
     }
     @Test void enabledTiersUseIdenticalOpticalBoundaryAndOffIsBypass() throws Exception {
-        assertEquals(DiffuseTier.OFF, tier(false, true, true));
-        assertEquals(DiffuseTier.OFF, tier(true, false, true));
-        assertEquals(DiffuseTier.FAST, tier(true, true, false));
-        assertEquals(DiffuseTier.FULL, tier(true, true, true));
+        assertEquals(DiffuseTier.OFF, tier(false, true));
+        assertEquals(DiffuseTier.FAST, tier(true, false));
+        assertEquals(DiffuseTier.FULL, tier(true, true));
         String near = source("java/io/github/lkjsxc/sunsunlantern/mixin/WaterShaderSourceMixin.java");
         String far = source("java/io/github/lkjsxc/sunsunlantern/mixin/dh/DistantHorizonsTerrainShaderMixin.java");
         assertTrue(near.contains("radiance = mix(coarse, gi, coverage)"));

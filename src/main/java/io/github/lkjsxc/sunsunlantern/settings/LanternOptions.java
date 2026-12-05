@@ -1,8 +1,8 @@
 package io.github.lkjsxc.sunsunlantern.settings;
 
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.settings.LanternSettings.BouncePath;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Locale;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
@@ -14,8 +14,9 @@ import net.minecraft.client.gui.screens.options.VideoSettingsScreen;
 import net.minecraft.network.chat.Component;
 
 public final class LanternOptions {
+    private static final boolean GI_FORCED_OFF = "false".equalsIgnoreCase(System.getProperty("sunsunlantern.gi"));
     private static Path directory;
-    private static LanternSettings settings = LanternSettings.DEFAULTS;
+    private static volatile LanternSettings settings = LanternSettings.DEFAULTS;
     private static String shaderRenderer;
     private static boolean advancedLighting;
 
@@ -66,22 +67,37 @@ public final class LanternOptions {
         return advancedLighting;
     }
 
+    /** Whether the saved bounce choice is on and the renderer permits either lighting path. */
     public static boolean bounceEnabled() {
-        return !shadersInstalled() && settings.bouncedSunlight()
-            && !(advancedLighting && Boolean.getBoolean("sunsunlantern.gi"));
+        return bouncePath(settings) != BouncePath.OFF;
     }
 
-    /** The experimental transport replaces legacy bounce only when the user requests it. */
-    public static boolean diffuseRequested() {
-        return !shadersInstalled() && advancedLighting && settings.bouncedSunlight();
+    /** Whether the installed renderer and current settings allow multi-bounce terrain lighting. */
+    public static boolean giEnabled() {
+        return bouncePath(settings) == BouncePath.MULTI_BOUNCE;
     }
 
+    /** Whether terrain meshes should use the skylight lift and the legacy bounce calculation. */
+    public static boolean legacyBounceEnabled() {
+        return bouncePath(settings) == BouncePath.LEGACY;
+    }
+
+    /** Whether this renderer runs multi-bounce lighting once the bounce setting is on. */
+    static boolean multiBounceSupported() {
+        return bouncePath(LanternSettings.DEFAULTS) == BouncePath.MULTI_BOUNCE;
+    }
+
+    private static BouncePath bouncePath(LanternSettings candidate) {
+        return candidate.bouncePath(advancedLightingSupported(), shadersInstalled(), GI_FORCED_OFF);
+    }
+
+    /** Full and Fast select the corresponding quality of the same diffuse solver. */
     public static boolean fullDiffuseQuality() {
         return settings.sunShadows();
     }
 
     public static boolean coloredBounceEnabled() {
-        return advancedLightingSupported() && bounceEnabled();
+        return advancedLightingSupported() && legacyBounceEnabled();
     }
 
     public static boolean directEnabled() {
@@ -100,6 +116,7 @@ public final class LanternOptions {
         return !shadersInstalled() && advancedLightingSupported() && settings.wetGround();
     }
 
+    /** Changes the persisted bounce choice and refreshes legacy meshes when that path changes. */
     static void setBounce(boolean enabled) {
         update(new LanternSettings(enabled, settings.sunShadows(), settings.skyAndHaze(), settings.water(),
             settings.wetGround(), settings.torchLight()));
@@ -153,18 +170,8 @@ public final class LanternOptions {
         return Preset.CUSTOM;
     }
 
-    static List<Preset> availablePresets() {
-        return advancedLightingSupported()
-            ? List.of(Preset.FULL, Preset.FAST, Preset.OFF) : List.of(Preset.FAST, Preset.OFF);
-    }
-
     static void setPreset(Preset preset) {
-        update(new LanternSettings(preset != Preset.OFF,
-            advancedLightingSupported() ? preset == Preset.FULL : settings.sunShadows(),
-            advancedLightingSupported() ? preset != Preset.OFF : settings.skyAndHaze(),
-            advancedLightingSupported() ? WaterMode.valueOf(preset.name()) : settings.water(),
-            advancedLightingSupported() ? preset != Preset.OFF : settings.wetGround(),
-            advancedLightingSupported() ? TorchLightMode.valueOf(preset.name()) : settings.torchLight()));
+        update(settings.withPreset(preset, advancedLightingSupported()));
     }
 
     static void reset() {
@@ -175,9 +182,9 @@ public final class LanternOptions {
         if (settings.equals(next)) {
             return;
         }
-        boolean bounceChanged = settings.bouncedSunlight() != next.bouncedSunlight();
+        boolean hadLegacyBounce = legacyBounceEnabled();
         settings = next;
-        if (bounceChanged && !shadersInstalled()) {
+        if (hadLegacyBounce != legacyBounceEnabled()) {
             LanternClient.bouncedSunlightChanged(Minecraft.getInstance());
         }
         next.save(directory);

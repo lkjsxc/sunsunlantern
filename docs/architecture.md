@@ -262,12 +262,15 @@ terrain and water. Introduce temporal upscaling after feeding world, camera and 
 into disocclusion and reactive masks. Compare quality and total cost against the same scene at
 native resolution on each backend.
 
-## Experimental diffuse transport on 26.3
+## Diffuse transport on 26.3
 
-Start Minecraft with `-Dsunsunlantern.gi=true` to enable the prototype. Start
-with the usual Full settings and omit the JVM option for the released lighting
-path. Use the Off preset on that path for vanilla. The experiment targets
-stock and Sodium opaque terrain. The 26.2 build retains its existing renderer.
+Full and Fast use multi-bounce lighting on 26.3 stock and Sodium opaque terrain.
+Both use the existing `bouncedSunlight` setting, which defaults to `true`.
+The Off preset sets it to `false`, and an explicit `false` in an existing
+configuration carries forward. `-Dsunsunlantern.gi=false` selects the legacy
+skylight path when bounce is enabled, as does the 26.2 build. A JVM option
+cannot enable bounce against the saved setting. With Iris or Vitrail installed,
+Lantern leaves the terrain to the shader-pack renderer.
 
 A client capture adds map-color reflectance and placed light sources to the
 staged shadow sections. The lighting worker takes immutable section references

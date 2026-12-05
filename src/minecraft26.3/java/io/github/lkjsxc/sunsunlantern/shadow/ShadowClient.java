@@ -43,11 +43,12 @@ public final class ShadowClient implements ClientModInitializer {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> {
             var command = ClientCommands.literal("lanterntransport");
             for (var layer : InspectionLayer.values()) {
-                if (!GiTerrain.ENABLED && layer != InspectionLayer.COLOR && layer != InspectionLayer.FOG) continue;
-                command.then(ClientCommands.literal(layer.name().toLowerCase(Locale.ROOT)).executes(context -> {
-                    layer.select();
-                    return 1;
-                }));
+                command.then(ClientCommands.literal(layer.name().toLowerCase(Locale.ROOT))
+                    .requires(source -> layer == InspectionLayer.COLOR || layer == InspectionLayer.FOG || LanternOptions.giEnabled())
+                    .executes(context -> {
+                        layer.select();
+                        return 1;
+                    }));
             }
             dispatcher.register(command);
         });
@@ -56,7 +57,7 @@ public final class ShadowClient implements ClientModInitializer {
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z());
-            if (GiTerrain.ENABLED) GiTerrain.chunkUnloaded(level, chunk.getPos().x(), chunk.getPos().z());
+            if (LanternOptions.giEnabled()) GiTerrain.chunkUnloaded(level, chunk.getPos().x(), chunk.getPos().z());
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             GiTerrain.close();
@@ -79,15 +80,16 @@ public final class ShadowClient implements ClientModInitializer {
             ground.tick(level.getRainLevel(1.0f));
         }
         boolean torch = LanternOptions.torchLight() != TorchLightMode.OFF;
+        boolean gi = overworld && LanternOptions.giEnabled();
         heldLights.update(torch && level != null ? client.player : null);
         boolean wet = LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f);
-        if (level == null || !(torch || overworld && (GiTerrain.requested() || LanternOptions.directEnabled() || wet
+        if (level == null || !(torch || overworld && (gi || LanternOptions.directEnabled() || wet
             || LanternOptions.water() != WaterMode.OFF || LanternOptions.coloredBounceEnabled()
             || LanternOptions.skyEnabled()))) {
             volume.clear();
             return;
         }
-        volume.tick(level, client.gameRenderer.mainCamera().blockPosition(), torch);
+        volume.tick(level, client.gameRenderer.mainCamera().blockPosition(), torch, gi);
     }
 
     static ShadowVolume activeVolume() {
@@ -115,7 +117,7 @@ public final class ShadowClient implements ClientModInitializer {
     }
 
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
-        if (instance != null && GiTerrain.ENABLED && before != after) {
+        if (instance != null && level.dimension() == Level.OVERWORLD && LanternOptions.giEnabled() && before != after) {
             int x = pos.getX() >> 4, z = pos.getZ() >> 4;
             int y = pos.getY() >> 4;
             var blocksHorizon = Heightmap.Types.MOTION_BLOCKING.isOpaque();

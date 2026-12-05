@@ -11,8 +11,8 @@ public final class FarOptics {
     /** Same optical contract in both enabled tiers; tier selects only solver detail. */
     public enum DiffuseTier { OFF, FAST, FULL }
 
-    public static DiffuseTier tier(boolean feature, boolean requested, boolean full) {
-        return !feature || !requested ? DiffuseTier.OFF : full ? DiffuseTier.FULL : DiffuseTier.FAST;
+    public static DiffuseTier tier(boolean enabled, boolean full) {
+        return !enabled ? DiffuseTier.OFF : full ? DiffuseTier.FULL : DiffuseTier.FAST;
     }
 
     public static final float EDGE_BLOCKS = 3, FULL_RADIUS = 0.25f, FAR_RADIUS = 0.5f;

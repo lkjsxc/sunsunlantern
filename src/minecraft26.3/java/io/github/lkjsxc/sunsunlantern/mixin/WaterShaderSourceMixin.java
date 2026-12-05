@@ -26,6 +26,8 @@ abstract class WaterShaderSourceMixin {
             return;
         }
         if (diffuse) {
+            // The optional GI pipeline can only bind when both stages match the shader hooks.
+            if (!source.contains("void main() {")) return;
             String position = sodium ? "vec3 position = _vert_position + translation;"
                 : "vec3 pos = Position + (ChunkPosition - CameraBlockPos) + CameraOffset;";
             if (type == ShaderType.VERTEX && source.contains(position)) {
@@ -35,12 +37,13 @@ abstract class WaterShaderSourceMixin {
                         : "pos;\n    lanternBlockSky = clamp(vec2(UV2) / 240.0, 0.0, 1.0);\n    lanternMaterialTint = Color.rgb;")));
             } else if (type == ShaderType.FRAGMENT) {
                 String shaded = sodium ? "color *= v_Color; // Apply per-vertex color modulator" : " * vertexColor;";
-                if (!source.contains(shaded)) return;
+                String finalColor = "fragColor = calculateFinalColor(color);";
+                if (!source.contains(shaded) || !source.contains(finalColor)) return;
                 String replace = sodium ? "vec4 lanternAlbedo = color;\n    color *= v_Color;"
                     : ";\n    vec4 lanternAlbedo = color;\n    color *= vertexColor;";
                 callback.setReturnValue(source.replace(shaded, replace)
                     .replace("void main() {", "#include <sunsunlantern:gi_terrain.glsl>\n\nvoid main() {")
-                    .replace("fragColor = calculateFinalColor(color);", """
+                    .replace(finalColor, """
                         float coverage;
                         vec3 normal;
                         // Mesh RGB includes baked AO/directional shade (Sodium packs
