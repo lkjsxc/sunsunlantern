@@ -1,19 +1,24 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
-import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Spectrum;
-import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import io.github.lkjsxc.sunsunlantern.core.FarOptics;
 import net.minecraft.client.renderer.ShaderDefines;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 
-/** Meshes and the local transport solver use the same primary radiance coefficients. */
+/** Coarse and local diffuse shaders use exact per-frame primary/sky UBOs.
+ * Only provider-independent spatial handoff constants are compile-time defines. */
 public final class DiffuseShaderDefines {
     public static final ShaderDefines LIGHT = ShaderDefines.builder()
-        .define("LANTERN_BEAM", vector(Sun.BEAM))
-        .define("LANTERN_SKY_LIGHT", vector(Sun.SKY))
-        .define("LANTERN_SKY_FILL", Sun.SKY_FILL)
+        .define("LANTERN_EDGE_BLOCKS", FarOptics.EDGE_BLOCKS)
+        .define("LANTERN_FULL_RADIUS", FarOptics.FULL_RADIUS)
+        .define("LANTERN_FAR_RADIUS", FarOptics.FAR_RADIUS)
         .build();
 
-    private static String vector(Spectrum s) {
-        return "vec3(" + s.r() + "," + s.g() + "," + s.b() + ")";
+    /** The manual OETF must never write into an sRGB or scene-linear HDR target. */
+    public static boolean sdrTarget(RenderPipeline pipeline) {
+        var targets = pipeline.getColorTargetStates();
+        return targets.size() == 1 && targets.getFirst().format() == GpuFormat.RGBA8_UNORM;
     }
+
     private DiffuseShaderDefines() {}
 }

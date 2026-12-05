@@ -60,11 +60,11 @@ class FarOpticsTest {
     @Test void cacheEdgeConvergesToCoarseMeshRadiance() throws Exception {
         String diffuse = shader("include/gi_terrain.glsl");
         assertTrue(diffuse.contains("min(world, float(size) - world)"));
-        assertTrue(diffuse.contains("smoothstep(0.0, 3.0, min(edge.x, min(edge.y, edge.z)))"));
+        assertTrue(diffuse.contains("smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)))"));
         String terrain = source("java/io/github/lkjsxc/sunsunlantern/mixin/WaterShaderSourceMixin.java");
         assertTrue(terrain.contains("lanternDiffuse(materialAlbedo, coverage, normal)"));
-        assertTrue(terrain.contains("lanternCoarseDiffuse(materialAlbedo,"));
-        assertTrue(diffuse.contains("smoothstep(float(size) * 0.25, float(size) * 0.5, radius)"));
+        assertTrue(terrain.contains("lanternCoarseLinear(materialAlbedo,"));
+        assertTrue(diffuse.contains("smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius)"));
         double last = 0.25;
         for (int i = -64; i <= 256; i++) {
             double edge = i / 64.0;
@@ -75,6 +75,40 @@ class FarOpticsTest {
             if (edge <= 0) assertEquals(0.25, value);
             if (edge >= 3) assertEquals(0.90, value);
             last = value;
+        }
+    }
+    @Test void enabledTiersUseIdenticalOpticalBoundaryAndOffIsBypass() throws Exception {
+        assertEquals(DiffuseTier.OFF, tier(false, true, true));
+        assertEquals(DiffuseTier.OFF, tier(true, false, true));
+        assertEquals(DiffuseTier.FAST, tier(true, true, false));
+        assertEquals(DiffuseTier.FULL, tier(true, true, true));
+        String near = source("java/io/github/lkjsxc/sunsunlantern/mixin/WaterShaderSourceMixin.java");
+        String far = source("java/io/github/lkjsxc/sunsunlantern/mixin/dh/DistantHorizonsTerrainShaderMixin.java");
+        assertTrue(near.contains("radiance = mix(coarse, gi, coverage)"));
+        assertTrue(near.contains("lanternDisplay(radiance, GiBeam.w)"));
+        assertTrue(far.contains("vertexColor.rgb = lanternCoarseLinear("));
+        assertTrue(far.contains("lanternDisplay(fragColor.rgb, AtmosphereBeam.w)"));
+        String defines = source("java/io/github/lkjsxc/sunsunlantern/shadow/DiffuseShaderDefines.java");
+        assertTrue(defines.contains("FarOptics.EDGE_BLOCKS"));
+        assertTrue(defines.contains("FarOptics.FULL_RADIUS"));
+        assertTrue(defines.contains("FarOptics.FAR_RADIUS"));
+        var coarse = new float[3];
+        var blended = new float[3];
+        for (var profile : new DiffuseTier[]{DiffuseTier.FAST, DiffuseTier.FULL}) {
+            for (float gain : new float[]{0.0625f, 1, 16}) {
+                assertNotEquals(DiffuseTier.OFF, profile);
+                for (int radius = 0; radius <= 32; radius++) {
+                    double w = coverage(32, 6, radius);
+                    if (radius <= 8) assertEquals(1, w);
+                    if (radius >= 16) assertEquals(0, w);
+                    if (radius > 0) assertTrue(w <= coverage(32, 6, radius-1));
+                    assertEquals(0, coverage(32, 0, radius));
+                    ToneMapping.toDisplay(0.25f, 0.5f, 0.125f, gain, coarse, 0);
+                    ToneMapping.toDisplay((float)(0.25+0.75*w), (float)(0.5+0.5*w),
+                        (float)(0.125+0.875*w), gain, blended, 0);
+                    if (radius >= 16) assertArrayEquals(coarse, blended);
+                }
+            }
         }
     }
 }

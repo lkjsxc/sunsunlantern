@@ -71,6 +71,11 @@ public final class LanternOptions {
             && !(advancedLighting && Boolean.getBoolean("sunsunlantern.gi"));
     }
 
+    /** The experimental transport replaces legacy bounce only when the user requests it. */
+    public static boolean diffuseRequested() {
+        return !shadersInstalled() && advancedLighting && settings.bouncedSunlight();
+    }
+
     public static boolean fullDiffuseQuality() {
         return settings.sunShadows();
     }

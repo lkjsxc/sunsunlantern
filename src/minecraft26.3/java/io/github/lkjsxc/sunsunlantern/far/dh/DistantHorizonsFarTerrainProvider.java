@@ -10,6 +10,7 @@ import com.seibel.distanthorizons.core.render.DhApiRenderProxy;
 import com.seibel.distanthorizons.api.enums.rendering.EDhApiRendererMode;
 import com.seibel.distanthorizons.core.config.Config;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
+import io.github.lkjsxc.sunsunlantern.core.CelestialState;
 import io.github.lkjsxc.sunsunlantern.far.FarFrameView;
 import io.github.lkjsxc.sunsunlantern.far.FarStage;
 import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
@@ -24,11 +25,15 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
     private final float[] projection = new float[16];
     private RenderParams params;
     private boolean active, fogHookVisited;
+    private CelestialState celestial;
+    private float exposureGain = 1;
 
     private DistantHorizonsFarTerrainProvider() {}
 
-    @Override public int beginFrame() {
+    @Override public int beginFrame(CelestialState celestial, float exposureGain) {
         endFrame();
+        this.celestial = celestial;
+        this.exposureGain = exposureGain;
         active = Config.Client.Advanced.Debugging.rendererMode.get() != EDhApiRendererMode.DISABLED;
         return active ? HAZE | WATER : 0;
     }
@@ -52,6 +57,8 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
         params.dhMvmProjMatrix.putValuesInArray(projection);
         out.worldToClip.set(projection).transpose().invert(out.clipToWorld);
         if (!out.clipToWorld.isFinite()) return false;
+        out.celestial = celestial;
+        out.exposureGain = exposureGain;
         out.color = color;
         out.depth = depth;
         out.width = color.getWidth(0);
@@ -77,7 +84,7 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
         endTerrain();
         if (!active || UnderwaterRenderer.active()) return;
         if (opaque) {
-            if (GiTerrain.ENABLED) DistantTerrainPipelines.prepareOpaque();
+            if (celestial != null && GiTerrain.requested()) DistantTerrainPipelines.prepareOpaque();
             return;
         }
         if (!WaterRenderer.eligible()) return;
@@ -122,6 +129,8 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
     @Override public void endFrame() {
         release();
         active = false;
+        celestial = null;
+        exposureGain = 1;
         fogHookVisited = false;
         endTerrain();
     }

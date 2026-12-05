@@ -57,7 +57,7 @@ public final class GiPublication {
 
     /** Primary scanned every receiver in this snapshot. Unrepresented faces may use mesh light. */
     public void finishPrimary(Ticket result, long now) {
-        if (accepts(result) && !solving.expired(now) && !revoked.isEmpty()) {
+        if (fresh(result, now) && !revoked.isEmpty()) {
             revoked.clear();
             maskDirty = true;
         }
@@ -110,6 +110,10 @@ public final class GiPublication {
         return result == ticket && result.visibility == visibility && result.domain.equals(domain);
     }
 
+    public boolean fresh(Ticket result, long now) {
+        return result != null && accepts(result) && !solving.expired(now);
+    }
+
     public void expire(long now) {
         for (int i = 0; i < cells.length; i++) {
             if (cells[i] != null && cells[i].expired(now)) remove(i);
@@ -117,7 +121,7 @@ public final class GiPublication {
     }
 
     public int publish(Ticket result, int y, int z, int sweep, long now, Upload upload) {
-        if (!accepts(result) || solving.expired(now)) return 0;
+        if (!fresh(result, now)) return 0;
         int atlasY = Math.floorMod(domain.y() + y, size) * size + Math.floorMod(domain.z() + z, size);
         int firstX = Math.floorMod(domain.x(), size);
         int uploaded = 0;

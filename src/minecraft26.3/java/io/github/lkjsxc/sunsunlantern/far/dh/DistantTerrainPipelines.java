@@ -42,7 +42,7 @@ public final class DistantTerrainPipelines {
 
     public static void prepare(FarFrameView view) {
         end();
-        if (!WaterRenderer.eligible()) return;
+        if (!WaterRenderer.eligible() || !AtmosphereRenderer.matchesFrame(view)) return;
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
         DEPTH.copy(encoder, view.depth.texture());
@@ -65,7 +65,8 @@ public final class DistantTerrainPipelines {
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original) {
-        boolean opaque = coarse && original.getLocation().getPath().endsWith("opaque_terrain");
+        boolean opaque = coarse && original.getLocation().getPath().endsWith("opaque_terrain")
+            && DiffuseShaderDefines.sdrTarget(original);
         if (!opaque && (frame == null || !original.getLocation().getPath().endsWith("transparent_terrain"))) return false;
         var variant = VARIANTS.computeIfAbsent(original, Variant::new);
         var compiled = RenderSystem.getCompiledPipelineNullable(variant);

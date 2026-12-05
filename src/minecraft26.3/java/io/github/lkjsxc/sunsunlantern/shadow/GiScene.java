@@ -1,8 +1,10 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
-import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
+import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
+import io.github.lkjsxc.sunsunlantern.core.GiCaptureDelta;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -13,24 +15,46 @@ import java.util.Map;
 final class GiScene implements VoxelTransport.Scene {
     private static final int WIDTH = 6, HEIGHT = 6;
     private final int x, y, z;
-    private final ShadowVolume.TransportSection[] sections = new ShadowVolume.TransportSection[WIDTH * WIDTH * HEIGHT];
+    private final ShadowVolume.TransportSection[] sections;
+    // Only the render thread writes this scratch capture; published scenes own
+    // immutable arrays. An unchanged capture needs no new scene or array.
+    private static final ShadowVolume.TransportSection[] STAGING = new ShadowVolume.TransportSection[WIDTH * WIDTH * HEIGHT];
     private final List<List<Emitter>> nearby;
+    private final List<HeldLight> held;
 
-    GiScene(ShadowVolume volume, int x, int y, int z) {
+    private GiScene(int x, int y, int z, ShadowVolume.TransportSection[] sections,
+                    List<HeldLight> held, List<List<Emitter>> nearby) {
         this.x = x;
         this.y = y;
         this.z = z;
-        for (int i = 0; i < sections.length; i++) {
-            sections[i] = volume.transportSection(x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH);
-        }
-        nearby = null;
+        this.sections = sections;
+        this.held = held;
+        this.nearby = nearby;
     }
 
-    private GiScene(GiScene raw) {
-        x = raw.x;
-        y = raw.y;
-        z = raw.z;
-        System.arraycopy(raw.sections, 0, sections, 0, sections.length);
+    static GiScene capture(ShadowVolume volume, int x, int y, int z, GiScene prior, List<HeldLight> held) {
+        for (int i = 0; i < STAGING.length; i++) {
+            STAGING[i] = volume.transportSection(x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH);
+        }
+        GiScene capture = prior != null && x == prior.x && y == prior.y && z == prior.z
+            && Arrays.equals(STAGING, prior.sections) ? prior : new GiScene(x, y, z, STAGING.clone(), List.of(), null);
+        if (!held.isEmpty()) {
+            HeldLight first = validHeld(capture, held.getFirst()) ? held.getFirst() : null;
+            HeldLight second = held.size() == 2 && validHeld(capture, held.get(1)) ? held.get(1) : null;
+            if (first == null) held = second == null ? List.of() : List.of(second);
+            else if (held.size() == 2 && second == null) held = List.of(first);
+        }
+        return capture.held.equals(held) ? capture
+            : new GiScene(x, y, z, capture.sections, held, capture.nearby);
+    }
+
+    static void clearCapture() { Arrays.fill(STAGING, null); }
+
+    private static boolean validHeld(GiScene scene, HeldLight light) {
+        return scene.cell((int) Math.floor(light.x()), (int) Math.floor(light.y()), (int) Math.floor(light.z())) == VoxelTransport.AIR;
+    }
+
+    private List<List<Emitter>> buildNearby() {
         var lists = new ArrayList<List<Emitter>>(sections.length);
         for (int i = 0; i < sections.length; i++) {
             int sx = x + i % WIDTH, sy = y + i / (WIDTH * WIDTH), sz = z + i / WIDTH % WIDTH;
@@ -47,11 +71,13 @@ final class GiScene implements VoxelTransport.Scene {
             }
             lists.add(List.copyOf(emitters));
         }
-        nearby = List.copyOf(lists);
+        return List.copyOf(lists);
     }
 
-    GiScene prepare() {
-        return nearby == null ? new GiScene(this) : this;
+    GiScene prepare(GiScene prior) {
+        if (nearby != null) return this;
+        return new GiScene(x, y, z, sections, held,
+            sameCapture(prior) && prior.nearby != null ? prior.nearby : buildNearby());
     }
 
     boolean sameCapture(GiScene other) {
@@ -84,7 +110,7 @@ final class GiScene implements VoxelTransport.Scene {
 
     boolean changedSources(GiScene other) {
         if (other == null) return false;
-        return hasChangedSourcesIn(other) || other.hasChangedSourcesIn(this);
+        return !held.equals(other.held) || hasChangedSourcesIn(other) || other.hasChangedSourcesIn(this);
     }
 
     private boolean hasChangedSourcesIn(GiScene other) {
@@ -117,25 +143,25 @@ final class GiScene implements VoxelTransport.Scene {
         }
     }
 
-    DirtyRegions dirtySince(GiScene other) {
-        if (other == null) return DirtyRegions.all();
+    /** Compare the union of capture coordinates, not relative array indices. */
+    DirtyRegions dirtySince(GiScene prior) {
+        if (prior == null) return DirtyRegions.all();
         var dirty = DirtyRegions.empty();
-        compare(other, dirty);
-        if (x != other.x || y != other.y || z != other.z) other.compare(this, dirty);
+        compareCapture(prior, dirty);
+        if (x != prior.x || y != prior.y || z != prior.z) {
+            prior.compareCapture(this, dirty);
+        }
         return dirty;
     }
 
-    private void compare(GiScene other, DirtyRegions dirty) {
+    private void compareCapture(GiScene other, DirtyRegions dirty) {
         for (int i = 0; i < sections.length; i++) {
             int sx = x + i % WIDTH, sy = y + i / (WIDTH * WIDTH), sz = z + i / WIDTH % WIDTH;
             var a = sections[i];
             var b = other.section(sx, sy, sz);
             if (a == b) continue;
-            if (a == null || b == null || !Arrays.equals(a.tops(), b.tops())) {
-                dirty.column(sx, sz);
-            } else if (a.cells() != b.cells() && !Arrays.equals(a.cells(), b.cells())) {
-                dirty.section(sx, sy, sz);
-            }
+            GiCaptureDelta.add(dirty, sx, sy, sz, b == null ? null : b.cells(), b == null ? null : b.tops(),
+                a == null ? null : a.cells(), a == null ? null : a.tops());
         }
     }
 
@@ -157,6 +183,9 @@ final class GiScene implements VoxelTransport.Scene {
     static long columnKey(int x, int z) {
         return (long) x << 32 | Integer.toUnsignedLong(z);
     }
+
+    @Override
+    public List<HeldLight> heldLights() { return held; }
 
     private int index(int sx, int sy, int sz) {
         int dx = sx - x, dy = sy - y, dz = sz - z;

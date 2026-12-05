@@ -81,7 +81,7 @@ public final class ShadowClient implements ClientModInitializer {
         boolean torch = LanternOptions.torchLight() != TorchLightMode.OFF;
         heldLights.update(torch && level != null ? client.player : null);
         boolean wet = LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f);
-        if (level == null || !(torch || overworld && (GiTerrain.ENABLED || LanternOptions.directEnabled() || wet
+        if (level == null || !(torch || overworld && (GiTerrain.requested() || LanternOptions.directEnabled() || wet
             || LanternOptions.water() != WaterMode.OFF || LanternOptions.coloredBounceEnabled()
             || LanternOptions.skyEnabled()))) {
             volume.clear();

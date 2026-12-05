@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.far;
 
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.core.FarOptics.Alpha;
+import io.github.lkjsxc.sunsunlantern.core.CelestialState;
 import io.github.lkjsxc.sunsunlantern.core.FarOptics.DepthRange;
 import org.joml.Matrix4f;
 
@@ -15,12 +16,17 @@ public final class FarFrameView {
     public Alpha alpha = Alpha.UNKNOWN;
     public DepthRange range;
     public float clearDepth;
+    /** Borrowed frame sample; null means the legacy/unbridged view. */
+    public CelestialState celestial;
+    public float exposureGain = 1;
     public boolean providerOwnsFade, alreadyFogged;
 
     public void clear() {
         caps = width = height = 0;
         color = depth = null;
         range = null;
+        celestial = null;
+        exposureGain = 1;
         alpha = Alpha.UNKNOWN;
         providerOwnsFade = alreadyFogged = false;
     }

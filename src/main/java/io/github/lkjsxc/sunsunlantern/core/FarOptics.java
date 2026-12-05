@@ -8,6 +8,24 @@ public final class FarOptics {
     public static final int WATER = FAR_COLOR | FAR_DEPTH | COMPOSITE_ORDER
         | FAR_WATER_MASK | FAR_WATER_SURFACE | OPAQUE_SNAPSHOT;
 
+    /** Same optical contract in both enabled tiers; tier selects only solver detail. */
+    public enum DiffuseTier { OFF, FAST, FULL }
+
+    public static DiffuseTier tier(boolean feature, boolean requested, boolean full) {
+        return !feature || !requested ? DiffuseTier.OFF : full ? DiffuseTier.FULL : DiffuseTier.FAST;
+    }
+
+    public static final float EDGE_BLOCKS = 3, FULL_RADIUS = 0.25f, FAR_RADIUS = 0.5f;
+
+    private static double smooth(double start, double end, double value) {
+        double t = Math.clamp((value - start) / (end - start), 0, 1);
+        return t*t*(3-2*t);
+    }
+
+    public static double coverage(int size, double edge, double radius) {
+        return smooth(0, EDGE_BLOCKS, edge) * (1 - smooth(size * FULL_RADIUS, size * FAR_RADIUS, radius));
+    }
+
     public enum Alpha { UNKNOWN, STRAIGHT, PREMULTIPLIED }
     public enum DepthRange {
         ZERO_TO_ONE(1, 0), MINUS_ONE_TO_ONE(2, -1);

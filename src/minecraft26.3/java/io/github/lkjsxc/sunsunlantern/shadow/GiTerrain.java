@@ -16,6 +16,11 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.api.vertex.VertexFormat;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.InspectionLayer;
+import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
+import io.github.lkjsxc.sunsunlantern.core.CelestialGiKey;
+import io.github.lkjsxc.sunsunlantern.core.CelestialUniforms;
+import io.github.lkjsxc.sunsunlantern.core.FarOptics;
+import io.github.lkjsxc.sunsunlantern.core.VisibleFaceMeter;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
@@ -41,6 +46,8 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.material.FogType;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -88,7 +95,12 @@ public final class GiTerrain extends RenderPipeline {
     private static ClientLevel solverWorld;
     private static boolean skylitCamera;
     private static boolean loggedPipeline;
-    private static boolean complete;
+    private static boolean complete, prepared;
+    private static CelestialGiKey celestialKey = new CelestialGiKey();
+    private static final VisibleFaceMeter METER = new VisibleFaceMeter();
+    private static final Matrix4f CLIP_TO_WORLD = new Matrix4f();
+    private static final Vector4f RAY = new Vector4f();
+    private static long meterCohort;
 
     private record Update(ClientLevel world, Ticket ticket, DiffuseField field, GiScene snapshot, Quality quality,
                           List<DiffuseField.Band> bands, long elapsedNs, long rebuilds, int sweeps) {}
@@ -119,6 +131,17 @@ public final class GiTerrain extends RenderPipeline {
         }
     }
 
+    public static FarOptics.DiffuseTier tier() {
+        boolean full = switch (QUALITY_OVERRIDE) {
+            case "fast" -> false;
+            case "full" -> true;
+            default -> LanternOptions.fullDiffuseQuality();
+        };
+        return FarOptics.tier(ENABLED, LanternOptions.diffuseRequested(), full);
+    }
+
+    public static boolean requested() { return tier() != FarOptics.DiffuseTier.OFF; }
+
     public static boolean inspecting() {
         return InspectionLayer.current() == InspectionLayer.FOG || active() && InspectionLayer.current() != InspectionLayer.COLOR;
     }
@@ -142,7 +165,7 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original, boolean sodium) {
-        if (!active() || original == null) return false;
+        if (!active() || original == null || !DiffuseShaderDefines.sdrTarget(original)) return false;
         var variant = VARIANTS.computeIfAbsent(original, pipeline -> new GiTerrain(pipeline, sodium ? SODIUM : STOCK));
         var compiled = RenderSystem.getCompiledPipelineNullable(variant);
         if (compiled == null) return false;
@@ -159,25 +182,18 @@ public final class GiTerrain extends RenderPipeline {
         return true;
     }
 
-    public static void begin(LevelRenderState state) {
-        frame = null;
-        if (!ENABLED) return;
+    public static void prepare(LevelRenderState state, Matrix4f projection) {
+        end();
+        var tier = tier();
+        if (tier == FarOptics.DiffuseTier.OFF) {
+            if (domain != null) discardCache();
+            return;
+        }
         var level = Minecraft.getInstance().level;
         var volume = ShadowClient.activeVolume();
-        if (level == null || level.dimension() != Level.OVERWORLD || volume == null
+        if (!ViewCelestial.active() || level == null || level.dimension() != Level.OVERWORLD || volume == null
             || state.cameraRenderState.fogType != FogType.NONE || state.renderWireframeTerrain) {
-            // Drop world references on disconnect. Underwater preserves the same-world cache.
-            if (level != world) {
-                world = null;
-                domain = null;
-                scene = null;
-                solver = null;
-                solverScene = null;
-                solverTicket = null;
-                solverWorld = null;
-                CAPTURED_COLUMNS.clear();
-                PUBLICATION.invalidate(false);
-            }
+            if (level != world || volume == null && domain != null) discardCache();
             return;
         }
 
@@ -190,16 +206,13 @@ public final class GiTerrain extends RenderPipeline {
             || pos.getZ() < next.z() + 6 || pos.getZ() >= next.z() + SIZE - 6) {
             next = new Domain((pos.getX() & ~7) - 12, (pos.getY() & ~7) - 10, (pos.getZ() & ~7) - 12, SIZE);
         }
-        // Quantize slow changes to keep a full solve time between transport generations.
-        double angle = Sun.sampleAngle(state.skyRenderState.sunAngle);
-        var nextSun = new Sun(-Math.sin(angle), Math.cos(angle), 0,
-            Sun.samplePower(Math.cos(angle), state.skyRenderState.rainBrightness));
-        Quality nextQuality = switch (QUALITY_OVERRIDE) {
-            case "fast" -> Quality.FAST;
-            case "full" -> Quality.FULL;
-            default -> LanternOptions.fullDiffuseQuality() ? Quality.FULL : Quality.FAST;
-        };
-        var nextScene = new GiScene(volume, (next.x() >> 4) - 2, (next.y() >> 4) - 1, (next.z() >> 4) - 2);
+        if (level != world) celestialKey = new CelestialGiKey();
+        celestialKey.update(ViewCelestial.state());
+        var nextSun = celestialKey.transport();
+        Quality nextQuality = tier == FarOptics.DiffuseTier.FULL ? Quality.FULL : Quality.FAST;
+        var held = ShadowClient.heldLights().snapshot(Minecraft.getInstance().player, state.worldPartialTicks);
+        var nextScene = GiScene.capture(volume, (next.x() >> 4) - 2, (next.y() >> 4) - 1, (next.z() >> 4) - 2,
+            level == world ? scene : null, held);
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
         if (field == null) {
@@ -215,14 +228,15 @@ public final class GiTerrain extends RenderPipeline {
             mask = MemoryUtil.memAlloc(SIZE * SIZE * SIZE);
         }
         long now = System.nanoTime();
-        boolean reset = world != level || nextQuality != quality;
+        boolean reset = world != level || domain == null || nextQuality != quality;
         boolean recenter = !next.equals(domain);
         boolean changedScene = !nextScene.sameCapture(scene);
         boolean changedSun = !nextSun.equals(sun);
-        boolean changedEmitters = changedScene && nextScene.changedSources(scene);
+        boolean changedEmitters = nextScene != scene && nextScene.changedSources(scene);
         boolean visibilityChanged = geometryDirty || changedScene && nextScene.changedKnownGeometry(scene);
         int before = PUBLICATION.coverage();
         if (recenter) {
+            revokeMeter();
             PUBLICATION.domain(next);
             // Every retained receiver is less than one domain width from the old
             // capture origin. Keep all columns which any such capture could have used.
@@ -233,6 +247,7 @@ public final class GiTerrain extends RenderPipeline {
             // Higher bounces can depend on donors throughout the domain. Revoke the
             // publication when a captured column changed, including rows in other rooms.
             PUBLICATION.invalidate(visibilityChanged && !reset);
+            revokeMeter();
             CAPTURED_COLUMNS.clear();
         }
         if (changedScene) PUBLICATION.captureChanged();
@@ -249,6 +264,21 @@ public final class GiTerrain extends RenderPipeline {
         quality = nextQuality;
         scene = nextScene;
         geometryDirty = false;
+
+        boolean meter = InspectionLayer.current() == InspectionLayer.COLOR;
+        long meterStart = TIMING ? System.nanoTime() : 0;
+        if (meter) {
+            projection.mul(camera.viewRotationMatrix, CLIP_TO_WORLD).invert();
+            METER.beginSelection();
+            // One ray per 8x4 screen stratum. No readback or per-frame sample allocation.
+            for (int j = 0; j < 4; j++) for (int i = 0; i < 8; i++) {
+                RAY.set((i + 0.5f) / 4 - 1, (j + 0.5f) / 2 - 1, 0.5f, 1);
+                CLIP_TO_WORLD.transform(RAY);
+                if (RAY.w != 0) METER.select(scene, domain, camera.pos.x, camera.pos.y, camera.pos.z,
+                    RAY.x / RAY.w, RAY.y / RAY.w, RAY.z / RAY.w);
+            }
+            METER.endSelection();
+        }
 
         if (pending != null && pending.isDone()) {
             try {
@@ -272,6 +302,7 @@ public final class GiTerrain extends RenderPipeline {
                                 staging.limit(texels * 8);
                                 TextureUpload.write(encoder, field, staging, x * TEXELS_PER_CELL, y, texels, 1);
                             });
+                        if (cells == SIZE) METER.accept(meterCohort, band, SIZE, quality.finalSweep());
                         uploaded += cells;
                         if (band.sweep() > 0 && cells > 0) indirect++;
                     }
@@ -279,6 +310,7 @@ public final class GiTerrain extends RenderPipeline {
                         PUBLICATION.finishPrimary(update.ticket, now);
                     }
                     complete = solver.complete();
+                    if (complete) METER.complete(meterCohort);
                     if (TIMING) {
                         LanternClient.LOGGER.info("GI publish ns={} first={} covered={} cells={} uploadNs={} visibility={} source={}",
                             System.nanoTime(), indirect, PUBLICATION.coverage(), uploaded, System.nanoTime() - uploadStart,
@@ -290,14 +322,20 @@ public final class GiTerrain extends RenderPipeline {
                     LanternClient.LOGGER.info("GI discarded ns={} visibility={} source={}",
                         now, update.ticket.visibility(), update.ticket.source());
                 }
-            } catch (java.util.concurrent.CompletionException failure) {
-                LanternClient.LOGGER.error("Diffuse terrain calculation failed", failure.getCause());
+            } catch (RuntimeException failure) {
+                LanternClient.LOGGER.error("Diffuse terrain calculation or publication failed", failure);
                 PUBLICATION.invalidate(false);
+                revokeMeter();
                 solver = null;
                 solverScene = null;
                 solverTicket = null;
             }
             pending = null;
+        }
+        if (meter) {
+            if (PUBLICATION.fresh(solverTicket, now)) METER.meter(meterCohort, ViewCelestial.meter());
+            if (TIMING) LanternClient.LOGGER.info("GI meter cohort={} complete={} samples={} ns={}",
+                meterCohort, complete, ViewCelestial.meter().acceptedSamples(), System.nanoTime() - meterStart);
         }
         if (pending == null) {
             var ticket = PUBLICATION.solve(complete);
@@ -310,13 +348,24 @@ public final class GiTerrain extends RenderPipeline {
             TextureUpload.write(encoder, validity, mask, 0, 0, SIZE, SIZE * SIZE);
         }
 
+        prepared = true;
+    }
+
+    public static boolean metering() { return prepared && InspectionLayer.current() == InspectionLayer.COLOR; }
+
+    public static void begin(LevelRenderState state) {
+        if (!prepared) return;
+        var camera = state.cameraRenderState;
+        var device = RenderSystem.getDevice();
+        var encoder = device.createCommandEncoder();
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(48);
+            var bytes = stack.malloc(32 + CelestialUniforms.PRIMARY_BYTES);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
                 .putFloat((float) (camera.pos.z - domain.z())).putFloat(0);
             int atlasOrigin = (domain.x() & 31) | (domain.y() & 31) << 5 | (domain.z() & 31) << 10;
             bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(atlasOrigin).putInt(0);
-            bytes.putFloat((float) sun.x()).putFloat((float) sun.y()).putFloat(sun.power()).putFloat(0).flip();
+            CelestialUniforms.primary(bytes, ViewCelestial.state(), ViewCelestial.gain());
+            bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
                 GpuBuffer.USAGE_UNIFORM);
         }
@@ -328,6 +377,7 @@ public final class GiTerrain extends RenderPipeline {
         var priorTicket = solverTicket;
         if (priorTicket != ticket) {
             complete = false;
+            revokeMeter();
             captured.rememberColumns(CAPTURED_COLUMNS);
             if (TIMING) LanternClient.LOGGER.info("GI solve ns={} visibility={} source={}",
                 System.nanoTime(), ticket.visibility(), ticket.source());
@@ -337,7 +387,7 @@ public final class GiTerrain extends RenderPipeline {
             var task = previous;
             GiScene prepared = priorScene;
             if (priorTicket != ticket || task == null) {
-                prepared = captured.sameCapture(priorScene) && previous != null ? priorScene : captured.prepare();
+                prepared = captured.prepare(previous == null ? null : priorScene);
                 if (task == null) {
                     task = new DiffuseField(prepared, ticket.domain(), lighting, preset);
                 } else {
@@ -352,8 +402,35 @@ public final class GiTerrain extends RenderPipeline {
         }, WORKER);
     }
 
-    static void close() {
+    public static void end() {
         frame = null;
+        prepared = false;
+    }
+
+    private static void revokeMeter() {
+        METER.revoke(++meterCohort);
+    }
+
+    private static void discardCache() {
+        world = null;
+        domain = null;
+        scene = null;
+        sun = null;
+        geometryDirty = false;
+        complete = false;
+        solver = null;
+        solverScene = null;
+        solverTicket = null;
+        solverWorld = null;
+        GiScene.clearCapture();
+        CAPTURED_COLUMNS.clear();
+        PUBLICATION.invalidate(false);
+        revokeMeter();
+    }
+
+    static void close() {
+        end();
+        revokeMeter();
         WORKER.shutdownNow();
         if (field != null) {
             fieldView.close();
