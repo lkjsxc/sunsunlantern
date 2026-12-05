@@ -60,6 +60,24 @@ final class GiPublicationTest {
     }
 
     @Test
+    void removingAnEmitterReplacesAnUnfinishedSourceImmediately() {
+        var publication = new GiPublication(SIZE);
+        publication.domain(new Domain(0, 0, 0, SIZE));
+        var lit = publication.solve(false);
+        publication.publish(lit, 0, 0, 1, 0, NO_UPLOAD);
+
+        publication.sourceRemoved(1);
+        var after = publication.solve(false);
+        assertNotSame(lit, after);
+        assertFalse(publication.accepts(lit));
+        assertEquals(0, publication.coverage());
+        assertEquals(127, bytes(publication).get(0));
+
+        assertEquals(SIZE, publication.publish(after, 0, 0, 0, 2, NO_UPLOAD));
+        assertEquals(255, Byte.toUnsignedInt(bytes(publication).get(0)));
+    }
+
+    @Test
     void expiringOldSourceClearsItsMaskAndRejectsLateRadiance() {
         var publication = new GiPublication(SIZE);
         publication.domain(new Domain(0, 0, 0, SIZE));

@@ -95,7 +95,13 @@ public final class GiPublication {
         latest = new Source(latest.revision + 1);
     }
 
-    /** Keep one coherent solve in flight. Only an incompatible domain or visibility can interrupt it. */
+    /** Published bounces include the removed source. Revoke those mixed estimates on the next draw. */
+    public void sourceRemoved(long now) {
+        sourceChanged(now);
+        invalidate(true);
+    }
+
+    /** A compatible source update waits for the current solve to finish. */
     public Ticket solve(boolean complete) {
         if (ticket == null || ticket.visibility != visibility || !ticket.domain.equals(domain)
             || complete && (solving != latest || capturePending)) {

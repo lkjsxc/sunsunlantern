@@ -232,7 +232,9 @@ public final class GiTerrain extends RenderPipeline {
         boolean recenter = !next.equals(domain);
         boolean changedScene = !nextScene.sameCapture(scene);
         boolean changedSun = !nextSun.equals(sun);
-        boolean changedEmitters = nextScene != scene && nextScene.changedSources(scene);
+        var emitterChange = nextScene == scene ? GiScene.SourceChange.NONE : nextScene.sourceChangeSince(scene);
+        boolean changedEmitters = emitterChange != GiScene.SourceChange.NONE;
+        boolean removedEmitter = emitterChange == GiScene.SourceChange.REMOVED;
         boolean visibilityChanged = geometryDirty || changedScene && nextScene.changedKnownGeometry(scene);
         int before = PUBLICATION.coverage();
         if (recenter) {
@@ -251,11 +253,16 @@ public final class GiTerrain extends RenderPipeline {
             CAPTURED_COLUMNS.clear();
         }
         if (changedScene) PUBLICATION.captureChanged();
-        if (changedSun || changedEmitters) PUBLICATION.sourceChanged(now);
+        if (removedEmitter && !reset && !visibilityChanged) {
+            PUBLICATION.sourceRemoved(now);
+            revokeMeter();
+        } else if (changedSun || changedEmitters) {
+            PUBLICATION.sourceChanged(now);
+        }
         PUBLICATION.expire(now);
         if (TIMING && (reset || visibilityChanged || recenter || changedSun || changedScene)) {
-            LanternClient.LOGGER.info("GI transition ns={} reset={} recenter={} geometry={} sun={} capture={} emitter={} before={} retained={}",
-                now, reset, recenter, visibilityChanged, changedSun, changedScene, changedEmitters,
+            LanternClient.LOGGER.info("GI transition ns={} reset={} recenter={} geometry={} sun={} capture={} emitter={} removedEmitter={} before={} retained={}",
+                now, reset, recenter, visibilityChanged, changedSun, changedScene, changedEmitters, removedEmitter,
                 before, PUBLICATION.coverage());
         }
         world = level;
