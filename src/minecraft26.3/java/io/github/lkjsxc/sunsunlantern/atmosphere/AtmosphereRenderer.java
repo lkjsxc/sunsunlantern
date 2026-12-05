@@ -108,7 +108,8 @@ public final class AtmosphereRenderer {
         var camera = state.cameraRenderState;
         boolean waterSurface = UnderwaterRenderer.replacesSurface();
         boolean skyEnabled = LanternOptions.skyEnabled() && drawSky && !waterSurface;
-        boolean needsSkyFrame = GiTerrain.ENABLED || LanternOptions.water() != WaterMode.OFF
+        boolean gi = LanternOptions.giEnabled();
+        boolean needsSkyFrame = gi || LanternOptions.water() != WaterMode.OFF
             || ShadowClient.wetness(state.worldPartialTicks) > 0.0f;
         if ((!skyEnabled && !needsSkyFrame)
             || mc.level == null || mc.level.dimension() != Level.OVERWORLD
@@ -118,7 +119,7 @@ public final class AtmosphereRenderer {
             return;
         }
         float angle = state.skyRenderState.sunAngle;
-        double lightAngle = GiTerrain.ENABLED ? Sun.sampleAngle(angle) : angle;
+        double lightAngle = gi ? Sun.sampleAngle(angle) : angle;
         sunY = (float) Math.cos(lightAngle);
         sunPower = Sun.samplePower(sunY, state.skyRenderState.rainBrightness);
         int skyLight = mc.level.getBrightness(LightLayer.SKY, camera.blockPos);

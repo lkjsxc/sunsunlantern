@@ -12,8 +12,8 @@ import com.seibel.distanthorizons.core.config.Config;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.far.FarFrameView;
 import io.github.lkjsxc.sunsunlantern.far.FarStage;
-import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import io.github.lkjsxc.sunsunlantern.far.FarTerrainProvider;
+import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 
@@ -77,7 +77,7 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
         endTerrain();
         if (!active || UnderwaterRenderer.active()) return;
         if (opaque) {
-            if (GiTerrain.ENABLED) DistantTerrainPipelines.prepareOpaque();
+            if (LanternOptions.giEnabled()) DistantTerrainPipelines.prepareOpaque();
             return;
         }
         if (!WaterRenderer.eligible()) return;

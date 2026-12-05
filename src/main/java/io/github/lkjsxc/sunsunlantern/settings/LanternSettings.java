@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.settings;
 
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.settings.LanternOptions.Preset;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -21,6 +22,24 @@ record LanternSettings(boolean bouncedSunlight, boolean sunShadows, boolean skyA
     private static final String WET_GROUND = "wetGround";
 
     private static final String TORCH_LIGHT = "torchLight";
+
+    enum BouncePath { OFF, LEGACY, MULTI_BOUNCE }
+
+    BouncePath bouncePath(boolean advancedLighting, boolean shaderRenderer, boolean giForcedOff) {
+        if (!bouncedSunlight || shaderRenderer) {
+            return BouncePath.OFF;
+        }
+        return advancedLighting && !giForcedOff ? BouncePath.MULTI_BOUNCE : BouncePath.LEGACY;
+    }
+
+    LanternSettings withPreset(Preset preset, boolean advancedLighting) {
+        return new LanternSettings(preset != Preset.OFF,
+            advancedLighting ? preset == Preset.FULL : sunShadows,
+            advancedLighting ? preset != Preset.OFF : skyAndHaze,
+            advancedLighting ? WaterMode.valueOf(preset.name()) : water,
+            advancedLighting ? preset != Preset.OFF : wetGround,
+            advancedLighting ? TorchLightMode.valueOf(preset.name()) : torchLight);
+    }
 
     static LanternSettings load(Path directory) {
         Path file = directory.resolve(FILE);

@@ -68,14 +68,14 @@ public final class LanternClient implements ClientModInitializer {
     }
 
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
-        if (instance != null && LanternOptions.bounceEnabled()
+        if (instance != null && LanternOptions.legacyBounceEnabled()
             && TerrainSnapshot.affectsLighting(level, pos, before, after, LanternOptions.coloredBounceEnabled())) {
             instance.terrainChanged(level, pos.getX(), pos.getZ(), pos.getX(), pos.getZ());
         }
     }
 
     public static int faceLight(BlockPos pos, BlockState state, Direction face) {
-        if (face == null || state.getLightEmission() != 0 || !state.isSolidRender()) {
+        if (!LanternOptions.legacyBounceEnabled() || face == null || state.getLightEmission() != 0 || !state.isSolidRender()) {
             return 0;
         }
         return lighting.light(pos, face.get3DDataValue());
@@ -97,7 +97,7 @@ public final class LanternClient implements ClientModInitializer {
         if (world != client.level) {
             reset(client, client.level, false);
         }
-        if (!LanternOptions.bounceEnabled() || world == null || world.dimension() != Level.OVERWORLD || client.player == null) {
+        if (!LanternOptions.legacyBounceEnabled() || world == null || world.dimension() != Level.OVERWORLD || client.player == null) {
             return;
         }
 
@@ -182,7 +182,7 @@ public final class LanternClient implements ClientModInitializer {
     }
 
     private void terrainChanged(ClientLevel level, int minX, int minZ, int maxX, int maxZ) {
-        if (level == world && snapshot != null && LanternOptions.bounceEnabled()
+        if (level == world && snapshot != null && LanternOptions.legacyBounceEnabled()
             && snapshot.invalidate(minX, minZ, maxX, maxZ)) {
             occupancyRevision++;
         }

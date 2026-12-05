@@ -22,6 +22,7 @@ import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -43,7 +44,6 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 public final class GiTerrain extends RenderPipeline {
-    public static final boolean ENABLED = Boolean.getBoolean("sunsunlantern.gi");
     public static final Identifier STOCK = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_terrain");
     public static final Identifier SODIUM = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_sodium");
     private static final int SIZE = 32, ROW_WIDTH = SIZE * 6 * DiffuseField.LAYERS;
@@ -78,6 +78,7 @@ public final class GiTerrain extends RenderPipeline {
     private static Quality solverQuality;
     private static long solverGeneration;
     private static boolean skylitCamera;
+    private static boolean bound;
     private static boolean loggedPipeline;
     private static boolean complete;
 
@@ -102,7 +103,7 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     public static void registerStock(Consumer<RenderPipeline> register) {
-        if (!ENABLED) return;
+        // Pipeline registration happens once, before players can change their settings.
         for (var original : List.of(RenderPipelines.SOLID_TERRAIN, RenderPipelines.SOLID_TERRAIN_MULTIDRAW,
             RenderPipelines.CUTOUT_TERRAIN, RenderPipelines.CUTOUT_TERRAIN_MULTIDRAW)) {
             var variant = new GiTerrain(original, STOCK);
@@ -120,14 +121,21 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     public static boolean active() {
-        return frame != null;
+        return bound;
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original, boolean sodium) {
-        if (!active() || original == null) return false;
-        var variant = VARIANTS.computeIfAbsent(original, pipeline -> new GiTerrain(pipeline, sodium ? SODIUM : STOCK));
+        if (frame == null || original == null) return false;
+        var variant = VARIANTS.get(original);
+        if (variant == null) {
+            if (!sodium || !WaterPipelines.SODIUM_SOURCE.equals(original.getShaders().get(ShaderType.VERTEX))
+                || !WaterPipelines.SODIUM_SOURCE.equals(original.getShaders().get(ShaderType.FRAGMENT))) return false;
+            variant = new GiTerrain(original, SODIUM);
+            VARIANTS.put(original, variant);
+        }
         var compiled = RenderSystem.getCompiledPipelineNullable(variant);
         if (compiled == null) return false;
+        bound = true;
         if (!loggedPipeline) {
             loggedPipeline = true;
             LanternClient.LOGGER.info("Diffuse terrain ready on {} ({})",
@@ -142,21 +150,22 @@ public final class GiTerrain extends RenderPipeline {
 
     public static void begin(LevelRenderState state) {
         frame = null;
-        if (!ENABLED) return;
-        var level = Minecraft.getInstance().level;
+        bound = false;
+        var level = LanternOptions.giEnabled() ? Minecraft.getInstance().level : null;
+        if (level != world) {
+            // Discard the previous solve when changing worlds or toggling the feature off.
+            world = null;
+            domain = null;
+            scene = null;
+            pending = null;
+            solver = null;
+            solverScene = null;
+            solverDomain = null;
+        }
+        if (level == null) return;
         var volume = ShadowClient.activeVolume();
-        if (level == null || level.dimension() != Level.OVERWORLD || volume == null
+        if (level.dimension() != Level.OVERWORLD || volume == null
             || state.cameraRenderState.fogType != FogType.NONE || state.renderWireframeTerrain) {
-            // Drop world references on disconnect. Underwater preserves the same-world cache.
-            if (level != world) {
-                world = null;
-                domain = null;
-                scene = null;
-                solver = null;
-                solverScene = null;
-                solverDomain = null;
-                generation++;
-            }
             return;
         }
 
@@ -261,6 +270,7 @@ public final class GiTerrain extends RenderPipeline {
 
     static void close() {
         frame = null;
+        bound = false;
         WORKER.shutdownNow();
         if (field != null) {
             fieldView.close();

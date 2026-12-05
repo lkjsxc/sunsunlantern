@@ -75,6 +75,7 @@ final class ShadowVolume {
     private ClientLevel level;
     private SectionPos origin;
     private boolean trackLights;
+    private boolean trackTransport;
     private int sourceCount;
     private boolean lightGridDirty = true;
 
@@ -178,7 +179,7 @@ final class ShadowVolume {
         }
     }
 
-    void tick(ClientLevel next, BlockPos camera, boolean torchLight) {
+    void tick(ClientLevel next, BlockPos camera, boolean torchLight, boolean transport) {
         if (level != next) {
             clear();
             level = next;
@@ -187,6 +188,11 @@ final class ShadowVolume {
             trackLights = torchLight;
             Arrays.fill(captureDirty, true);
             lightGridDirty = true;
+        }
+        if (transport != trackTransport) {
+            trackTransport = transport;
+            Arrays.fill(captureDirty, true);
+            Arrays.fill(transportDirty, true);
         }
         int x = (camera.getX() >> 4) - WIDTH / 2;
         int y = (camera.getY() >> 4) - HEIGHT / 2;
@@ -291,7 +297,7 @@ final class ShadowVolume {
         var cursor = new BlockPos.MutableBlockPos();
         var bytes = new byte[4096 * 2];
         var columnMasks = new byte[16 * 16 * 2];
-        int[] cells = GiTerrain.ENABLED ? new int[4096] : null;
+        int[] cells = trackTransport ? new int[4096] : null;
         int[] tops = cells == null ? null : new int[256];
         boolean hasLights = (trackLights || cells != null) && !section.hasOnlyAir()
             && section.maybeHas(state -> state.getLightEmission() > 0);
