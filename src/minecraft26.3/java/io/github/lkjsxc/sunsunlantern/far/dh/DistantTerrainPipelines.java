@@ -15,6 +15,7 @@ import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.vertex.VertexFormat;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.shadow.DiffuseShaderDefines;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -107,7 +108,8 @@ public final class DistantTerrainPipelines {
         }
         private Variant(RenderPipeline original, Identifier shader) {
             super(Identifier.fromNamespaceAndPath("sunsunlantern", "dh/" + original.getLocation().getPath()),
-                Map.of(ShaderType.VERTEX, shader, ShaderType.FRAGMENT, shader), original.getShaderDefines(),
+                Map.of(ShaderType.VERTEX, shader, ShaderType.FRAGMENT, shader), shader == OPAQUE
+                    ? original.getShaderDefines().withOverrides(DiffuseShaderDefines.LIGHT) : original.getShaderDefines(),
                 layouts(original, shader), original.getColorTargetStates().toArray(ColorTargetState[]::new),
                 original.getDepthStencilState(), original.getPolygonMode(), original.isCull(),
                 original.getVertexFormatBindings().toArray(VertexFormat[]::new), original.getPrimitiveTopology(),

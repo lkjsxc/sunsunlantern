@@ -34,7 +34,13 @@ public final class VoxelTransport {
 
     public record Emitter(double x, double y, double z, float red, float green, float blue) {}
 
+    public record Spectrum(float r, float g, float b) {}
+
     public record Sun(double x, double y, double z, float power) {
+        public static final Spectrum BEAM = new Spectrum(1, 0.96f, 0.87f);
+        public static final Spectrum SKY = new Spectrum(0.65f, 0.81f, 1);
+        public static final float SKY_FILL = 0.11f;
+
         public static double sampleAngle(float angle) {
             return Math.rint(angle * 96 / Math.PI) * Math.PI / 96;
         }
@@ -132,8 +138,10 @@ public final class VoxelTransport {
         float solar = sun.power > 0 && cosine > 0
             && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY
             ? (float) cosine * sun.power : 0;
-        float sky = 0.11f * sun.power * skyVisibility;
-        float red = solar + sky * 0.65f, green = solar * 0.96f + sky * 0.81f, blue = solar * 0.87f + sky;
+        float sky = Sun.SKY_FILL * sun.power * skyVisibility;
+        float red = solar * Sun.BEAM.r + sky * Sun.SKY.r;
+        float green = solar * Sun.BEAM.g + sky * Sun.SKY.g;
+        float blue = solar * Sun.BEAM.b + sky * Sun.SKY.b;
         for (Emitter light : scene.emitters((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz))) {
             double dx = light.x - px, dy = light.y - py, dz = light.z - pz;
             double lengthSquared = dx * dx + dy * dy + dz * dz;

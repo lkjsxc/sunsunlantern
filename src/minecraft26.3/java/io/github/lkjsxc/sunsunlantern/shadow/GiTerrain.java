@@ -88,7 +88,7 @@ public final class GiTerrain extends RenderPipeline {
     private GiTerrain(RenderPipeline original, Identifier shader) {
         super(Identifier.fromNamespaceAndPath("sunsunlantern", "gi/" + original.getLocation().getNamespace()
                 + "/" + original.getLocation().getPath()),
-            Map.of(ShaderType.VERTEX, shader, ShaderType.FRAGMENT, shader), original.getShaderDefines(),
+            Map.of(ShaderType.VERTEX, shader, ShaderType.FRAGMENT, shader), original.getShaderDefines().withOverrides(DiffuseShaderDefines.LIGHT),
             layouts(original), original.getColorTargetStates().toArray(ColorTargetState[]::new),
             original.getDepthStencilState(), original.getPolygonMode(), original.isCull(),
             original.getVertexFormatBindings().toArray(VertexFormat[]::new), original.getPrimitiveTopology(),

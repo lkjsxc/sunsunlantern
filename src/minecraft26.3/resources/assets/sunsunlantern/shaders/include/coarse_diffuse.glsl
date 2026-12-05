@@ -11,8 +11,8 @@ vec3 giToDisplay(vec3 linear) {
 vec3 lanternCoarseDiffuse(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky, vec3 sun) {
     float sky = clamp(blockSky.y, 0.0, 1.0);
     float solar = max(dot(normal.xy, sun.xy), 0.0) * sun.z * sky;
-    vec3 irradiance = vec3(1.0, 0.96, 0.87) * solar
-        + vec3(0.65, 0.81, 1.0) * (0.11 * sun.z * sky);
+    vec3 irradiance = LANTERN_BEAM * solar
+        + LANTERN_SKY_LIGHT * (LANTERN_SKY_FILL * sun.z * sky);
     // At night the native lightmap also carries moonlight. Preserve native
     // emitter light in proportion to the measured block-light channel.
     float nativeWeight = max(1.0 - sun.z, blockSky.x);
