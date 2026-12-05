@@ -3,7 +3,6 @@ package io.github.lkjsxc.sunsunlantern.settings;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.settings.LanternSettings.BouncePath;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Locale;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
@@ -81,6 +80,11 @@ public final class LanternOptions {
     /** Whether terrain meshes should use the skylight lift and the legacy bounce calculation. */
     public static boolean legacyBounceEnabled() {
         return bouncePath(settings) == BouncePath.LEGACY;
+    }
+
+    /** Whether this renderer runs multi-bounce lighting once the bounce setting is on. */
+    static boolean multiBounceSupported() {
+        return bouncePath(LanternSettings.DEFAULTS) == BouncePath.MULTI_BOUNCE;
     }
 
     private static BouncePath bouncePath(LanternSettings candidate) {
@@ -164,11 +168,6 @@ public final class LanternOptions {
             }
         }
         return Preset.CUSTOM;
-    }
-
-    static List<Preset> availablePresets() {
-        return advancedLightingSupported()
-            ? List.of(Preset.FULL, Preset.FAST, Preset.OFF) : List.of(Preset.FAST, Preset.OFF);
     }
 
     static void setPreset(Preset preset) {
