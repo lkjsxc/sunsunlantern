@@ -47,10 +47,14 @@ public final class CelestialModel {
         double tx = -ca * CI;
         double ty = -sa * C * CI - S * SI;
         double tz = -sa * S * CI + C * SI;
-        double phase = TAU * t / CYCLE_TICKS;
+        // Center each named phase in its Minecraft day; full opposition
+        // occurs at sunset of day zero, rather than at the preceding sunrise.
+        double phaseTime = t - DAY_TICKS / 2.0;
+        if (phaseTime < 0) phaseTime += CYCLE_TICKS;
+        double phase = TAU * phaseTime / CYCLE_TICKS;
         o.phaseAngle = phase;
         double cp = Math.cos(phase), sp = Math.sin(phase);
-        // Full at day zero, then waning, new at day four, then waxing.
+        // Full at the center of day zero, then waning, new at day four, then waxing.
         // The moon's daily hour angle advances more slowly than the sun's.
         o.moonX = -cp * o.sunX + sp * tx;
         o.moonY = -cp * o.sunY + sp * ty;
@@ -76,15 +80,17 @@ public final class CelestialModel {
 
         // Unlike the direct caster, twilight ambient is continuous through the horizon.
         float day = smooth(y, -0.20, 0.30);
-        float dusk = smooth(y, -0.24, -0.035) * (1 - smooth(y, 0.02, 0.35));
+        float dusk = smooth(y, -0.24, -0.035) * (1 - smooth(y, 0.05, 0.40));
         float moonFill = 0.008f * (float) o.illuminated
             * smooth(o.moonY, 0, 0.5) * (1 - day);
         o.daylight = day * weather;
         o.skyPower = (0.0015f + 0.1085f * day + 0.018f * dusk + moonFill)
             * (0.35f + 0.65f * weather);
-        o.skyRed = mix(0.32f, 0.65f, day) + 0.27f * dusk;
-        o.skyGreen = mix(0.48f, 0.81f, day);
-        o.skyBlue = mix(0.90f, 1.0f, day) - 0.25f * dusk;
+        // The diffuse field integrates the whole sky hemisphere. Golden-hour
+        // horizon scatter must warm even surfaces whose sun ray is blocked.
+        o.skyRed = mix(mix(0.32f, 0.65f, day), 0.98f, dusk);
+        o.skyGreen = mix(mix(0.48f, 0.81f, day), 0.58f, dusk);
+        o.skyBlue = mix(mix(0.90f, 1.0f, day), 0.30f, dusk);
         // Linear sky radiance factors; scatter direction is always the exact sun vector.
         float cloud = 1 - weather;
         o.zenithRed = mix(mix(0.008f, 0.20f, day), 0.38f * day, cloud);
