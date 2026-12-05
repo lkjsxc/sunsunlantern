@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Ray;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
@@ -75,6 +76,7 @@ public final class DiffuseField {
     private final BitSet activeRows, activeFaces, publishedRows, primaryChanges;
     private BitSet previousChanges, nextChanges;
     private Sun sun;
+    private List<HeldLight> heldLights;
     private final Ray ray = new Ray();
     private final int size, facesPerRow, faceCount;
     private long epoch = 1;
@@ -99,6 +101,7 @@ public final class DiffuseField {
         this.domain = domain;
         this.quality = quality;
         this.sun = sun;
+        heldLights = VoxelTransport.snapshotHeldLights(scene);
         size = domain.size();
         if (size <= 0) throw new IllegalArgumentException("empty diffuse domain");
         facesPerRow = Math.multiplyExact(size, 6);
@@ -129,9 +132,11 @@ public final class DiffuseField {
      * A new size or quality needs a new field. Safe even during an unfinished solve. */
     public void recenter(Scene scene, Domain bounds, Sun sun, DirtyRegions dirty) {
         if (bounds.size() != size) throw new IllegalArgumentException("diffuse domain size changed");
+        var held = VoxelTransport.snapshotHeldLights(scene);
         reuseRadiance = complete();
         this.scene = scene;
         this.sun = sun;
+        heldLights = held;
         epoch++;
         if (!bounds.equals(domain)) {
             clearLeaving(bounds);
@@ -324,7 +329,7 @@ public final class DiffuseField {
             traceLink(normal);
         } else if (phase == 2) {
             if (current.topologyChanged || current.resolvedDomain != domain) resolveLinks();
-            ray.primary.begin(scene, sun, ray, px, py, pz, normal, current.sky);
+            ray.primary.begin(scene, sun, ray, px, py, pz, normal, current.sky, heldLights);
             phase = 3;
         } else if (!ray.primary.complete()) {
             ray.primary.step(scene, ray);

@@ -14,6 +14,8 @@ public final class VoxelTransport {
     public static final int[] DZ = {0, 0, -1, 1, 0, 0};
     static final int SKY = -2;
     static final int OCCLUDED = -1;
+    public static final int MAX_HELD_LIGHTS = 2;
+    public static final double MAX_HELD_REACH = 12;
 
     private static final float[] LINEAR = new float[256];
 
@@ -29,12 +31,38 @@ public final class VoxelTransport {
         int cell(int x, int y, int z);
         boolean openSky(int x, int y, int z);
         List<Emitter> emitters(int x, int y, int z);
+        /** World-space held sources, independent of captured geometry and placed-source bins.
+         * Return a stable snapshot; the solver copies this list once per generation. */
+        default List<HeldLight> heldLights() { return List.of(); }
         default int emission(int x, int y, int z) { return 0; }
     }
 
     public record Emitter(double x, double y, double z, float red, float green, float blue) {}
 
-    public record Sun(double x, double y, double z, float power) {}
+    /** At most the two local held items. Reach is in blocks, radiance is linear RGB. */
+    public record HeldLight(double x, double y, double z, float red, float green, float blue, double reach) {
+        public HeldLight {
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+                || !Float.isFinite(red) || !Float.isFinite(green) || !Float.isFinite(blue)
+                || red < 0 || green < 0 || blue < 0
+                || !(reach > 0 && reach <= MAX_HELD_REACH)) {
+                throw new IllegalArgumentException("invalid held-light source");
+            }
+        }
+    }
+
+    static List<HeldLight> snapshotHeldLights(Scene scene) {
+        var lights = scene.heldLights();
+        if (lights.size() > MAX_HELD_LIGHTS) throw new IllegalArgumentException("too many held-light sources");
+        return List.copyOf(lights);
+    }
+
+    /** Directional sun tint; sky irradiance retains the existing diffuse tint. */
+    public record Sun(double x, double y, double z, float power, float red, float green, float blue) {
+        public Sun(double x, double y, double z, float power) {
+            this(x, y, z, power, 1, 0.96f, 0.87f);
+        }
+    }
 
     public record Domain(int x, int y, int z, int size) {
         public int face(int px, int py, int pz, int normal) {
@@ -130,17 +158,18 @@ public final class VoxelTransport {
         }
     }
 
-    /** Resumable primary injection: one directional ray, then at most one placed
-     * emitter per step. Reference and runtime use identical arithmetic and ordering. */
+    /** Resumable primary injection: one directional ray, then at most one point
+     * source per step. Reference and runtime use identical arithmetic and ordering. */
     static final class Primary {
         private double px, py, pz;
         private int nx, ny, nz;
         private float red, green, blue;
         private List<Emitter> lights;
-        private int emitter;
+        private List<HeldLight> held;
+        private int emitter, heldEmitter;
 
         void begin(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
-                   int normal, float skyVisibility) {
+                   int normal, float skyVisibility, List<HeldLight> held) {
             this.px = px;
             this.py = py;
             this.pz = pz;
@@ -152,31 +181,44 @@ public final class VoxelTransport {
                 && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY
                 ? (float) cosine * sun.power : 0;
             float sky = 0.11f * sun.power * skyVisibility;
-            red = solar + sky * 0.65f;
-            green = solar * 0.96f + sky * 0.81f;
-            blue = solar * 0.87f + sky;
+            red = solar * sun.red + sky * 0.65f;
+            green = solar * sun.green + sky * 0.81f;
+            blue = solar * sun.blue + sky;
             lights = scene.emitters((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz));
-            emitter = 0;
+            this.held = held;
+            emitter = heldEmitter = 0;
         }
 
-        boolean complete() { return emitter == lights.size(); }
+        boolean complete() { return emitter == lights.size() && heldEmitter == held.size(); }
 
         void step(Scene scene, Ray ray) {
-            Emitter light = lights.get(emitter++);
-            double dx = light.x - px, dy = light.y - py, dz = light.z - pz;
+            if (emitter < lights.size()) {
+                Emitter light = lights.get(emitter++);
+                inject(scene, ray, light.x, light.y, light.z, light.red, light.green, light.blue, 144);
+            } else {
+                HeldLight light = held.get(heldEmitter++);
+                inject(scene, ray, light.x, light.y, light.z, light.red, light.green, light.blue,
+                    light.reach * light.reach);
+            }
+        }
+
+        /** Both point-source types use exactly the same occlusion and falloff. */
+        private void inject(Scene scene, Ray ray, double x, double y, double z,
+                            float r, float g, float b, double reachSquared) {
+            double dx = x - px, dy = y - py, dz = z - pz;
             double lengthSquared = dx * dx + dy * dy + dz * dz;
-            if (lengthSquared <= 0.0001 || lengthSquared >= 144) return;
+            if (lengthSquared <= 0.0001 || lengthSquared >= reachSquared) return;
             double length = Math.sqrt(lengthSquared);
             double cosine = (nx * dx + ny * dy + nz * dz) / length;
             if (cosine <= 0) return;
             if (ray.cast(scene, px, py, pz, dx / length, dy / length, dz / length, length - 0.0001, false) != AIR) {
                 return;
             }
-            double range = 1 - lengthSquared / 144;
+            double range = 1 - lengthSquared / reachSquared;
             float contribution = (float) (cosine * range * range / (lengthSquared + 0.35));
-            red += light.red * contribution;
-            green += light.green * contribution;
-            blue += light.blue * contribution;
+            red += r * contribution;
+            green += g * contribution;
+            blue += b * contribution;
         }
 
         boolean write(float[] result, int offset) {
@@ -190,8 +232,13 @@ public final class VoxelTransport {
 
     static void direct(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
                        int normal, float skyVisibility, float[] result, int offset) {
+        direct(scene, sun, ray, px, py, pz, normal, skyVisibility, result, offset, snapshotHeldLights(scene));
+    }
+
+    static void direct(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
+                       int normal, float skyVisibility, float[] result, int offset, List<HeldLight> held) {
         Primary primary = ray.primary;
-        primary.begin(scene, sun, ray, px, py, pz, normal, skyVisibility);
+        primary.begin(scene, sun, ray, px, py, pz, normal, skyVisibility, held);
         while (!primary.complete()) primary.step(scene, ray);
         primary.write(result, offset);
     }

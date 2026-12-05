@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Ray;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.util.HashMap;
@@ -21,12 +22,14 @@ public final class VoxelReference {
 
     private final Scene scene;
     private final Sun sun;
+    private final List<HeldLight> heldLights;
     private final Ray ray = new Ray();
     private final Map<Face, float[]> primary = new HashMap<>();
 
     public VoxelReference(Scene scene, Sun sun) {
         this.scene = scene;
         this.sun = sun;
+        heldLights = VoxelTransport.snapshotHeldLights(scene);
     }
 
     public Patch converge(List<Face> faces, int maxSamples) {
@@ -98,7 +101,7 @@ public final class VoxelReference {
             }
         }
         float[] value = new float[3];
-        VoxelTransport.direct(scene, sun, ray, face.px(), face.py(), face.pz(), face.normal, visible / 1024.0f, value, 0);
+        VoxelTransport.direct(scene, sun, ray, face.px(), face.py(), face.pz(), face.normal, visible / 1024.0f, value, 0, heldLights);
         return value;
     }
 }

@@ -6,6 +6,7 @@ import java.util.Locale;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 
@@ -22,6 +23,7 @@ public final class VoxelTransportPacing {
         private final int[] cells = new int[SIZE * SIZE * SIZE];
         private final int[] tops = new int[SIZE * SIZE];
         private List<Emitter> lights = List.of();
+        private List<HeldLight> held = List.of();
 
         Rooms() {
             room(3, 3, 3, 12, 12, 12);
@@ -38,6 +40,7 @@ public final class VoxelTransportPacing {
         void shutter(boolean closed) { set(7, 12, 7, closed ? WALL : VoxelTransport.AIR); }
 
         void lights(List<Emitter> lights) { this.lights = List.copyOf(lights); }
+        void held(List<HeldLight> lights) { held = lights; }
 
         void lamp(boolean on) {
             lights = on ? List.of(new Emitter(7.5, 5.5, 7.5, 1.4f, 0.7f, 0.25f)) : List.of();
@@ -63,6 +66,7 @@ public final class VoxelTransportPacing {
         }
 
         @Override public List<Emitter> emitters(int x, int y, int z) { return lights; }
+        @Override public List<HeldLight> heldLights() { return held; }
     }
 
     private record Sample(long ns, long faces, long links, long primary) {}
