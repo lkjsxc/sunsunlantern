@@ -29,8 +29,10 @@ abstract class WaterShaderSourceMixin {
             String position = sodium ? "vec3 position = _vert_position + translation;"
                 : "vec3 pos = Position + (ChunkPosition - CameraBlockPos) + CameraOffset;";
             if (type == ShaderType.VERTEX && source.contains(position)) {
-                callback.setReturnValue(source.replace("void main() {", "layout(location = 5) out vec3 lanternGiPosition;\n\nvoid main() {")
-                    .replace(position, position + "\n    lanternGiPosition = " + (sodium ? "position;" : "pos;")));
+                callback.setReturnValue(source.replace("void main() {", "layout(location = 5) out vec3 lanternGiPosition;\nlayout(location = 6) out vec2 lanternBlockSky;\nlayout(location = 7) out vec3 lanternMaterialTint;\nvoid main() {")
+                    .replace(position, position + "\n    lanternGiPosition = " + (sodium
+                        ? "position;\n    lanternBlockSky = clamp((_vert_tex_light_coord * 16.0 - 0.5) / 15.0, 0.0, 1.0);\n    lanternMaterialTint = _vert_color.rgb;"
+                        : "pos;\n    lanternBlockSky = clamp(vec2(UV2) / 240.0, 0.0, 1.0);\n    lanternMaterialTint = Color.rgb;")));
             } else if (type == ShaderType.FRAGMENT) {
                 String shaded = sodium ? "color *= v_Color; // Apply per-vertex color modulator" : " * vertexColor;";
                 if (!source.contains(shaded)) return;
@@ -40,9 +42,10 @@ abstract class WaterShaderSourceMixin {
                     .replace("void main() {", "#include <sunsunlantern:gi_terrain.glsl>\n\nvoid main() {")
                     .replace("fragColor = calculateFinalColor(color);", """
                         float coverage;
-                        vec3 gi = lanternDiffuse(lanternAlbedo.rgb, coverage);
+                        vec3 coarse;
+                        vec3 gi = lanternDiffuse(lanternAlbedo.rgb, color.rgb, coverage, coarse);
                         if (GiOptions.y == 0) {
-                            fragColor = mix(calculateFinalColor(color), vec4(gi, color.a), coverage);
+                            fragColor = mix(calculateFinalColor(vec4(coarse, color.a)), vec4(gi, color.a), coverage);
                         } else if (GiOptions.y == 6) {
                             fragColor = calculateFinalColor(vec4(0, 0, 0, color.a));
                         } else {

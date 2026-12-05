@@ -8,6 +8,7 @@ import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
+import io.github.lkjsxc.sunsunlantern.far.FarTerrain;
 import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import net.minecraft.client.renderer.GameRenderer;
@@ -38,6 +39,7 @@ abstract class AtmosphereFrameMixin {
         boolean drawSky, boolean postEffects, Operation<Void> original, @Local(ordinal = 0) Matrix4f projection) {
         var state = gameRenderState.levelRenderState;
         try {
+            FarTerrain.beginFrame();
             var worldFog = UnderwaterRenderer.begin(state, projection, fog);
             AtmosphereRenderer.begin(state, projection, drawSky);
             original.call(renderer, allocator, outline, camera, worldFog, fogColor, drawSky, postEffects);
@@ -45,6 +47,7 @@ abstract class AtmosphereFrameMixin {
                 ShadowRenderer.draw(state, mainRenderTarget());
             }
         } finally {
+            FarTerrain.endFrame();
             WaterRenderer.end();
             AtmosphereRenderer.end();
         }

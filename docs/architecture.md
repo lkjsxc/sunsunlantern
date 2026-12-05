@@ -306,3 +306,44 @@ witness. Its offline reference uses the same voxel geometry and light
 parameters and independently samples whole diffuse paths. Its command-line
 entry point emits component RGB, convergence and the alpha.24 skylight and
 chroma encodings for the fixture.
+
+### Far terrain stages and diffuse detail
+
+With experimental transport enabled, stock, Sodium and DH 3.3.4 shade opaque
+terrain with the same quantized sun direction, primary sun color and diffuse
+sky fill. Outside the cache, the shader uses the mesh sky-light and block-light
+channels. Coarse sunlight has no resolved blocker or bounce path. The 32³ cache
+blends from that estimate to traced incident radiance across a three-block
+collar at its six faces. Fast and Full change the worker's sampling budget.
+DH supplies material color and face orientation at its own mesh resolution.
+
+Both the standalone and combined opaque passes integrate aerial perspective
+from the 24-block onset through skylight in the loaded voxel atlas. The far
+pass runs the same optical integral over depth in the provider's projection.
+The adapter declares coverage encoding, depth clip range and clear value.
+A clear depth sample leaves the provider's pixel alone. The last observed air
+light can extend beyond the loaded window along a ray with a known receiver.
+
+On the render thread, a provider advertises provisional capabilities at frame
+start and validates borrowed attachments at the specific terrain hook. The
+supported stages are before far transparency, before composite and after
+composite. The DH adapter owns shader translation, material IDs, per-pipeline
+variants and opaque water copies. It exposes RGBA8 straight coverage and
+zero-to-one reverse depth on the pinned Blaze3D route. It owns its seam fade.
+The haze pass writes RGB only. For transmittance T, scattering L and coverage A,
+straight color becomes T*C + (1-T)*L. Premultiplied color becomes
+T*Cp + A*(1-T)*L.
+
+Lantern cancels native DH fog only after its replacement draw succeeds at the
+fog hook. Both a native draw and a replacement draw consume fog ownership for
+that composite. When DH skips the fog hook, Lantern may draw once immediately
+before composite. Unknown alpha, unavailable depth, unusable projection or
+missing skylight volume leaves native fog in control. A missing opaque bed
+sample preserves native far water. The deferred-transparency route retains
+provider fog and water. DH and Voxy supply no validated final depth for the
+underwater post-process, so the game retains underwater fog on those routes.
+Voxy has no Lantern far attachment adapter.
+
+The fog diagnostic is available independently of GI through
+`/lanterntransport fog`. Without GI it isolates Lantern's atmospheric scatter
+on daytime terrain. With GI the near mesh can also display its native fog.

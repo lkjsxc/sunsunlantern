@@ -1,0 +1,76 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import static io.github.lkjsxc.sunsunlantern.core.FarOptics.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+
+class FarOpticsTest {
+    @Test void nativeFogRemainsUntilEveryInputIsAvailable() {
+        for (var alpha : Alpha.values()) {
+            assertEquals(alpha != Alpha.UNKNOWN, canHaze(HAZE, alpha, true));
+            assertFalse(canHaze(HAZE, alpha, false));
+            for (int bit : new int[]{FAR_COLOR, FAR_DEPTH, FOG_REPLACEMENT, COMPOSITE_ORDER}) {
+                assertFalse(canHaze(HAZE & ~bit, alpha, true));
+            }
+        }
+        for (int bit : new int[]{FAR_WATER_MASK, FAR_WATER_SURFACE, OPAQUE_SNAPSHOT, COMPOSITE_ORDER}) {
+            assertFalse(has(WATER & ~bit, WATER));
+        }
+        assertFalse(has(WATER | HAZE, FINAL_DEPTH));
+    }
+
+    @Test void capturedClipRangeIsIndependentOfTheDepthDirection() {
+        for (var range : DepthRange.values()) {
+            float nearClip = range == DepthRange.ZERO_TO_ONE ? 0 : -1;
+            assertEquals(nearClip, range.bias);
+            assertEquals(1, range.scale + range.bias);
+            assertEquals((1 + nearClip) / 2, 0.5f * range.scale + range.bias);
+        }
+    }
+
+    // Check the actual display shader/blend factors along with the numeric oracle.
+    private static String source(String path) throws Exception {
+        return Files.readString(Path.of("../../src/minecraft26.3").resolve(path));
+    }
+
+    private static String shader(String path) throws Exception {
+        return source("resources/assets/sunsunlantern/shaders/" + path);
+    }
+
+    @Test void overlayPreservesCoverageForStraightAndPremultipliedColor() throws Exception {
+        String pipeline = source("java/io/github/lkjsxc/sunsunlantern/atmosphere/AtmosphereRenderer.java");
+        assertTrue(pipeline.contains("premultiplied ? BlendFactor.DST_ALPHA : BlendFactor.SRC_ALPHA"));
+        assertTrue(pipeline.contains("BlendFactor.ONE_MINUS_SRC_ALPHA"));
+        assertTrue(pipeline.contains("ColorTargetState.WRITE_COLOR"));
+        assertTrue(shader("core/atmosphere.fsh").contains("vec4(haze.rgb * haze.a, haze.a)"));
+        for (double alpha : new double[]{0, 0.125, 0.7, 1}) {
+            for (double trans : new double[]{0, 0.25, 0.9, 1}) {
+                double src = 0.31, air = 0.78, opacity = 1 - trans;
+                double straight = opacity * air + trans * src;
+                double premultiplied = alpha * (opacity * air) + trans * (alpha * src);
+                assertEquals(alpha * straight, premultiplied, 1e-12);
+            }
+        }
+    }
+
+    @Test void cacheEdgeConvergesToCoarseMeshRadiance() throws Exception {
+        String diffuse = shader("include/gi_terrain.glsl");
+        assertTrue(diffuse.contains("min(world, float(size) - world)"));
+        assertTrue(diffuse.contains("smoothstep(0.0, 3.0, min(edge.x, min(edge.y, edge.z)))"));
+        assertTrue(diffuse.contains("lanternCoarseDiffuse("));
+        double last = 0.25;
+        for (int i = -64; i <= 256; i++) {
+            double edge = i / 64.0;
+            double t = Math.clamp(edge / 3, 0, 1);
+            double w = t * t * (3 - 2 * t);
+            double value = (1 - w) * 0.25 + w * 0.90;
+            assertTrue(value >= last - 1e-12 && value - last < 0.006);
+            if (edge <= 0) assertEquals(0.25, value);
+            if (edge >= 3) assertEquals(0.90, value);
+            last = value;
+        }
+    }
+}

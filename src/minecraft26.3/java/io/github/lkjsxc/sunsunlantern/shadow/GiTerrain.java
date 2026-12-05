@@ -15,6 +15,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.api.vertex.VertexFormat;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.InspectionLayer;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
@@ -79,13 +80,10 @@ public final class GiTerrain extends RenderPipeline {
     private static boolean skylitCamera;
     private static boolean loggedPipeline;
     private static boolean complete;
-    private static volatile Layer layer = Layer.COLOR;
 
     private record Update(long generation, DiffuseField field, GiScene snapshot, Domain bounds, Quality quality,
                           List<DiffuseField.Band> bands,
                           long elapsedNs, long bufferBytes, int sweeps) {}
-
-    public enum Layer { COLOR, SOURCE, DIRECT, BOUNCE1, BOUNCE2, SKY_VISIBILITY, FOG, BLOCKERS }
 
     private GiTerrain(RenderPipeline original, Identifier shader) {
         super(Identifier.fromNamespaceAndPath("sunsunlantern", "gi/" + original.getLocation().getNamespace()
@@ -113,20 +111,12 @@ public final class GiTerrain extends RenderPipeline {
         }
     }
 
-    public static void inspect(Layer next) {
-        layer = next;
-    }
-
     public static boolean inspecting() {
-        return active() && layer != Layer.COLOR;
-    }
-
-    public static boolean inspectingFog() {
-        return ENABLED && layer == Layer.FOG;
+        return InspectionLayer.current() == InspectionLayer.FOG || active() && InspectionLayer.current() != InspectionLayer.COLOR;
     }
 
     public static boolean drawHaze() {
-        return !active() || skylitCamera && (layer == Layer.COLOR || layer == Layer.FOG);
+        return !active() || skylitCamera && (InspectionLayer.current() == InspectionLayer.COLOR || InspectionLayer.current() == InspectionLayer.FOG);
     }
 
     public static boolean active() {
@@ -180,9 +170,9 @@ public final class GiTerrain extends RenderPipeline {
             next = new Domain((pos.getX() & ~7) - 12, (pos.getY() & ~7) - 10, (pos.getZ() & ~7) - 12, SIZE);
         }
         // Quantize slow changes to keep a full solve time between transport generations.
-        double angle = Math.rint(state.skyRenderState.sunAngle * 96 / Math.PI) * Math.PI / 96;
-        float brightness = Math.clamp((float) Math.cos(angle) / 0.18f, 0, 1) * state.skyRenderState.rainBrightness;
-        var nextSun = new Sun(-Math.sin(angle), Math.cos(angle), 0, Math.round(brightness * 8) / 8.0f);
+        double angle = Sun.sampleAngle(state.skyRenderState.sunAngle);
+        var nextSun = new Sun(-Math.sin(angle), Math.cos(angle), 0,
+            Sun.samplePower(Math.cos(angle), state.skyRenderState.rainBrightness));
         Quality nextQuality = switch (QUALITY_OVERRIDE) {
             case "fast" -> Quality.FAST;
             case "full" -> Quality.FULL;
@@ -259,10 +249,11 @@ public final class GiTerrain extends RenderPipeline {
         }
 
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(32);
+            var bytes = stack.malloc(48);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
                 .putFloat((float) (camera.pos.z - domain.z())).putFloat(0);
-            bytes.putInt(SIZE).putInt(layer.ordinal()).putInt(0).putInt(0).flip();
+            bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(0).putInt(0);
+            bytes.putFloat((float) sun.x()).putFloat((float) sun.y()).putFloat(sun.power()).putFloat(0).flip();
             frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
                 GpuBuffer.USAGE_UNIFORM);
         }

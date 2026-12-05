@@ -1,7 +1,7 @@
-package io.github.lkjsxc.sunsunlantern.mixin;
+package io.github.lkjsxc.sunsunlantern.mixin.dh;
 
 import com.mojang.renderpearl.api.pipeline.ShaderType;
-import io.github.lkjsxc.sunsunlantern.water.DistantWaterRenderer;
+import io.github.lkjsxc.sunsunlantern.far.dh.DistantTerrainPipelines;
 import net.minecraft.resources.Identifier;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -10,16 +10,32 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(targets = "net.minecraft.client.renderer.ShaderManager$Configs")
-abstract class DistantHorizonsWaterShaderMixin {
+abstract class DistantHorizonsTerrainShaderMixin {
     @Shadow public abstract String getShader(Identifier id, ShaderType type);
 
     @Inject(method = "getShader", at = @At("HEAD"), cancellable = true)
     private void lantern$distantWaterSource(Identifier id, ShaderType type, CallbackInfoReturnable<String> callback) {
-        if (!id.equals(DistantWaterRenderer.SHADER)) return;
+        boolean opaque = id.equals(DistantTerrainPipelines.OPAQUE);
+        if (!opaque && !id.equals(DistantTerrainPipelines.SHADER)) return;
         boolean vertex = type == ShaderType.VERTEX;
         String source = getShader(Identifier.fromNamespaceAndPath("distanthorizons",
             vertex ? "terrain/blaze/vert" : "terrain/blaze/frag"), type);
         if (source == null) return;
+        if (opaque) {
+            if (!vertex) {
+                callback.setReturnValue(source);
+            } else if (source.contains("vertexColor *= vColor;")) {
+                callback.setReturnValue(source.replace("void main()", """
+                    #include <sunsunlantern:atmosphere.glsl>
+                    #include <sunsunlantern:coarse_diffuse.glsl>
+                    #include <sunsunlantern:dh_normal.glsl>
+                    void main()""").replace("vertexColor *= vColor;", """
+                        vertexColor *= vColor;
+                        vertexColor.rgb = lanternCoarseDiffuse(vColor.rgb, vertexColor.rgb, dhNormal(irisNormal),
+                            vec2(float(lights & 15u), float(lights >> 4u)) / 15.0, AtmosphereSun.xyz);"""));
+            }
+            return;
+        }
         if (vertex) {
             if (!source.contains("vTextureTileId = textureTile;")) return;
             callback.setReturnValue(source
@@ -31,12 +47,12 @@ abstract class DistantHorizonsWaterShaderMixin {
             // and only replace that material, after computing derivatives in uniform flow.
             callback.setReturnValue(source
                 .replace("void main()", "layout(location = 7) flat in uint lanternMaterial;\n"
-                    + "#include <sunsunlantern:distant_water.glsl>\n\nvoid main()")
+                    + "#include <sunsunlantern:dh_normal.glsl>\n#include <sunsunlantern:distant_water.glsl>\n\nvoid main()")
                 .replace("fragColor = vertexColor;", "vec3 lanternDx = dFdx(vertexWorldPos);\n"
                     + "    vec3 lanternDy = dFdy(vertexWorldPos);\n    fragColor = vertexColor;")
-                .replace("if (uNoiseEnabled", "if (lanternMaterial == 12u) {\n"
-                    + "        fragColor = lanternDistantWater(vertexWorldPos, lanternDx, lanternDy, vNormalIndex);\n"
-                    + "        return;\n    }\n    if (uNoiseEnabled"));
+                .replace("if (uNoiseEnabled", "if (lanternMaterial == 12u) {\n        float depth = texelFetch(LanternDistantDepth, ivec2(gl_FragCoord.xy), 0).r;\n        if (depth != DistantDepthMapping.z) {\n"
+                    + "        fragColor = lanternDistantWater(vertexWorldPos, lanternDx, lanternDy, dhNormal(vNormalIndex), depth);\n"
+                    + "        return;\n        }\n    }\n    if (uNoiseEnabled"));
         }
     }
 }

@@ -31,7 +31,9 @@ abstract class ShadowPipelineMixin {
         register(AtmosphereRenderer.SKY);
         register(AtmosphereRenderer.OPAQUE_SKY);
         register(AtmosphereRenderer.HAZE);
-        if (GiTerrain.ENABLED) registerOptional(AtmosphereRenderer.DISTANT_FOG_INSPECTION);
+        registerOptional(AtmosphereRenderer.FOG_INSPECTION);
+        registerOptional(AtmosphereRenderer.PREMULTIPLIED_HAZE);
+        registerOptional(AtmosphereRenderer.PREMULTIPLIED_INSPECTION);
         CloudTintPipelines.register(ShadowPipelineMixin::register);
         WaterPipelines.registerStock(ShadowPipelineMixin::registerOptional);
         GiTerrain.registerStock(ShadowPipelineMixin::registerOptional);

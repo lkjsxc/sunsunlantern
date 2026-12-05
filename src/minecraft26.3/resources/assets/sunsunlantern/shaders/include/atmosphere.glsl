@@ -6,6 +6,7 @@ layout(std140) uniform LanternAtmosphere {
     vec4 AtmosphereWeather;
     vec4 AtmosphereCameraInVolume;
     ivec4 AtmosphereAtlasOffset;
+    vec4 AtmosphereDepthMapping;
 };
 
 float lanternDusk() {

@@ -1,5 +1,6 @@
 package io.github.lkjsxc.sunsunlantern.mixin;
 
+import io.github.lkjsxc.sunsunlantern.far.DistantHorizonsSupport;
 import java.util.List;
 import java.util.Set;
 import net.fabricmc.loader.api.FabricLoader;
@@ -14,12 +15,8 @@ public final class RendererMixins implements IMixinConfigPlugin {
         if (loader.isModLoaded("iris") || loader.isModLoaded("vitrail")) {
             return false;
         }
-        if (mixinClassName.endsWith(".DistantHorizonsAtmosphereMixin")
-            || mixinClassName.endsWith(".DistantHorizonsFogMixin")
-            || mixinClassName.contains(".DistantHorizonsWater")) {
-            return loader.getModContainer("distanthorizons")
-                .map(mod -> mod.getMetadata().getVersion().getFriendlyString().equals("3.3.4"))
-                .orElse(false);
+        if (mixinClassName.contains(".mixin.dh.")) {
+            return DistantHorizonsSupport.available();
         }
         if (mixinClassName.endsWith(".SodiumTerrainMixin") || mixinClassName.endsWith(".SodiumMeshTimingMixin")
             || mixinClassName.endsWith(".WaterSodiumTerrainMixin")) {

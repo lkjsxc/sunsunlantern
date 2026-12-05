@@ -20,11 +20,15 @@ void main() {
     float depth = 0.5;
 #else
     float depth = texelFetch(AtmosphereDepth, ivec2(gl_FragCoord.xy), 0).r;
-    if (depth == 0.0) {
+    if (depth == AtmosphereDepthMapping.z) {
         discard;
     }
 #endif
+    if (AtmosphereDepthMapping.x != 0.0) {
+        depth = depth * AtmosphereDepthMapping.x + AtmosphereDepthMapping.y;
+    }
 #ifndef RENDERPEARL_DEPTH_IS_ZERO_TO_ONE
+    else
     depth = depth * 2.0 - 1.0;
 #endif
     vec4 relative = vec4(worldAtZeroDepth, worldWAtZeroDepth) + AtmosphereClipToWorld[2] * depth;
@@ -45,10 +49,14 @@ void main() {
     }
     vec4 haze = lanternHazeOverlay(fromCamera, sqrt(rayLengthSquared), skyPalette);
 #ifdef LANTERN_FOG_INSPECTION
-    // Preserve DH's coverage alpha but isolate additive haze on a black surface.
+    // Isolate scattered radiance over a black surface.
     fragColor = vec4(haze.rgb * haze.a, 0.0);
 #else
+#ifdef LANTERN_PREMULTIPLIED
+    fragColor = vec4(haze.rgb * haze.a, haze.a);
+#else
     fragColor = haze;
+#endif
 #endif
 #endif
 }

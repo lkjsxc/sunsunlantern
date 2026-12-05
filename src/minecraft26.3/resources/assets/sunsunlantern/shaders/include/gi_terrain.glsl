@@ -1,24 +1,22 @@
 layout(location = 5) in vec3 lanternGiPosition;
+layout(location = 6) in vec2 lanternBlockSky;
+layout(location = 7) in vec3 lanternMaterialTint;
 
 layout(std140) uniform LanternGi {
     vec4 GiCameraInDomain;
     ivec4 GiOptions;
+    vec4 GiSun;
 };
 uniform sampler2D LanternRadiance;
 
-vec3 giToLinear(vec3 s) {
-    return mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), s));
-}
+#include <sunsunlantern:coarse_diffuse.glsl>
 
-vec3 giToDisplay(vec3 linear) {
-    return mix(12.92 * linear, 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), linear));
-}
-
-vec3 lanternDiffuse(vec3 albedo, out float coverage) {
+vec3 lanternDiffuse(vec3 albedo, vec3 litColor, out float coverage, out vec3 coarse) {
     coverage = 0.0;
     vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
     vec3 normal = normalize(cross(dFdx(lanternGiPosition), dFdy(lanternGiPosition)));
     if (dot(normal, lanternGiPosition) > 0.0) normal = -normal;
+    coarse = lanternCoarseDiffuse(albedo * lanternMaterialTint, litColor, normal, lanternBlockSky, GiSun.xyz);
     vec3 axis = abs(normal);
     int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
         : axis.x > 0.99 ? 4 + int(normal.x > 0.0) : -1;

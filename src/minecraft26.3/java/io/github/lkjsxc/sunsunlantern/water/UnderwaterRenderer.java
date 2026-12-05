@@ -7,6 +7,7 @@ import com.mojang.renderpearl.api.commands.CommandEncoder;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
+import io.github.lkjsxc.sunsunlantern.far.FarTerrain;
 import java.nio.ByteBuffer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BiomeColors;
@@ -39,7 +40,7 @@ public final class UnderwaterRenderer {
         var level = client.level;
         var camera = state.cameraRenderState;
         var requested = LanternOptions.water();
-        if (requested == WaterMode.OFF || camera.fogType != FogType.WATER || state.renderWireframeTerrain
+        if (!FarTerrain.supportsUnderwater() || requested == WaterMode.OFF || camera.fogType != FogType.WATER || state.renderWireframeTerrain
             || level == null || level.dimension() != Level.OVERWORLD || !ShadowRenderer.supportsUnderwater(requested)) {
             return originalFog;
         }

@@ -34,7 +34,16 @@ public final class VoxelTransport {
 
     public record Emitter(double x, double y, double z, float red, float green, float blue) {}
 
-    public record Sun(double x, double y, double z, float power) {}
+    public record Sun(double x, double y, double z, float power) {
+        public static double sampleAngle(float angle) {
+            return Math.rint(angle * 96 / Math.PI) * Math.PI / 96;
+        }
+
+        public static float samplePower(double sunY, float weatherBrightness) {
+            float brightness = Math.clamp((float) sunY / 0.18f, 0, 1) * weatherBrightness;
+            return Math.round(brightness * 8) / 8.0f;
+        }
+    }
 
     public record Domain(int x, int y, int z, int size) {
         public int face(int px, int py, int pz, int normal) {

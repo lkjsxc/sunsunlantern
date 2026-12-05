@@ -1,6 +1,8 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.InspectionLayer;
+import io.github.lkjsxc.sunsunlantern.far.FarTerrain;
 import io.github.lkjsxc.sunsunlantern.core.GroundWetness;
 import io.github.lkjsxc.sunsunlantern.rain.RainCover;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
@@ -36,18 +38,18 @@ public final class ShadowClient implements ClientModInitializer {
             return;
         }
         instance = this;
-        if (GiTerrain.ENABLED) {
-            ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> {
-                var command = ClientCommands.literal("lanterntransport");
-                for (var layer : GiTerrain.Layer.values()) {
-                    command.then(ClientCommands.literal(layer.name().toLowerCase(Locale.ROOT)).executes(context -> {
-                        GiTerrain.inspect(layer);
-                        return 1;
-                    }));
-                }
-                dispatcher.register(command);
-            });
-        }
+        FarTerrain.initialize();
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> {
+            var command = ClientCommands.literal("lanterntransport");
+            for (var layer : InspectionLayer.values()) {
+                if (!GiTerrain.ENABLED && layer != InspectionLayer.COLOR && layer != InspectionLayer.FOG) continue;
+                command.then(ClientCommands.literal(layer.name().toLowerCase(Locale.ROOT)).executes(context -> {
+                    layer.select();
+                    return 1;
+                }));
+            }
+            dispatcher.register(command);
+        });
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) ->
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
@@ -57,6 +59,7 @@ public final class ShadowClient implements ClientModInitializer {
             GiTerrain.close();
             ShadowRenderer.close();
             WaterRenderer.close();
+            FarTerrain.close();
             RainCover.SHARED.close();
         });
     }

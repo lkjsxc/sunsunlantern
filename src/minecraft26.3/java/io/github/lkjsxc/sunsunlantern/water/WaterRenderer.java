@@ -121,19 +121,20 @@ public final class WaterRenderer {
         end();
         DEPTH.close();
         COLOR.close();
-        DistantWaterRenderer.close();
     }
 
-    static final class SceneCopy {
+    public static final class SceneCopy {
         private final String name;
         private GpuTexture texture;
-        GpuTextureView view;
+        private GpuTextureView view;
 
-        SceneCopy(String name) {
+        public GpuTextureView view() { return view; }
+
+        public SceneCopy(String name) {
             this.name = name;
         }
 
-        void copy(CommandEncoder encoder, GpuTexture source) {
+        public void copy(CommandEncoder encoder, GpuTexture source) {
             int width = source.getWidth(0);
             int height = source.getHeight(0);
             if (texture == null || texture.getWidth(0) != width || texture.getHeight(0) != height
@@ -147,7 +148,7 @@ public final class WaterRenderer {
             encoder.copyTextureToTexture(source, texture, 0, 0, 0, 0, 0, width, height);
         }
 
-        void close() {
+        public void close() {
             if (view != null) {
                 view.close();
                 view = null;
