@@ -108,22 +108,23 @@ final class GiScene implements VoxelTransport.Scene {
         return false;
     }
 
-    enum SourceChange { NONE, UPDATED, REMOVED }
+    enum SourceChange { NONE, UPDATED, ADDED, REMOVED }
 
     SourceChange sourceChangeSince(GiScene prior) {
         if (prior == null) return SourceChange.NONE;
-        if (held.size() < prior.held.size() || prior.hasRemovedPlacedSourceIn(this)) return SourceChange.REMOVED;
+        if (held.size() < prior.held.size() || hasPlacedSourceAbsentFrom(prior, this)) return SourceChange.REMOVED;
+        if (held.size() > prior.held.size() || hasPlacedSourceAbsentFrom(this, prior)) return SourceChange.ADDED;
         return !held.equals(prior.held) || hasChangedSourcesIn(prior) || prior.hasChangedSourcesIn(this)
             ? SourceChange.UPDATED : SourceChange.NONE;
     }
 
-    private boolean hasRemovedPlacedSourceIn(GiScene next) {
-        for (int i = 0; i < sections.length; i++) {
-            var previous = sections[i];
-            if (previous == null || previous.sources().isEmpty()) continue;
-            var current = next.section(x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH);
-            // A capture boundary can hide a source without a block-level removal.
-            if (current != null && current != previous && !current.sources().containsAll(previous.sources())) return true;
+    private static boolean hasPlacedSourceAbsentFrom(GiScene first, GiScene second) {
+        for (int i = 0; i < first.sections.length; i++) {
+            var known = first.sections[i];
+            if (known == null || known.sources().isEmpty()) continue;
+            var other = second.section(first.x + i % WIDTH, first.y + i / (WIDTH * WIDTH), first.z + i / WIDTH % WIDTH);
+            // A capture boundary can hide a source without a block-level edit.
+            if (other != null && other != known && !other.sources().containsAll(known.sources())) return true;
         }
         return false;
     }

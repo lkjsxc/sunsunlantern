@@ -60,6 +60,26 @@ final class GiPublicationTest {
     }
 
     @Test
+    void addingAnEmitterAdmitsPrimaryLightWhereThePreviousResultWasDark() {
+        var publication = new GiPublication(SIZE);
+        publication.domain(new Domain(0, 0, 0, SIZE));
+        var lit = publication.solve(false);
+        int darkStart = SIZE / 2;
+        publication.publish(lit, 0, 0, 1, 0, x -> x < darkStart, NO_UPLOAD);
+        publication.sourceAdded(1);
+        var after = publication.solve(false);
+        assertFalse(publication.accepts(lit));
+        assertEquals(SIZE, publication.coverage());
+
+        assertEquals(SIZE - darkStart, publication.publish(after, 0, 0, 0, 2, (offset, x, y, width) -> {
+            assertEquals(darkStart, offset);
+            assertEquals(SIZE - darkStart, width);
+        }));
+        assertEquals(0, publication.publish(after, 0, 0, 0, 3, NO_UPLOAD));
+        assertEquals(SIZE, publication.publish(after, 0, 0, 1, 4, NO_UPLOAD));
+    }
+
+    @Test
     void removingAnEmitterReplacesAnUnfinishedSourceImmediately() {
         var publication = new GiPublication(SIZE);
         publication.domain(new Domain(0, 0, 0, SIZE));

@@ -4,6 +4,7 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.function.IntPredicate;
 
 /** Render-side validity and source scheduling for a world-coordinate toroidal radiance atlas. */
 public final class GiPublication {
@@ -17,10 +18,10 @@ public final class GiPublication {
     private static final long SOURCE_RETENTION_NS = 20_000_000_000L;
     private final int size;
     private final Source[] cells;
-    private final BitSet revoked = new BitSet();
+    private final BitSet revoked = new BitSet(), dark = new BitSet();
     private Domain domain;
     private long visibility;
-    private Source latest = new Source(0);
+    private Source latest = new Source(0, false);
     private Source solving;
     private Ticket ticket;
     private boolean capturePending;
@@ -29,11 +30,13 @@ public final class GiPublication {
 
     private static final class Source {
         final long revision;
+        final boolean addedEmitter;
         long supersededAt;
         boolean superseded;
 
-        Source(long revision) {
+        Source(long revision, boolean addedEmitter) {
             this.revision = revision;
+            this.addedEmitter = addedEmitter;
         }
 
         boolean expired(long now) {
@@ -50,6 +53,7 @@ public final class GiPublication {
     public void invalidate(boolean geometry) {
         visibility++;
         Arrays.fill(cells, null);
+        dark.clear();
         revoked.set(0, cells.length, geometry);
         coverage = 0;
         maskDirty = true;
@@ -90,9 +94,19 @@ public final class GiPublication {
     }
 
     public void sourceChanged(long now) {
+        sourceChanged(now, false);
+    }
+
+    private void sourceChanged(long now, boolean addedEmitter) {
         latest.supersededAt = now;
         latest.superseded = true;
-        latest = new Source(latest.revision + 1);
+        latest = new Source(latest.revision + 1, addedEmitter);
+    }
+
+    /** A new emitter can light dark cells with primary estimates while bounce catches up. */
+    public void sourceAdded(long now) {
+        sourceChanged(now, true);
+        ticket = null;
     }
 
     /** Published bounces include the removed source. Revoke those mixed estimates on the next draw. */
@@ -127,22 +141,26 @@ public final class GiPublication {
     }
 
     public int publish(Ticket result, int y, int z, int sweep, long now, Upload upload) {
+        return publish(result, y, z, sweep, now, cell -> true, upload);
+    }
+
+    public int publish(Ticket result, int y, int z, int sweep, long now, IntPredicate lit, Upload upload) {
         if (!fresh(result, now)) return 0;
         int atlasY = Math.floorMod(domain.y() + y, size) * size + Math.floorMod(domain.z() + z, size);
         int firstX = Math.floorMod(domain.x(), size);
         int uploaded = 0;
-        // Split at the physical end of the texture. Primary bands fill holes and
-        // leave visible bounced light until a replacement indirect band arrives.
+        // Split at the texture edge. Primary bands also fill dark cells on emitter
+        // addition. Previously lit cells keep their bounce until an indirect band.
         for (int offset = 0; offset < size;) {
             int atlasX = (firstX + offset) % size;
             int slot = atlasY * size + atlasX;
-            if (sweep == 0 && cells[slot] != null) {
+            if (sweep == 0 && !acceptsPrimary(slot)) {
                 offset++;
                 continue;
             }
             int limit = Math.min(size - offset, size - atlasX);
             int width = 1;
-            while (width < limit && (sweep > 0 || cells[slot + width] == null)) width++;
+            while (width < limit && (sweep > 0 || acceptsPrimary(slot + width))) width++;
             upload.write(offset, atlasX, atlasY, width);
             for (int i = slot; i < slot + width; i++) {
                 if (cells[i] == null) {
@@ -150,12 +168,17 @@ public final class GiPublication {
                     maskDirty = true;
                 }
                 cells[i] = solving;
+                dark.set(i, !lit.test(offset + i - slot));
                 revoked.clear(i);
             }
             uploaded += width;
             offset += width;
         }
         return uploaded;
+    }
+
+    private boolean acceptsPrimary(int slot) {
+        return cells[slot] == null || solving.addedEmitter && dark.get(slot);
     }
 
     public boolean writeMask(ByteBuffer pixels) {

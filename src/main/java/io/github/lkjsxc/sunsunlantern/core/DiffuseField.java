@@ -109,7 +109,17 @@ public final class DiffuseField {
     private int pendingRow, pendingFace;
     private long visibilityRebuilds, visibilityRays, gatheredFaces, reusedBounceFaces;
 
-    public record Band(int y, int z, int sweep, short[] texels) {}
+    public record Band(int y, int z, int sweep, short[] texels) {
+        public boolean lit(int x) {
+            int start = x * 6 * LAYERS * 4;
+            for (int at = start; at < start + 6 * LAYERS * 4; at += LAYERS * 4) {
+                if ((texels[at] | texels[at+1] | texels[at+2] | texels[at+16] | texels[at+17] | texels[at+18]) != 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
 
     public DiffuseField(Scene scene, Domain domain, Sun sun) {
         this(scene, domain, sun, Quality.FULL);

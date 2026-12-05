@@ -256,6 +256,9 @@ public final class GiTerrain extends RenderPipeline {
         if (removedEmitter && !reset && !visibilityChanged) {
             PUBLICATION.sourceRemoved(now);
             revokeMeter();
+        } else if (emitterChange == GiScene.SourceChange.ADDED) {
+            PUBLICATION.sourceAdded(now);
+            revokeMeter();
         } else if (changedSun || changedEmitters) {
             PUBLICATION.sourceChanged(now);
         }
@@ -301,7 +304,7 @@ public final class GiTerrain extends RenderPipeline {
                     long uploadStart = System.nanoTime();
                     int uploaded = 0, indirect = 0;
                     for (var band : update.bands) {
-                        int cells = PUBLICATION.publish(update.ticket, band.y(), band.z(), band.sweep(), now,
+                        int cells = PUBLICATION.publish(update.ticket, band.y(), band.z(), band.sweep(), now, band::lit,
                             (offset, x, y, width) -> {
                                 int texels = width * TEXELS_PER_CELL;
                                 staging.clear();
