@@ -1,0 +1,6 @@
+# id         block          sRGB     x0 y0 z0 x1 y1 z1  (inclusive)
+shell        stone          707070   3 5 4 22 10 11
+room        air            000000   4 6 5 15 9 10
+witness      air            000000   17 6 5 21 9 10
+shaft       air            000000   6 10 5 7 10 10
+donor       red_concrete   993333   5 6 5 5 8 10

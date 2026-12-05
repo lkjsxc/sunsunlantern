@@ -178,7 +178,7 @@ public final class ShadowRenderer {
 
     public static boolean shouldDraw(LevelRenderState state) {
         var volume = ShadowClient.activeVolume();
-        return volume != null && state.cameraRenderState.fogType == FogType.NONE
+        return volume != null && !GiTerrain.inspecting() && state.cameraRenderState.fogType == FogType.NONE
             && !state.renderWireframeTerrain
             && (torchPass(volume, false) != TorchPass.OFF || wetness(state) > 0.0f
                 || (strength(state) > 0.0f || bounceStrength(state) > 0.0f)
@@ -202,7 +202,7 @@ public final class ShadowRenderer {
         var terrainPipeline = underwater
             ? UNDERWATER[UnderwaterRenderer.mode() == WaterMode.FULL ? 1 : 0][torch] : PIPELINES[wetVariant][0][torch];
         var hazePipeline = PIPELINES[wetVariant][1][torch];
-        var atmosphere = AtmosphereRenderer.active()
+        var atmosphere = AtmosphereRenderer.active() && GiTerrain.drawHaze()
             ? RenderSystem.getCompiledPipelineNullable(hazePipeline) : null;
         var client = Minecraft.getInstance();
         var level = client.level;
@@ -368,7 +368,7 @@ public final class ShadowRenderer {
 
     private static TorchPass torchPass(ShadowVolume volume, boolean underwater) {
         var mode = LanternOptions.torchLight();
-        if (mode == TorchLightMode.OFF) {
+        if (mode == TorchLightMode.OFF || !underwater && GiTerrain.active()) {
             return TorchPass.OFF;
         }
         // Water already scatters the local lighting. Preserve its diffuse colour without hard lamp shadows.
@@ -385,7 +385,7 @@ public final class ShadowRenderer {
     }
 
     private static float strength(LevelRenderState state) {
-        return LanternOptions.directEnabled() ? daylight(state) : 0.0f;
+        return !GiTerrain.active() && LanternOptions.directEnabled() ? daylight(state) : 0.0f;
     }
 
     private static float bounceStrength(LevelRenderState state) {

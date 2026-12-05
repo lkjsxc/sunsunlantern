@@ -4,6 +4,9 @@ import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.LightEnclosure;
 import io.github.lkjsxc.sunsunlantern.core.LightEnclosure.Cell;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.material.MapColor;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -65,6 +68,7 @@ final class ShadowVolume {
 
     private final Section[] sections = new Section[SLOT_COUNT];
     private final boolean[] captureDirty = new boolean[SLOT_COUNT];
+    private final boolean[] transportDirty = new boolean[SLOT_COUNT];
     private final boolean[] uploadDirty = new boolean[SLOT_COUNT];
     private final LightEnclosure enclosure = new LightEnclosure();
     private ClientLevel level;
@@ -73,7 +77,29 @@ final class ShadowVolume {
     private int sourceCount;
     private boolean lightGridDirty = true;
 
-    private record Section(byte[] blocks, byte[] columnMasks, List<Source> sources, boolean hasLantern) {}
+    private record Section(byte[] blocks, byte[] columnMasks, List<Source> sources, boolean hasLantern,
+                           TransportSection transport) {}
+
+    record TransportSection(int[] cells, int[] tops, List<Source> sources) {
+        TransportSection reuseGeometry(TransportSection other) {
+            if (other == null || !Arrays.equals(cells, other.cells) || !Arrays.equals(tops, other.tops)) return this;
+            return sources.equals(other.sources) ? other : new TransportSection(other.cells, other.tops, sources);
+        }
+    }
+
+    TransportSection transportSection(int x, int y, int z) {
+        if (!contains(origin, x, y, z)) return null;
+        int slot = slot(x, y, z);
+        var section = sections[slot];
+        return section == null || transportDirty[slot] ? null : section.transport();
+    }
+
+    void transportChanged(ClientLevel changed, int x, int y, int z) {
+        if (changed == level && contains(origin, x, y, z)) {
+            transportDirty[slot(x, y, z)] = true;
+            dirty(changed, x, y, z);
+        }
+    }
 
     SectionPos origin() {
         return origin;
@@ -180,6 +206,7 @@ final class ShadowVolume {
             }
             captureDirty[slot] = false;
             setSection(slot, capture(x, y, z));
+            transportDirty[slot] = false;
             if (++captured == 24 || System.nanoTime() >= deadline) {
                 break;
             }
@@ -191,7 +218,7 @@ final class ShadowVolume {
             return;
         }
         for (int y = origin.y(); y < origin.y() + HEIGHT; y++) {
-            dirty(changed, x, y, z);
+            transportChanged(changed, x, y, z);
         }
     }
 
@@ -263,7 +290,9 @@ final class ShadowVolume {
         var cursor = new BlockPos.MutableBlockPos();
         var bytes = new byte[4096 * 2];
         var columnMasks = new byte[16 * 16 * 2];
-        boolean hasLights = trackLights && !section.hasOnlyAir()
+        int[] cells = GiTerrain.ENABLED ? new int[4096] : null;
+        int[] tops = cells == null ? null : new int[256];
+        boolean hasLights = (trackLights || cells != null) && !section.hasOnlyAir()
             && section.maybeHas(state -> state.getLightEmission() > 0);
         List<Source> sources = hasLights ? new ArrayList<>() : List.of();
         boolean empty = section.hasOnlyAir();
@@ -275,6 +304,9 @@ final class ShadowVolume {
                 int inherited = light == null
                     ? sky.getLightValue(cursor.set((x << 4) + ox, y << 4, (z << 4) + oz)) : 0;
                 int solidMask = 0;
+                if (tops != null) {
+                    tops[ox + 16 * oz] = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, ox, oz);
+                }
                 for (int oy = 0; oy < 16; oy++) {
                     var state = empty ? null : section.getBlockState(ox, oy, oz);
                     int type = empty ? OTHER : material(state);
@@ -289,6 +321,15 @@ final class ShadowVolume {
                     hasCasters |= solid || type == LEAVES;
                     int skyLight = solid ? 0 : light == null ? inherited : light.get(ox, oy, oz);
                     int index = blockIndex(ox, oy, oz);
+                    if (cells != null && !empty) {
+                        if (solid) {
+                            cursor.set((x << 4) + ox, (y << 4) + oy, (z << 4) + oz);
+                            int rgb = state.getMapColor(level, cursor).calculateARGBColor(MapColor.Brightness.HIGH);
+                            cells[ox + 16 * (oz + 16 * oy)] = VoxelTransport.DIFFUSE | (rgb & 0xffffff);
+                        } else if (type == LEAVES || state.canOcclude() || !state.getFluidState().isEmpty()) {
+                            cells[ox + 16 * (oz + 16 * oy)] = VoxelTransport.BLOCKER;
+                        }
+                    }
                     // Non-solid entries use two material bits and four sky bits. Solids start at 64.
                     bytes[2 * index] = (byte) (type | (skyLight << 2));
                     bytes[2 * index + 1] = (byte) emission;
@@ -301,8 +342,15 @@ final class ShadowVolume {
         if (hasCasters) {
             bytes[0] |= HAS_CASTERS;
         }
-        return new Section(bytes, columnMasks, List.copyOf(sources),
-            sources.stream().anyMatch(source -> source.spill() == Spill.VERTICAL));
+        var immutableSources = List.copyOf(sources);
+        TransportSection transport = null;
+        if (cells != null) {
+            transport = new TransportSection(cells, tops, immutableSources);
+            var previous = sections[slot(x, y, z)];
+            if (previous != null) transport = transport.reuseGeometry(previous.transport());
+        }
+        return new Section(bytes, columnMasks, immutableSources,
+            sources.stream().anyMatch(source -> source.spill() == Spill.VERTICAL), transport);
     }
 
     static int material(BlockState state) {

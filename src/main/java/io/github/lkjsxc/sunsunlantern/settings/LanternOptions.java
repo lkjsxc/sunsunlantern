@@ -67,7 +67,8 @@ public final class LanternOptions {
     }
 
     public static boolean bounceEnabled() {
-        return !shadersInstalled() && settings.bouncedSunlight();
+        return !shadersInstalled() && settings.bouncedSunlight()
+            && !(advancedLighting && Boolean.getBoolean("sunsunlantern.gi"));
     }
 
     public static boolean coloredBounceEnabled() {

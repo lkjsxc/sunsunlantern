@@ -6,6 +6,7 @@ import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
+import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import net.caffeinemc.mods.sodium.client.render.chunk.DefaultChunkRenderer;
 import net.caffeinemc.mods.sodium.client.render.chunk.ShaderChunkRenderer;
 import net.caffeinemc.mods.sodium.client.render.chunk.terrain.TerrainRenderPass;
@@ -24,7 +25,9 @@ abstract class WaterSodiumTerrainMixin extends ShaderChunkRenderer {
         "Lcom/mojang/renderpearl/api/commands/RenderPass;setPipeline(Lcom/mojang/renderpearl/api/pipeline/CompiledRenderPipeline;)V"))
     private void lantern$waterPipeline(RenderPass pass, CompiledRenderPipeline compiled, Operation<Void> original,
         @Local(argsOnly = true) TerrainRenderPass terrain, @Local(argsOnly = true) OitStage stage) {
-        if (!terrain.isTranslucent() || !WaterPipelines.bindSodium(pass, activeProgram, stage)) {
+        boolean bound = terrain.isTranslucent()
+            ? WaterPipelines.bindSodium(pass, activeProgram, stage) : GiTerrain.bind(pass, activeProgram, true);
+        if (!bound) {
             original.call(pass, compiled);
         }
     }

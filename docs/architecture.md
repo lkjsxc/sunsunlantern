@@ -259,3 +259,42 @@ linear light and fog contracts. Use shared aerial perspective across near terrai
 terrain and water. Introduce temporal upscaling after feeding world, camera and material motion
 into disocclusion and reactive masks. Compare quality and total cost against the same scene at
 native resolution on each backend.
+
+## Experimental diffuse transport on 26.3
+
+Start Minecraft with `-Dsunsunlantern.gi=true` to enable the prototype. Start
+with the usual Full settings and omit the JVM option for the released lighting
+path. Use the Off preset on that path for vanilla. The experiment targets
+stock and Sodium opaque terrain. The 26.2 build retains its existing renderer.
+
+A client capture adds map-color reflectance and placed light sources to the
+staged shadow sections. The lighting worker takes immutable section references
+and advances a 32³ world-space, six-face cache. One bounded worker slice can run
+per render frame. Rays use conservative voxel visibility and stop at unknown
+geometry. The worker caches the first faces hit by 24 cosine-weighted samples
+and sweeps the cache six times using the preceding sweep's radiance. A changed
+lamp or sun can reuse those links. Geometry changes clear visible history
+immediately and rebuild the links in slices. Camera rotation needs no transport
+work and moving outside the cache's inner region recenters it.
+
+Each exposed face stores primary, first-bounce and higher-order incident
+linear RGB, sampled sky visibility and self-emission. The terrain shader
+samples the texture before the game's lightmap multiply so lighting can affect
+the actual block texture. The solver's albedo for a donor uses its block map
+color. Water retains its existing underwater path. Full-block face normals
+are implicit in the atlas addressing and can be used with the outgoing
+diffuse field by a future reflection pass.
+
+Use `/lanterntransport color` for ordinary shading. The other choices are
+`source`, `direct`, `bounce1`, `bounce2`, `sky_visibility`, `fog` and
+`blockers`. The bounce choices show incident light before application of the
+receiver's texture, and blockers shows the resolved opaque face coverage.
+The fog layer shows the vanilla fog contribution with Lantern's haze when
+eligible. Shader-pack renderers decline the prototype, as with the other
+Lantern terrain effects.
+
+`VoxelTransportTest` includes the model room, a closed shutter and a sealed
+witness. Its offline reference uses the same voxel geometry and light
+parameters and independently samples whole diffuse paths. Its command-line
+entry point emits component RGB, convergence and the alpha.24 skylight and
+chroma encodings for the fixture.

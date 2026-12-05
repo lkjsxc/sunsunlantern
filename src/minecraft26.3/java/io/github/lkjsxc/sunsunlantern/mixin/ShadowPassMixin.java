@@ -10,6 +10,7 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
+import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -30,6 +31,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class ShadowPassMixin {
     @Shadow @Final private LevelRenderState levelRenderState;
     @Shadow @Final private LevelTargetBundle targets;
+
+    @Inject(method = "lambda$addMainPass$0", at = @At("HEAD"))
+    private void lantern$prepareDiffuseTerrain(CallbackInfo callback) {
+        GiTerrain.begin(levelRenderState);
+    }
 
     @WrapOperation(method = "lambda$addMainPass$0", at = @At(value = "INVOKE", target =
         "Lnet/minecraft/client/renderer/LevelRenderer;executeClassicTransparency("
@@ -58,7 +64,7 @@ abstract class ShadowPassMixin {
         }
         RenderTarget target = targets.main.get();
         boolean shadedHaze = drawShadows && ShadowRenderer.draw(levelRenderState, target);
-        if (!shadedHaze) {
+        if (!shadedHaze && GiTerrain.drawHaze()) {
             AtmosphereRenderer.drawHaze(target.getColorTextureView(), target.getDepthTextureView());
         }
         WaterRenderer.prepare(target, levelRenderState);

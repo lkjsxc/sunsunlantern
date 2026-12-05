@@ -8,6 +8,9 @@ import io.github.lkjsxc.sunsunlantern.settings.TorchLightMode;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
+import java.util.Locale;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -33,12 +36,25 @@ public final class ShadowClient implements ClientModInitializer {
             return;
         }
         instance = this;
+        if (GiTerrain.ENABLED) {
+            ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> {
+                var command = ClientCommands.literal("lanterntransport");
+                for (var layer : GiTerrain.Layer.values()) {
+                    command.then(ClientCommands.literal(layer.name().toLowerCase(Locale.ROOT)).executes(context -> {
+                        GiTerrain.inspect(layer);
+                        return 1;
+                    }));
+                }
+                dispatcher.register(command);
+            });
+        }
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) ->
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) ->
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            GiTerrain.close();
             ShadowRenderer.close();
             WaterRenderer.close();
             RainCover.SHARED.close();
@@ -59,7 +75,7 @@ public final class ShadowClient implements ClientModInitializer {
         boolean torch = LanternOptions.torchLight() != TorchLightMode.OFF;
         heldLights.update(torch && level != null ? client.player : null);
         boolean wet = LanternOptions.wetGroundEnabled() && (ground.sample(0.0f) > 0.0f || ground.sample(1.0f) > 0.0f);
-        if (level == null || !(torch || overworld && (LanternOptions.directEnabled() || wet
+        if (level == null || !(torch || overworld && (GiTerrain.ENABLED || LanternOptions.directEnabled() || wet
             || LanternOptions.water() != WaterMode.OFF || LanternOptions.coloredBounceEnabled()))) {
             volume.clear();
             return;
@@ -87,6 +103,9 @@ public final class ShadowClient implements ClientModInitializer {
     }
 
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
+        if (instance != null && GiTerrain.ENABLED && before != after) {
+            instance.volume.transportChanged(level, pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
+        }
         if (instance != null && (ShadowVolume.material(before) != ShadowVolume.material(after)
             || LanternOptions.torchLight() != TorchLightMode.OFF
                 && (before.getLightEmission() > 0 || after.getLightEmission() > 0))) {

@@ -1,0 +1,47 @@
+layout(location = 5) in vec3 lanternGiPosition;
+
+layout(std140) uniform LanternGi {
+    vec4 GiCameraInDomain;
+    ivec4 GiOptions;
+};
+uniform sampler2D LanternRadiance;
+
+vec3 giToLinear(vec3 s) {
+    return mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), s));
+}
+
+vec3 giToDisplay(vec3 linear) {
+    return mix(12.92 * linear, 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), linear));
+}
+
+vec3 lanternDiffuse(vec3 albedo, out float coverage) {
+    coverage = 0.0;
+    vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
+    vec3 normal = normalize(cross(dFdx(lanternGiPosition), dFdy(lanternGiPosition)));
+    if (dot(normal, lanternGiPosition) > 0.0) normal = -normal;
+    vec3 axis = abs(normal);
+    int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
+        : axis.x > 0.99 ? 4 + int(normal.x > 0.0) : -1;
+    if (face < 0 || dot(axis, abs(world - round(world))) > 0.025) return vec3(0.0);
+
+    int size = GiOptions.x;
+    ivec3 cell = ivec3(floor(world - 0.025 * normal));
+    if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ivec3(size)))) return vec3(0.0);
+    ivec2 texel = ivec2(5 * (6 * cell.x + face), cell.y * size + cell.z);
+    vec4 direct = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0);
+    if (GiOptions.y == 7) return vec3(direct.a);
+    if (direct.a == 0.0) return vec3(0.0);
+
+    vec3 first = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).rgb;
+    vec3 higher = texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).rgb;
+    vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
+    if (GiOptions.y == 1) return giToDisplay(texelFetch(LanternRadiance, texel, 0).rgb + emitted);
+    if (GiOptions.y == 2) return giToDisplay(direct.rgb);
+    if (GiOptions.y == 3) return giToDisplay(first);
+    if (GiOptions.y == 4) return giToDisplay(higher);
+    if (GiOptions.y == 5) return vec3(texelFetch(LanternRadiance, texel, 0).a);
+
+    vec3 edge = min(world, float(size) - world);
+    coverage = smoothstep(0.0, 3.0, min(edge.x, min(edge.y, edge.z)));
+    return giToDisplay(giToLinear(albedo) * (direct.rgb + first + higher) + emitted);
+}

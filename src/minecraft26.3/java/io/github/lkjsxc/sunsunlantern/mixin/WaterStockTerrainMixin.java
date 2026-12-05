@@ -7,6 +7,7 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
+import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
 import org.spongepowered.asm.mixin.Mixin;
@@ -21,8 +22,10 @@ abstract class WaterStockTerrainMixin {
         @Local(argsOnly = true, ordinal = 1) RenderPipeline indirect) {
         boolean multidraw = (Object) this instanceof ChunkSectionsToRender.DrawIndirect;
         var override = multidraw ? indirect : separate;
-        if (layer != ChunkSectionLayer.TRANSLUCENT
-            || !WaterPipelines.bindStock(pass, override == null ? layer.pipeline(multidraw) : override)) {
+        var pipeline = override == null ? layer.pipeline(multidraw) : override;
+        boolean bound = layer == ChunkSectionLayer.TRANSLUCENT
+            ? WaterPipelines.bindStock(pass, pipeline) : GiTerrain.bind(pass, pipeline, false);
+        if (!bound) {
             original.call(pass, compiled);
         }
     }

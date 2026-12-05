@@ -1,0 +1,156 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import java.util.List;
+
+/** Diffuse voxel transport in linear RGB. Irradiance is divided by pi so Lambertian
+ * outgoing radiance is simply incident light times the face's diffuse reflectance. */
+public final class VoxelTransport {
+    public static final int UNKNOWN = -1;
+    public static final int AIR = 0;
+    public static final int BLOCKER = 1;
+    public static final int DIFFUSE = 1 << 24;
+    public static final int[] DX = {0, 0, 0, 0, -1, 1};
+    public static final int[] DY = {-1, 1, 0, 0, 0, 0};
+    public static final int[] DZ = {0, 0, -1, 1, 0, 0};
+    static final int SKY = -2;
+    static final int OCCLUDED = -1;
+
+    private static final float[] LINEAR = new float[256];
+
+    static {
+        for (int i = 0; i < LINEAR.length; i++) {
+            double s = i / 255.0;
+            // Cap diffuse reflectance below one to account for absorption, even at white.
+            LINEAR[i] = (float) (0.9 * (s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)));
+        }
+    }
+
+    public interface Scene {
+        int cell(int x, int y, int z);
+        boolean openSky(int x, int y, int z);
+        List<Emitter> emitters(int x, int y, int z);
+        default int emission(int x, int y, int z) { return 0; }
+    }
+
+    public record Emitter(double x, double y, double z, float red, float green, float blue) {}
+
+    public record Sun(double x, double y, double z, float power) {}
+
+    public record Domain(int x, int y, int z, int size) {
+        public int face(int px, int py, int pz, int normal) {
+            int lx = px - x, ly = py - y, lz = pz - z;
+            return lx < 0 || ly < 0 || lz < 0 || lx >= size || ly >= size || lz >= size
+                ? OCCLUDED : ((ly * size + lz) * size + lx) * 6 + normal;
+        }
+    }
+
+    private static final float[][] EMITTER_TINT = {
+        {1, 0.53f, 0.20f}, {0.30f, 0.75f, 1}, {1, 0.06f, 0.03f}, {1, 0.72f, 0.40f},
+        {0.30f, 0.75f, 1}, {1, 0.25f, 0.07f}, {1, 0.72f, 0.40f}
+    };
+
+    private VoxelTransport() {}
+
+    public static float emitterTint(int palette, int channel) {
+        return EMITTER_TINT[palette][channel];
+    }
+
+    public static float albedo(int material, int channel) {
+        return LINEAR[(material >>> (16 - 8 * channel)) & 255];
+    }
+
+    static boolean diffuse(int material) {
+        return material >= DIFFUSE;
+    }
+
+    static boolean exposed(Scene scene, int x, int y, int z, int normal) {
+        return scene.cell(x + DX[normal], y + DY[normal], z + DZ[normal]) == AIR;
+    }
+
+    static double point(int block, int normal) {
+        return block + 0.5 + normal * 0.5001;
+    }
+
+    /** The ray may leave the capture only through air verified open to the sky. Unknown
+     * geometry, partial blocks and media are absorbing. Edge/corner contacts are blocked. */
+    static final class Ray {
+        int x, y, z, normal;
+
+        int cast(Scene scene, double ox, double oy, double oz,
+                 double dx, double dy, double dz, double end, boolean sky) {
+            int cx = (int) Math.floor(ox), cy = (int) Math.floor(oy), cz = (int) Math.floor(oz);
+            int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1, sz = dz < 0 ? -1 : 1;
+            double tx = dx == 0 ? Double.POSITIVE_INFINITY : (cx + (sx > 0 ? 1 : 0) - ox) / dx;
+            double ty = dy == 0 ? Double.POSITIVE_INFINITY : (cy + (sy > 0 ? 1 : 0) - oy) / dy;
+            double tz = dz == 0 ? Double.POSITIVE_INFINITY : (cz + (sz > 0 ? 1 : 0) - oz) / dz;
+            double ix = 1 / Math.abs(dx), iy = 1 / Math.abs(dy), iz = 1 / Math.abs(dz);
+            int material = scene.cell(cx, cy, cz);
+            if (material != AIR) return OCCLUDED;
+            while (true) {
+                double t = Math.min(tx, Math.min(ty, tz));
+                if (t >= end) {
+                    return sky ? (dy > 0 && scene.openSky(cx, cy, cz) ? SKY : OCCLUDED) : AIR;
+                }
+                boolean crossX = tx <= t + 1e-10, crossY = ty <= t + 1e-10, crossZ = tz <= t + 1e-10;
+                int mask = (crossX ? 1 : 0) | (crossY ? 2 : 0) | (crossZ ? 4 : 0);
+                for (int side = (mask - 1) & mask; side > 0; side = (side - 1) & mask) {
+                    if (scene.cell(cx + ((side & 1) != 0 ? sx : 0),
+                                   cy + ((side & 2) != 0 ? sy : 0),
+                                   cz + ((side & 4) != 0 ? sz : 0)) != AIR) return OCCLUDED;
+                }
+                int previousX = cx, previousY = cy, previousZ = cz;
+                if (crossX) { cx += sx; tx += ix; }
+                if (crossY) { cy += sy; ty += iy; }
+                if (crossZ) { cz += sz; tz += iz; }
+                material = scene.cell(cx, cy, cz);
+                if (material == AIR) continue;
+                if (material == UNKNOWN && sky && crossY && dy > 0 && scene.openSky(previousX, previousY, previousZ)) {
+                    return SKY;
+                }
+                x = cx;
+                y = cy;
+                z = cz;
+                normal = crossX ? (sx > 0 ? 4 : 5) : crossY ? (sy > 0 ? 0 : 1) : (sz > 0 ? 2 : 3);
+                return diffuse(material) ? material : OCCLUDED;
+            }
+        }
+    }
+
+    static void direct(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
+                       int normal, float skyVisibility, float[] result, int offset) {
+        int nx = DX[normal], ny = DY[normal], nz = DZ[normal];
+        double cosine = nx * sun.x + ny * sun.y + nz * sun.z;
+        float solar = sun.power > 0 && cosine > 0
+            && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY
+            ? (float) cosine * sun.power : 0;
+        float sky = 0.11f * sun.power * skyVisibility;
+        float red = solar + sky * 0.65f, green = solar * 0.96f + sky * 0.81f, blue = solar * 0.87f + sky;
+        for (Emitter light : scene.emitters((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz))) {
+            double dx = light.x - px, dy = light.y - py, dz = light.z - pz;
+            double lengthSquared = dx * dx + dy * dy + dz * dz;
+            if (lengthSquared <= 0.0001 || lengthSquared >= 144) continue;
+            double length = Math.sqrt(lengthSquared);
+            cosine = (nx * dx + ny * dy + nz * dz) / length;
+            if (cosine <= 0) continue;
+            if (ray.cast(scene, px, py, pz, dx / length, dy / length, dz / length, length - 0.0001, false) != AIR) {
+                continue;
+            }
+            double range = 1 - lengthSquared / 144;
+            float contribution = (float) (cosine * range * range / (lengthSquared + 0.35));
+            red += light.red * contribution;
+            green += light.green * contribution;
+            blue += light.blue * contribution;
+        }
+        result[offset] = red;
+        result[offset + 1] = green;
+        result[offset + 2] = blue;
+    }
+
+    /** Project cosine-weighted local hemisphere coordinates onto one of the six faces. */
+    static int gather(Scene scene, Ray ray, double x, double y, double z, int face,
+                      double u, double v, double w) {
+        if (DX[face] != 0) return ray.cast(scene, x, y, z, DX[face] * w, u, v, 18, true);
+        if (DY[face] != 0) return ray.cast(scene, x, y, z, u, DY[face] * w, v, 18, true);
+        return ray.cast(scene, x, y, z, u, v, DZ[face] * w, 18, true);
+    }
+}

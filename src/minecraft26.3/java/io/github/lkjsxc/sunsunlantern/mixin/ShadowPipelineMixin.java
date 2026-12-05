@@ -4,6 +4,7 @@ import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.atmosphere.CloudTintPipelines;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
+import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
 import net.minecraft.client.renderer.RenderPipelines;
 import org.spongepowered.asm.mixin.Mixin;
@@ -32,5 +33,6 @@ abstract class ShadowPipelineMixin {
         register(AtmosphereRenderer.HAZE);
         CloudTintPipelines.register(ShadowPipelineMixin::register);
         WaterPipelines.registerStock(ShadowPipelineMixin::registerOptional);
+        GiTerrain.registerStock(ShadowPipelineMixin::registerOptional);
     }
 }
