@@ -56,6 +56,7 @@ abstract class AtmosphereFrameMixin {
             ViewCelestial.begin(state, lantern$exposure);
             GiTerrain.prepare(state, projection);
             ViewCelestial.freeze(GiTerrain.metering());
+            GiTerrain.beginRetained(state);
             FarTerrain.beginFrame();
             var worldFog = UnderwaterRenderer.begin(state, projection, fog);
             AtmosphereRenderer.begin(state, projection, drawSky);

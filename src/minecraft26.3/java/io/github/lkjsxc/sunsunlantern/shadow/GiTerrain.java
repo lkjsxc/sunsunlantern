@@ -21,6 +21,7 @@ import io.github.lkjsxc.sunsunlantern.core.CelestialGiKey;
 import io.github.lkjsxc.sunsunlantern.core.CelestialUniforms;
 import io.github.lkjsxc.sunsunlantern.core.FarOptics;
 import io.github.lkjsxc.sunsunlantern.core.VisibleFaceMeter;
+import io.github.lkjsxc.sunsunlantern.far.FarTerrain;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
@@ -78,6 +79,7 @@ public final class GiTerrain extends RenderPipeline {
     private static GpuTextureView fieldView;
     private static GpuTexture validity;
     private static GpuTextureView validityView;
+    private static RetainedDiffuseAtlas retained;
     private static ByteBuffer staging;
     private static ByteBuffer mask;
     private static GpuBufferSlice frame;
@@ -86,7 +88,7 @@ public final class GiTerrain extends RenderPipeline {
     private static Domain domain;
     private static Sun sun;
     private static Quality quality;
-    private static boolean geometryDirty;
+    private static boolean geometryDirty, retainedDirty;
     private static CompletableFuture<Update> pending;
     private static DiffuseField solver;
     private static GiScene solverScene;
@@ -119,6 +121,7 @@ public final class GiTerrain extends RenderPipeline {
     private static ArrayList<BindGroupLayout> layouts(RenderPipeline original) {
         var layouts = new ArrayList<>(original.getBindGroupLayouts());
         layouts.add(LAYOUT);
+        layouts.add(RetainedDiffuseAtlas.LAYOUT);
         return layouts;
     }
 
@@ -155,6 +158,7 @@ public final class GiTerrain extends RenderPipeline {
 
     static void geometryChanged(ClientLevel level, int sx, int sy, int sz, boolean blocksSky) {
         if (level != world) return;
+        retainedDirty = true;
         var height = CAPTURED_COLUMNS.get(GiScene.columnKey(sx, sz));
         if (height != null && sy >= height.min() && (blocksSky || sy <= height.max())) geometryDirty = true;
     }
@@ -185,6 +189,7 @@ public final class GiTerrain extends RenderPipeline {
         pass.setUniform("LanternGi", frame);
         pass.setUniform("LanternRadiance", fieldView, nearest);
         pass.setUniform("LanternRadianceValid", validityView, nearest);
+        retained.bind(pass);
         return true;
     }
 
@@ -221,6 +226,7 @@ public final class GiTerrain extends RenderPipeline {
             level == world ? scene : null, held);
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
+        ensureRetained();
         if (field == null) {
             field = device.createTexture("Sunsun Lantern diffuse radiance",
                 GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
@@ -241,7 +247,8 @@ public final class GiTerrain extends RenderPipeline {
         var emitterChange = nextScene == scene ? GiScene.SourceChange.NONE : nextScene.sourceChangeSince(scene);
         boolean changedEmitters = emitterChange != GiScene.SourceChange.NONE;
         boolean removedEmitter = emitterChange == GiScene.SourceChange.REMOVED;
-        boolean visibilityChanged = geometryDirty || changedScene && nextScene.changedKnownGeometry(scene);
+        boolean geometryChanged = changedScene && nextScene.changedKnownGeometry(scene);
+        boolean visibilityChanged = geometryDirty || geometryChanged;
         int before = PUBLICATION.coverage();
         if (recenter) {
             revokeMeter();
@@ -259,6 +266,9 @@ public final class GiTerrain extends RenderPipeline {
             CAPTURED_COLUMNS.clear();
         }
         if (changedScene) PUBLICATION.captureChanged();
+        if (reset || retainedDirty || geometryChanged || removedEmitter || emitterChange == GiScene.SourceChange.ADDED) {
+            retained.invalidate();
+        }
         if (removedEmitter && !reset && !visibilityChanged) {
             PUBLICATION.sourceRemoved(now);
             revokeMeter();
@@ -280,6 +290,7 @@ public final class GiTerrain extends RenderPipeline {
         quality = nextQuality;
         scene = nextScene;
         geometryDirty = false;
+        retainedDirty = false;
 
         boolean meter = InspectionLayer.current() == InspectionLayer.COLOR;
         long meterStart = TIMING ? System.nanoTime() : 0;
@@ -318,7 +329,13 @@ public final class GiTerrain extends RenderPipeline {
                                 staging.limit(texels * 8);
                                 TextureUpload.write(encoder, field, staging, x * TEXELS_PER_CELL, y, texels, 1);
                             });
-                        if (cells == SIZE) METER.accept(meterCohort, band, SIZE, quality.finalSweep());
+                        if (cells == SIZE) {
+                            int finalSweep = quality.finalSweep();
+                            METER.accept(meterCohort, band, SIZE, finalSweep);
+                            if (band.sweep() == finalSweep) {
+                                retained.publish(encoder, update.ticket.domain(), band, (int) update.ticket.source());
+                            }
+                        }
                         uploaded += cells;
                         if (band.sweep() > 0 && cells > 0) indirect++;
                     }
@@ -341,6 +358,7 @@ public final class GiTerrain extends RenderPipeline {
             } catch (RuntimeException failure) {
                 LanternClient.LOGGER.error("Diffuse terrain calculation or publication failed", failure);
                 PUBLICATION.invalidate(false);
+                retained.invalidate();
                 revokeMeter();
                 solver = null;
                 solverScene = null;
@@ -368,6 +386,20 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     public static boolean metering() { return prepared && InspectionLayer.current() == InspectionLayer.COLOR; }
+
+    private static void ensureRetained() {
+        if (retained == null) retained = new RetainedDiffuseAtlas(FarTerrain.supportsRetainedDiffuse(), SIZE);
+    }
+
+    public static void beginRetained(LevelRenderState state) {
+        if (!ViewCelestial.active()) return;
+        ensureRetained();
+        retained.begin(state.cameraRenderState, (int) PUBLICATION.sourceRevision());
+    }
+
+    public static BindGroupLayout retainedLayout() { return RetainedDiffuseAtlas.LAYOUT; }
+    public static boolean retainedReady() { return retained != null && retained.ready(); }
+    public static void bindRetained(RenderPass pass) { retained.bind(pass); }
 
     public static void begin(LevelRenderState state) {
         if (!prepared) return;
@@ -420,6 +452,7 @@ public final class GiTerrain extends RenderPipeline {
 
     public static void end() {
         frame = null;
+        if (retained != null) retained.end();
         bound = false;
         prepared = false;
     }
@@ -438,6 +471,8 @@ public final class GiTerrain extends RenderPipeline {
         scene = null;
         sun = null;
         geometryDirty = false;
+        retainedDirty = false;
+        if (retained != null) retained.invalidate();
         complete = false;
         solver = null;
         solverScene = null;
@@ -453,6 +488,10 @@ public final class GiTerrain extends RenderPipeline {
         end();
         revokeMeter();
         WORKER.shutdownNow();
+        if (retained != null) {
+            retained.close();
+            retained = null;
+        }
         if (field != null) {
             fieldView.close();
             field.close();

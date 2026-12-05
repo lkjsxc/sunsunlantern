@@ -58,6 +58,8 @@ abstract class WaterShaderSourceMixin {
                             if (coverage < 1.0) {
                                 vec3 coarse = lanternCoarseLinear(lanternAlbedo.rgb * lanternMaterialTint,
                                     color.rgb, normal, lanternBlockSky, GiPrimary, GiBeam.rgb, GiSkyLight);
+                                coarse = lanternRetainedDiffuse(coarse, lanternAlbedo.rgb * localTint,
+                                    lanternGiPosition, normal);
                                 radiance = mix(coarse, gi, coverage);
                             }
                             // One mapping to the existing RGBA8_UNORM target. Native fog remains

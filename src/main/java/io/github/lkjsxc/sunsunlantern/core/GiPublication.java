@@ -193,6 +193,7 @@ public final class GiPublication {
     }
 
     public int coverage() { return coverage; }
+    public long sourceRevision() { return latest.revision; }
 
     private int index(int x, int y, int z) {
         return (Math.floorMod(y, size) * size + Math.floorMod(z, size)) * size + Math.floorMod(x, size);

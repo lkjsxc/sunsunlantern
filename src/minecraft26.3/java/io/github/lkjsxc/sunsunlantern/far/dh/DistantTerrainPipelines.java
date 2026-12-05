@@ -16,6 +16,7 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.vertex.VertexFormat;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.shadow.DiffuseShaderDefines;
+import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -61,7 +62,7 @@ public final class DistantTerrainPipelines {
     }
 
     public static void prepareOpaque() {
-        coarse = AtmosphereRenderer.frame() != null;
+        coarse = AtmosphereRenderer.frame() != null && GiTerrain.retainedReady();
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original) {
@@ -74,9 +75,10 @@ public final class DistantTerrainPipelines {
         pass.setPipeline(compiled);
         AtmosphereRenderer.bind(pass);
         if (opaque) {
+            GiTerrain.bindRetained(pass);
             if (!loggedOpaque) {
                 loggedOpaque = true;
-                LanternClient.LOGGER.info("Far terrain uses mesh skylight and shared diffuse lighting");
+                LanternClient.LOGGER.info("Far terrain uses retained diffuse faces where available and mesh lighting elsewhere");
             }
             return true;
         }
@@ -120,6 +122,7 @@ public final class DistantTerrainPipelines {
             var layouts = new ArrayList<>(original.getBindGroupLayouts());
             layouts.add(AtmosphereRenderer.FRAME_LAYOUT);
             if (shader == SHADER) layouts.add(WATER_LAYOUT);
+            else layouts.add(GiTerrain.retainedLayout());
             return layouts;
         }
     }

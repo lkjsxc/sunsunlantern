@@ -22,23 +22,39 @@ abstract class DistantHorizonsTerrainShaderMixin {
             vertex ? "terrain/blaze/vert" : "terrain/blaze/frag"), type);
         if (source == null) return;
         if (opaque) {
+            String position = "vertexWorldPos = vPosition.xyz + (uModelOffset - uCameraPos);";
             if (!vertex) {
                 String tile = "clamp(fragColor.rgb * (tile.rgb * 2.0), 0.0, 1.0)";
+                String tinted = "fragColor.rgb = mix(fragColor.rgb, clampedColor, tile.a);";
                 String noise = "if (uNoiseEnabled";
-                if (!source.contains(tile) || !source.contains(noise)) return;
+                if (!source.contains(tile) || !source.contains(tinted) || !source.contains(noise)) return;
                 callback.setReturnValue(source.replace("void main()", """
                     #include <sunsunlantern:atmosphere.glsl>
+                    #include <sunsunlantern:dh_normal.glsl>
+                    #include <sunsunlantern:retained_diffuse.glsl>
+                    layout(location = 7) in vec3 lanternRetainedPosition;
+                    layout(location = 8) in vec3 lanternRetainedAlbedo;
                     void main()""")
+                    .replace("fragColor = vertexColor;", "vec3 material = lanternRetainedAlbedo;\n    fragColor = vertexColor;")
                     .replace(tile, "fragColor.rgb * (tile.rgb * 2.0)")
-                    .replace(noise, "fragColor.rgb = lanternDisplay(fragColor.rgb, AtmosphereBeam.w);\n    " + noise));
-            } else if (source.contains("vertexColor *= vColor;")) {
+                    .replace(tinted, tinted + "\n        material *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);")
+                    .replace(noise, """
+                        fragColor.rgb = lanternRetainedDiffuse(fragColor.rgb, clamp(material, 0.0, 1.0),
+                            lanternRetainedPosition, dhNormal(vNormalIndex));
+                        fragColor.rgb = lanternDisplay(fragColor.rgb, AtmosphereBeam.w);
+                        """ + noise));
+            } else if (source.contains("vertexColor *= vColor;") && source.contains(position)) {
                 // LodQuadBuilder.putVertex packs sky | (block << 4). The two names
                 // in the Blaze3D vertex shader describe lightmap axes in reverse.
                 callback.setReturnValue(source.replace("void main()", """
                     #include <sunsunlantern:atmosphere.glsl>
                     #include <sunsunlantern:coarse_diffuse.glsl>
                     #include <sunsunlantern:dh_normal.glsl>
-                    void main()""").replace("vertexColor *= vColor;", """
+                    layout(location = 7) out vec3 lanternRetainedPosition;
+                    layout(location = 8) out vec3 lanternRetainedAlbedo;
+                    void main()""")
+                    .replace(position, position + "\n    lanternRetainedPosition = vertexWorldPos;\n    lanternRetainedAlbedo = vColor.rgb;")
+                    .replace("vertexColor *= vColor;", """
                         vertexColor *= vColor;
                         vertexColor.rgb = lanternCoarseLinear(vColor.rgb, vertexColor.rgb, dhNormal(irisNormal),
                             vec2(float(lights >> 4u), float(lights & 15u)) / 15.0, AtmospherePrimary, AtmosphereBeam.rgb, AtmosphereSkyLight);"""));

@@ -14,6 +14,7 @@ public final class FarTerrain {
     }
 
     public static boolean supportsUnderwater() { return !unadapted && potential == 0; }
+    public static boolean supportsRetainedDiffuse() { return provider != null && provider.supportsRetainedDiffuse(); }
     public static void beginFrame() { potential = provider == null ? 0 : provider.beginFrame(ViewCelestial.bridged() ? ViewCelestial.state() : null, ViewCelestial.gain()); }
     public static void endFrame() {
         potential = 0;

@@ -13,6 +13,7 @@ uniform sampler2D LanternRadiance;
 uniform sampler2D LanternRadianceValid;
 
 #include <sunsunlantern:coarse_diffuse.glsl>
+#include <sunsunlantern:retained_diffuse.glsl>
 
 ivec3 lanternGiSlot(ivec3 cell, int size) {
     ivec3 origin = ivec3(GiOptions.z, GiOptions.z >> 5, GiOptions.z >> 10);

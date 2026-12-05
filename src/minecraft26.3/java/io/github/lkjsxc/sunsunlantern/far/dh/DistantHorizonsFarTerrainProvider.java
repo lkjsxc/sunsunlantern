@@ -29,6 +29,8 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
 
     private DistantHorizonsFarTerrainProvider() {}
 
+    @Override public boolean supportsRetainedDiffuse() { return true; }
+
     @Override public int beginFrame(CelestialState celestial, float exposureGain) {
         endFrame();
         this.celestial = celestial;
