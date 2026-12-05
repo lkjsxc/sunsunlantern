@@ -57,8 +57,14 @@ public final class VoxelTransport {
         return List.copyOf(lights);
     }
 
-    /** Directional sun tint; sky irradiance retains the existing diffuse tint. */
-    public record Sun(double x, double y, double z, float power, float red, float green, float blue) {
+    /** Directional caster and independent diffuse sky irradiance, in linear RGB.
+     * The legacy constructors retain the original power-scaled sky exactly. */
+    public record Sun(double x, double y, double z, float power, float red, float green, float blue,
+                      float skyPower, float skyRed, float skyGreen, float skyBlue) {
+        public Sun(double x, double y, double z, float power, float red, float green, float blue) {
+            this(x, y, z, power, red, green, blue, 0.11f * power, 0.65f, 0.81f, 1);
+        }
+
         public Sun(double x, double y, double z, float power) {
             this(x, y, z, power, 1, 0.96f, 0.87f);
         }
@@ -180,10 +186,10 @@ public final class VoxelTransport {
             float solar = sun.power > 0 && cosine > 0
                 && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY
                 ? (float) cosine * sun.power : 0;
-            float sky = 0.11f * sun.power * skyVisibility;
-            red = solar * sun.red + sky * 0.65f;
-            green = solar * sun.green + sky * 0.81f;
-            blue = solar * sun.blue + sky;
+            float sky = sun.skyPower * skyVisibility;
+            red = solar * sun.red + sky * sun.skyRed;
+            green = solar * sun.green + sky * sun.skyGreen;
+            blue = solar * sun.blue + sky * sun.skyBlue;
             lights = scene.emitters((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz));
             this.held = held;
             emitter = heldEmitter = 0;

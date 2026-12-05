@@ -16,6 +16,9 @@ public final class DirtyRegions {
     private final Set<Column> columns = new HashSet<>();
     private boolean all;
 
+    /** A complete delta containing no geometry changes (emitter-only update). */
+    public static DirtyRegions empty() { return new DirtyRegions(); }
+
     public static DirtyRegions all() {
         var dirty = new DirtyRegions();
         dirty.all = true;
