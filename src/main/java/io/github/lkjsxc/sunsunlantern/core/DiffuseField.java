@@ -16,26 +16,43 @@ import java.util.function.LongSupplier;
 public final class DiffuseField {
     public static final int LAYERS = 5;
     public enum Quality {
-        FAST(12, 12, 4, 750_000),
-        FULL(24, 18, 6, 1_500_000);
+        // Ordinary, nearby, immediate-corner and one-air-voxel gap sample counts,
+        // then reach, sweeps and cooperative deadline.
+        FAST(12, 18, 30, 36, 12, 4, 750_000),
+        FULL(24, 60, 60, 60, 18, 6, 1_500_000);
 
-        private final double[][] hemisphere;
+        private final double[][] hemisphere, nearHemisphere, cornerHemisphere, gapHemisphere;
         private final int reach;
         private final int sweeps;
         public final long sliceNs;
 
-        Quality(int samples, int reach, int sweeps, long sliceNs) {
+        Quality(int samples, int nearbySamples, int cornerSamples, int gapSamples, int reach, int sweeps, long sliceNs) {
             this.reach = reach;
             this.sweeps = sweeps;
             this.sliceNs = sliceNs;
-            hemisphere = new double[samples][3];
+            hemisphere = directions(samples);
+            nearHemisphere = directions(nearbySamples);
+            cornerHemisphere = cornerSamples == nearbySamples ? nearHemisphere : directions(cornerSamples);
+            gapHemisphere = gapSamples == cornerSamples ? cornerHemisphere : directions(gapSamples);
+        }
+
+        private double[][] directionsFor(int count) {
+            if (count == hemisphere.length) return hemisphere;
+            if (count == nearHemisphere.length) return nearHemisphere;
+            if (count == cornerHemisphere.length) return cornerHemisphere;
+            return gapHemisphere;
+        }
+
+        private static double[][] directions(int samples) {
+            var directions = new double[samples][3];
             for (int i = 0; i < samples; i++) {
                 double r2 = (i + 0.5) / samples;
                 double phi = 2.399963229728653 * i;
-                hemisphere[i] = new double[] {
+                directions[i] = new double[] {
                     Math.sqrt(r2) * Math.cos(phi), Math.sqrt(r2) * Math.sin(phi), Math.sqrt(1 - r2)
                 };
             }
+            return directions;
         }
     }
 
@@ -44,7 +61,7 @@ public final class DiffuseField {
      * without tracing again. One tagged int stores either a stable toroidal slot
      * (nonnegative), an occlusion (-1), or a relative out-of-domain hit (< -1). */
     private static final class FaceState {
-        final int[] hits;
+        int[] hits;
         final float[] light;
         Domain resolvedDomain;
         long dependencyBits, visibilityVersion = -1, validatedVersion = -1, primaryVersion;
@@ -54,7 +71,6 @@ public final class DiffuseField {
         boolean topologyChanged;
 
         FaceState(Quality quality) {
-            hits = new int[quality.hemisphere.length];
             light = new float[3 * (quality.sweeps + 1)];
         }
 
@@ -323,6 +339,8 @@ public final class DiffuseField {
                     recorder.visit(blockX, blockY, blockZ);
                     recorder.visit(blockX + VoxelTransport.DX[normal],
                         blockY + VoxelTransport.DY[normal], blockZ + VoxelTransport.DZ[normal]);
+                    int samples = neighborhoodSamples(normal);
+                    if (current.hits == null || current.hits.length != samples) current.hits = new int[samples];
                     current.tracedSamples = current.skyHits = 0;
                     visibilityRebuilds++;
                 }
@@ -359,8 +377,45 @@ public final class DiffuseField {
         }
     }
 
+    /** Classify receiver-side geometry within two voxels, not source strength.
+     * Record all queries, including negative tests, so a later edit can enter or
+     * leave the refined class. Ordinary planar, unoccluded faces keep their old
+     * estimator. A close perpendicular wall, corner or one-cell passage uses a
+     * denser equal-area disk quadrature, still from the exact face center.
+     * An opposing face across one air voxel gets a dedicated gap budget: a
+     * small opening in such a nearby plane has a particularly small projected
+     * solid angle. Fast grades the budgets by proximity; Full uses 60 for
+     * each refined class. At most nine occupancy queries, all in the same
+     * bounded dependency mask. Neither emitters nor time select it. */
+    private int neighborhoodSamples(int normal) {
+        int ax = blockX + VoxelTransport.DX[normal];
+        int ay = blockY + VoxelTransport.DY[normal];
+        int az = blockZ + VoxelTransport.DZ[normal];
+        if (nearOccupied(ax + VoxelTransport.DX[normal],
+            ay + VoxelTransport.DY[normal], az + VoxelTransport.DZ[normal]))
+            return quality.gapHemisphere.length;
+        for (int side = 0; side < 6; side++) {
+            if (side / 2 == normal / 2) continue;
+            if (nearOccupied(ax + VoxelTransport.DX[side],
+                ay + VoxelTransport.DY[side], az + VoxelTransport.DZ[side]))
+                return quality.cornerHemisphere.length;
+        }
+        for (int side = 0; side < 6; side++) {
+            if (side / 2 == normal / 2) continue;
+            if (nearOccupied(ax + 2 * VoxelTransport.DX[side],
+                ay + 2 * VoxelTransport.DY[side], az + 2 * VoxelTransport.DZ[side]))
+                return quality.nearHemisphere.length;
+        }
+        return quality.hemisphere.length;
+    }
+
+    private boolean nearOccupied(int x, int y, int z) {
+        recorder.visit(x, y, z);
+        return scene.cell(x, y, z) != VoxelTransport.AIR;
+    }
+
     private void traceLink(int normal) {
-        var direction = quality.hemisphere[current.tracedSamples];
+        var direction = quality.directionsFor(current.hits.length)[current.tracedSamples];
         int result;
         ray.dependencies = recorder;
         try {
@@ -495,6 +550,13 @@ public final class DiffuseField {
         if (domain.face(x, y, z, normal) < 0) return -1;
         var state = states[slot(x, y, z, normal)];
         return state == null || state.tracedSamples != state.hits.length ? -1 : state.visibilityVersion;
+    }
+
+    /** Completed per-face angular budget, for deterministic geometry witnesses. */
+    int visibilitySamples(int x, int y, int z, int normal) {
+        if (domain.face(x, y, z, normal) < 0) return 0;
+        var state = states[slot(x, y, z, normal)];
+        return state == null || state.tracedSamples != state.hits.length ? 0 : state.tracedSamples;
     }
 
     public int completedSweeps() { return sweep; }
