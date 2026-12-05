@@ -522,15 +522,19 @@ public final class DiffuseField {
         if (state == null) return;
         int to = i * LAYERS * 4;
         for (int c = 0; c < 3; c++) {
-            pendingTexels[to + c] = Float.floatToFloat16(state.light[c] * VoxelTransport.albedo(state.material, c));
-            pendingTexels[to + 4 + c] = Float.floatToFloat16(state.light[c]);
-            pendingTexels[to + 8 + c] = sweep == 0 ? 0 : Float.floatToFloat16(state.light[3 + c]);
-            pendingTexels[to + 12 + c] = sweep < 2 ? 0
-                : Float.floatToFloat16(Math.max(0, state.light[sweep * 3 + c] - state.light[3 + c]));
+            float direct = state.light[c];
+            float first = sweep == 0 ? 0 : state.light[3 + c];
+            float higher = sweep < 2 ? 0 : Math.max(0, state.light[sweep * 3 + c] - first);
+            // The color pass interpolates the combined incident light. Inspection
+            // and exposure can still address each contributing layer.
+            pendingTexels[to + c] = Float.floatToFloat16(direct + first + higher);
+            pendingTexels[to + 4 + c] = Float.floatToFloat16(direct);
+            pendingTexels[to + 8 + c] = Float.floatToFloat16(first);
+            pendingTexels[to + 12 + c] = Float.floatToFloat16(higher);
             int light = Byte.toUnsignedInt(state.emission);
             pendingTexels[to + 16 + c] = Float.floatToFloat16(((light & 15) / 15.0f) * VoxelTransport.emitterTint(light >> 4, c));
         }
-        pendingTexels[to + 3] = Float.floatToFloat16(state.sky);
+        pendingTexels[to + 3] = Float.floatToFloat16(1 + state.sky);
         pendingTexels[to + 7] = Float.floatToFloat16(1);
     }
 

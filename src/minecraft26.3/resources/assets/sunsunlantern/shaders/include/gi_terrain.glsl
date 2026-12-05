@@ -14,6 +14,48 @@ uniform sampler2D LanternRadianceValid;
 
 #include <sunsunlantern:coarse_diffuse.glsl>
 
+ivec3 lanternGiSlot(ivec3 cell, int size) {
+    ivec3 origin = ivec3(GiOptions.z, GiOptions.z >> 5, GiOptions.z >> 10);
+    return (origin + cell) & (size - 1);
+}
+
+bool lanternGiContains(ivec3 cell, int size) {
+    return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, ivec3(size)));
+}
+
+vec4 lanternGiNeighbor(ivec3 cell, int face, int size) {
+    if (!lanternGiContains(cell, size)) return vec4(0.0);
+    ivec3 slot = lanternGiSlot(cell, size);
+    int row = slot.y * size + slot.z;
+    if (texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r != 1.0) return vec4(0.0);
+    vec3 incident = texelFetch(LanternRadiance, ivec2(5 * (6 * slot.x + face), row), 0).rgb;
+    return vec4(incident, any(greaterThan(incident, vec3(0.0))) ? 1.0 : 0.0);
+}
+
+vec3 lanternGiInterpolate(vec3 incident, vec3 world, vec3 axis, ivec3 cell, int face, int size) {
+    // An exactly dark face, unpublished face or missing neighbor cannot receive
+    // light from the filter. Gather only along the same oriented surface.
+    if (all(equal(incident, vec3(0.0)))) return incident;
+    ivec3 u = axis.x > 0.5 ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
+    ivec3 v = axis.z > 0.5 ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
+    vec3 center = world - vec3(cell) - 0.5;
+    vec2 delta = vec2(dot(center, vec3(u)), dot(center, vec3(v)));
+    u *= delta.x < 0.0 ? -1 : 1;
+    v *= delta.y < 0.0 ? -1 : 1;
+    vec2 w = abs(delta);
+    vec4 sideU = lanternGiNeighbor(cell + u, face, size);
+    vec4 sideV = lanternGiNeighbor(cell + v, face, size);
+    vec3 left = mix(incident, sideV.rgb, w.y * sideV.a);
+    vec3 right = mix(incident, sideU.rgb, sideU.a);
+    if (sideU.a * sideV.a > 0.0) {
+        vec4 diagonal = lanternGiNeighbor(cell + u + v, face, size);
+        right = mix(right, diagonal.rgb, w.y * diagonal.a);
+    } else if (sideU.a == 0.0) {
+        right = left;
+    }
+    return mix(left, right, w.x);
+}
+
 vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     coverage = 0.0;
     vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
@@ -26,9 +68,8 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
 
     int size = GiOptions.x;
     ivec3 cell = ivec3(floor(world - 0.025 * normal));
-    if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ivec3(size)))) return vec3(0.0);
-    ivec3 origin = ivec3(GiOptions.z, GiOptions.z >> 5, GiOptions.z >> 10);
-    ivec3 slot = (origin + cell) & (size - 1);
+    if (!lanternGiContains(cell, size)) return vec3(0.0);
+    ivec3 slot = lanternGiSlot(cell, size);
     int row = slot.y * size + slot.z;
     float validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
     if (validity < 1.0) {
@@ -37,22 +78,21 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         return vec3(0.0);
     }
     ivec2 texel = ivec2(5 * (6 * slot.x + face), row);
-    vec4 direct = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0);
+    vec4 incident = texelFetch(LanternRadiance, texel, 0);
     if (GiOptions.y == 7) {
         // Keep mask air black, and use orientation and distance to expose overlapping blockers.
         vec3 facing = 0.35 + 0.35 * axis + 0.10 * normal;
-        return direct.a * facing * (1.0 - smoothstep(0.0, float(size), length(lanternGiPosition)));
+        return float(incident.a >= 1.0) * facing * (1.0 - smoothstep(0.0, float(size), length(lanternGiPosition)));
     }
-    if (direct.a == 0.0) return vec3(0.0);
+    if (incident.a < 1.0) return vec3(0.0);
 
-    vec3 first = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).rgb;
-    vec3 higher = texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).rgb;
     vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
-    if (GiOptions.y == 1) return giToDisplay(texelFetch(LanternRadiance, texel, 0).rgb + emitted);
-    if (GiOptions.y == 2) return giToDisplay(direct.rgb);
-    if (GiOptions.y == 3) return giToDisplay(first);
-    if (GiOptions.y == 4) return giToDisplay(higher);
-    if (GiOptions.y == 5) return vec3(texelFetch(LanternRadiance, texel, 0).a);
+    vec3 reflectance = giToLinear(albedo);
+    if (GiOptions.y == 1) return giToDisplay(reflectance * texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb + emitted);
+    if (GiOptions.y == 2) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb);
+    if (GiOptions.y == 3) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).rgb);
+    if (GiOptions.y == 4) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).rgb);
+    if (GiOptions.y == 5) return vec3(incident.a - 1.0);
 
     vec3 edge = min(world, float(size) - world);
     coverage = smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)));
@@ -62,5 +102,5 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 distanceToEye = abs(lanternGiPosition);
     float radius = max(distanceToEye.x, max(distanceToEye.y, distanceToEye.z));
     coverage *= 1.0 - smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius);
-    return giToLinear(albedo) * (direct.rgb + first + higher) + emitted;
+    return reflectance * lanternGiInterpolate(incident.rgb, world, axis, cell, face, size) + emitted;
 }
