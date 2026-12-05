@@ -104,7 +104,7 @@ public final class VoxelTransport {
     static final class Ray {
         int x, y, z, normal;
         long casts;
-        SectionDependencies.Mask dependencies;
+        SectionDependencies.Recorder dependencies;
         final Primary primary = new Primary();
 
         private int cell(Scene scene, int x, int y, int z) {

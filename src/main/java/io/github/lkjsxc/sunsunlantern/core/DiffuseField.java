@@ -41,30 +41,30 @@ public final class DiffuseField {
 
     /** Only exposed faces allocate ray links and per-sweep radiance. Relative hits
      * retain even donors outside the current domain so a recenter can admit them
-     * without tracing again. Resolved hits refer to stable toroidal face slots. */
+     * without tracing again. One tagged int stores either a stable toroidal slot
+     * (nonnegative), an occlusion (-1), or a relative out-of-domain hit (< -1). */
     private static final class FaceState {
-        final SectionDependencies.Mask dependencies;
-        final int[] relativeHits, hits;
+        final int[] hits;
         final float[] light;
         Domain resolvedDomain;
-        long visibilityVersion = -1, primaryVersion;
+        long dependencyBits, visibilityVersion = -1, validatedVersion = -1, primaryVersion;
         int material, computedLevel, tracedSamples, skyHits;
         float sky;
         byte emission;
         boolean topologyChanged;
 
-        FaceState(SectionDependencies lattice, Quality quality) {
-            dependencies = lattice.mask();
-            relativeHits = new int[quality.hemisphere.length];
-            hits = new int[relativeHits.length];
+        FaceState(Quality quality) {
+            hits = new int[quality.hemisphere.length];
             light = new float[3 * (quality.sweeps + 1)];
         }
 
         long bufferBytes() {
-            return 64L + dependencies.bufferBytes()
-                + 16L + (long) relativeHits.length * Integer.BYTES
-                + 16L + (long) hits.length * Integer.BYTES
-                + 16L + (long) light.length * Float.BYTES;
+            // Approximate 8-byte-aligned objects with compressed references.
+            return 88L + arrayBytes(hits.length) + arrayBytes(light.length);
+        }
+
+        private static long arrayBytes(int length) {
+            return (16L + 4L * length + 7) & ~7L;
         }
     }
 
@@ -72,6 +72,7 @@ public final class DiffuseField {
     private Domain domain;
     private final Quality quality;
     private final SectionDependencies dependencies;
+    private final SectionDependencies.Recorder recorder;
     private final FaceState[] states;
     private final BitSet activeRows, activeFaces, publishedRows, primaryChanges;
     private BitSet previousChanges, nextChanges;
@@ -108,6 +109,7 @@ public final class DiffuseField {
         faceCount = Math.multiplyExact(facesPerRow, Math.multiplyExact(size, size));
         states = new FaceState[faceCount];
         dependencies = new SectionDependencies(domain, quality.reach);
+        recorder = dependencies.recorder();
         activeRows = new BitSet(size * size);
         activeFaces = new BitSet(faceCount);
         publishedRows = new BitSet(size * size);
@@ -141,7 +143,7 @@ public final class DiffuseField {
         if (!bounds.equals(domain)) {
             clearLeaving(bounds);
             domain = bounds;
-            dependencies.bounds(domain, quality.reach);
+            dependencies.bounds(domain);
             publishedRows.clear();
         }
         dependencies.invalidate(dirty, epoch);
@@ -296,8 +298,8 @@ public final class DiffuseField {
             int slot = blockSlot + normal;
             current = states[slot];
             boolean reusable = current != null && current.material == surface
-                && dependencies.valid(current.dependencies, current.visibilityVersion);
-            boolean valid = reusable && current.tracedSamples == current.relativeHits.length;
+                && dependencies.valid(current.dependencyBits, blockX, blockY, blockZ, current.validatedVersion);
+            boolean valid = reusable && current.tracedSamples == current.hits.length;
             if (!valid && !VoxelTransport.exposed(scene, blockX, blockY, blockZ, normal)) {
                 remove(slot);
                 current = null;
@@ -305,8 +307,9 @@ public final class DiffuseField {
                 return;
             }
             changedMaterial = current == null || current.material != surface;
-            if (current == null) current = states[slot] = new FaceState(dependencies, quality);
+            if (current == null) current = states[slot] = new FaceState(quality);
             current.material = surface;
+            current.validatedVersion = epoch;
             current.topologyChanged = !valid;
             px = VoxelTransport.point(blockX, VoxelTransport.DX[normal]);
             py = VoxelTransport.point(blockY, VoxelTransport.DY[normal]);
@@ -315,14 +318,15 @@ public final class DiffuseField {
                 phase = 2;
             } else {
                 current.visibilityVersion = epoch;
+                recorder.begin(blockX, blockY, blockZ, reusable ? current.dependencyBits : 0);
                 if (!reusable) {
-                    current.dependencies.clear();
-                    current.dependencies.visit(blockX, blockY, blockZ);
-                    current.dependencies.visit(blockX + VoxelTransport.DX[normal],
+                    recorder.visit(blockX, blockY, blockZ);
+                    recorder.visit(blockX + VoxelTransport.DX[normal],
                         blockY + VoxelTransport.DY[normal], blockZ + VoxelTransport.DZ[normal]);
                     current.tracedSamples = current.skyHits = 0;
                     visibilityRebuilds++;
                 }
+                current.dependencyBits = recorder.bits();
                 phase = 1;
             }
         } else if (phase == 1) {
@@ -358,41 +362,61 @@ public final class DiffuseField {
     private void traceLink(int normal) {
         var direction = quality.hemisphere[current.tracedSamples];
         int result;
-        ray.dependencies = current.dependencies;
+        ray.dependencies = recorder;
         try {
             result = VoxelTransport.gather(scene, ray, px, py, pz, normal,
                 direction[0], direction[1], direction[2], quality.reach);
         } finally {
             ray.dependencies = null;
         }
+        current.dependencyBits = recorder.bits();
         visibilityRays++;
         if (result == VoxelTransport.SKY) current.skyHits++;
-        // Reach is at most 18; each hit delta fits in six signed-offset bits.
-        current.relativeHits[current.tracedSamples++] = VoxelTransport.diffuse(result)
-            ? ((ray.x - blockX + 32) << 15) | ((ray.y - blockY + 32) << 9)
-                | ((ray.z - blockZ + 32) << 3) | ray.normal
-            : VoxelTransport.OCCLUDED;
-        if (current.tracedSamples == current.relativeHits.length) {
+        current.hits[current.tracedSamples++] = VoxelTransport.diffuse(result)
+            ? relativeHit(ray.x, ray.y, ray.z, ray.normal) : VoxelTransport.OCCLUDED;
+        if (current.tracedSamples == current.hits.length) {
             current.sky = (float) current.skyHits / current.tracedSamples;
             current.visibilityVersion = epoch;
-            // The resolved links must be refreshed even if restart interrupts now.
+            // All hits are now relative, including previously out-of-domain hits.
             current.resolvedDomain = null;
             phase = 2;
         }
     }
 
+    private int relativeHit(int x, int y, int z, int normal) {
+        // Reach is at most 18; each hit delta fits in six signed-offset bits.
+        int packed = ((x - blockX + 32) << 15) | ((y - blockY + 32) << 9)
+            | ((z - blockZ + 32) << 3) | normal;
+        return -2 - packed;
+    }
+
+    private int unwrap(int coordinate, int origin) {
+        return origin + Math.floorMod(coordinate - Math.floorMod(origin, size), size);
+    }
+
     private void resolveLinks() {
         for (int i = 0; i < current.hits.length; i++) {
-            int relative = current.relativeHits[i];
-            int hit = VoxelTransport.OCCLUDED;
-            if (relative >= 0) {
-                int x = blockX + (relative >>> 15) - 32;
-                int y = blockY + ((relative >>> 9) & 63) - 32;
-                int z = blockZ + ((relative >>> 3) & 63) - 32;
-                int normal = relative & 7;
-                if (domain.face(x, y, z, normal) >= 0) hit = slot(x, y, z, normal);
+            int old = current.hits[i];
+            if (old == VoxelTransport.OCCLUDED) continue;
+            int x, y, z, normal;
+            if (old >= 0) {
+                // Decode a previously admitted toroidal slot in its original
+                // domain. If it leaves the new domain, keep its relative hit.
+                int block = old / 6;
+                Domain prior = current.resolvedDomain;
+                x = unwrap(block % size, prior.x());
+                y = unwrap(block / (size * size), prior.y());
+                z = unwrap(block / size % size, prior.z());
+                normal = old % 6;
+            } else {
+                int relative = -2 - old;
+                x = blockX + (relative >>> 15) - 32;
+                y = blockY + ((relative >>> 9) & 63) - 32;
+                z = blockZ + ((relative >>> 3) & 63) - 32;
+                normal = relative & 7;
             }
-            if (current.hits[i] != hit) current.topologyChanged = true;
+            int hit = domain.face(x, y, z, normal) >= 0 ? slot(x, y, z, normal) : relativeHit(x, y, z, normal);
+            if (old != hit) current.topologyChanged = true;
             current.hits[i] = hit;
         }
         current.resolvedDomain = domain;
@@ -470,7 +494,7 @@ public final class DiffuseField {
     long visibilityVersion(int x, int y, int z, int normal) {
         if (domain.face(x, y, z, normal) < 0) return -1;
         var state = states[slot(x, y, z, normal)];
-        return state == null || state.tracedSamples != state.relativeHits.length ? -1 : state.visibilityVersion;
+        return state == null || state.tracedSamples != state.hits.length ? -1 : state.visibilityVersion;
     }
 
     public int completedSweeps() { return sweep; }
