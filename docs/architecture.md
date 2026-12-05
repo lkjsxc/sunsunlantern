@@ -316,6 +316,7 @@ channels. Coarse sunlight has no resolved blocker or bounce path. The 32³ cache
 blends from that estimate to traced incident radiance across a three-block
 collar at its six faces. A camera-space taper from 8 to 16 blocks reduces the
 weight before the far side of a snapped tile can leave the field. Fast and Full change the worker's sampling budget.
+Both sides of the blend use the same textured mesh color, including its face and biome tint.
 DH supplies material color and face orientation at its own mesh resolution.
 
 Both the standalone and combined opaque passes integrate aerial perspective
