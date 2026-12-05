@@ -1,10 +1,9 @@
 package io.github.lkjsxc.sunsunlantern.core;
 
 /** Display-boundary operator. Never apply to irradiance, source power or bounce
- * caches. For exposed linear RGB x = gain * RGB, output x/(1 + max(x)).
- * A single positive scale preserves linear chromaticity and keeps every channel
- * below 1 without per-channel clipping, with a smooth strictly increasing
- * luminance response along every fixed chromaticity ray. */
+ * caches. Preserve exposed linear RGB up to a peak of 0.8, then use a smooth
+ * reciprocal shoulder with unit slope at the join and asymptote 1. A single
+ * positive scale preserves chromaticity without compressing SDR midtones. */
 public final class ToneMapping {
     private ToneMapping() {}
 
@@ -15,7 +14,10 @@ public final class ToneMapping {
     private static double scale(float red, float green, float blue, float gain) {
         // Double intermediates avoid overflow even for arbitrary finite float input.
         double exposure = nonnegative(gain);
-        return exposure / (1 + exposure * Math.max(red, Math.max(green, blue)));
+        double peak = Math.max(red, Math.max(green, blue));
+        double x = exposure * peak;
+        if (x <= 0.8) return exposure;
+        return (1 - 0.04 / (x - 0.6)) / peak;
     }
 
     /** No allocation: caller owns a reusable three-component output buffer. */

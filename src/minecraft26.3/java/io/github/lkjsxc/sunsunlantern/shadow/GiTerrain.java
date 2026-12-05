@@ -348,7 +348,7 @@ public final class GiTerrain extends RenderPipeline {
             var bytes = stack.malloc(32 + CelestialUniforms.PRIMARY_BYTES);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
                 .putFloat((float) (camera.pos.z - domain.z())).putFloat(0);
-            bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(0).putInt(0);
+            bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(0).putInt(skylitCamera ? 1 : 0);
             CelestialUniforms.primary(bytes, ViewCelestial.state(), ViewCelestial.gain());
             bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
