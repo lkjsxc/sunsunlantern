@@ -370,6 +370,15 @@ native/legacy routing; Fast and Full select solver quality, not a different
 coarse optical model. The frame owner freezes one celestial sample and one
 camera exposure gain before submitting the near/far frame. The asynchronous
 transport uses the hysteresis-quantized celestial key, not a second time model.
+The SDR display boundary preserves exposed linear RGB up to a peak of 0.8 and
+uses a continuous, unit-slope highlight shoulder above it; one scale per RGB
+triplet preserves chromaticity. At the near/coarse transition an exactly unlit
+surface in a sky-occluded view does not receive additive native fog.
+The local solved field uses sampled albedo and normalized vertex-tint
+chromaticity: Sodium packs tint multiplied by baked AO, and reapplying that
+scalar would duplicate solved visibility. The coarse route keeps the original
+packed mesh colour. This normalization cannot recover independent authored
+tint magnitude; exact tinted-material radiometry requires a separate signal.
 Source changes restart primary radiance without discarding certified links;
 capture/domain/quality/world changes invalidate the atlas generation.
 

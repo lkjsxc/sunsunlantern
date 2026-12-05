@@ -43,19 +43,28 @@ abstract class WaterShaderSourceMixin {
                     .replace("fragColor = calculateFinalColor(color);", """
                         float coverage;
                         vec3 normal;
-                        vec3 materialAlbedo = lanternAlbedo.rgb * lanternMaterialTint;
-                        vec3 gi = lanternDiffuse(materialAlbedo, coverage, normal);
+                        // Mesh RGB includes baked AO/directional shade (Sodium packs
+                        // tint * AO). The local field already integrates visibility.
+                        // Retain tint chromaticity without reapplying that scalar;
+                        // the coarse path below still consumes the baked mesh colour.
+                        float tintPeak = max(lanternMaterialTint.r, max(lanternMaterialTint.g, lanternMaterialTint.b));
+                        vec3 localTint = tintPeak > 0.0 ? lanternMaterialTint / tintPeak : vec3(0.0);
+                        vec3 gi = lanternDiffuse(lanternAlbedo.rgb * localTint, coverage, normal);
                         if (GiOptions.y == 0) {
                             vec3 radiance = gi;
                             if (coverage < 1.0) {
-                                vec3 coarse = lanternCoarseLinear(materialAlbedo,
+                                vec3 coarse = lanternCoarseLinear(lanternAlbedo.rgb * lanternMaterialTint,
                                     color.rgb, normal, lanternBlockSky, GiPrimary, GiBeam.rgb, GiSkyLight);
                                 radiance = mix(coarse, gi, coverage);
                             }
                             // One mapping to the existing RGBA8_UNORM target. Native fog remains
                             // display-space on the coarse route until a world HDR resolve exists.
                             vec4 mapped = vec4(lanternDisplay(radiance, GiBeam.w), color.a);
-                            fragColor = coverage < 1.0 ? mix(calculateFinalColor(mapped), mapped, coverage) : mapped;
+                            // A completely unlit surface in a sky-occluded room must not
+                            // acquire native fog radiance at the near/coarse transition.
+                            bool nativeFog = GiOptions.w != 0 || any(greaterThan(radiance, vec3(0.0)));
+                            fragColor = coverage < 1.0 && nativeFog
+                                ? mix(calculateFinalColor(mapped), mapped, coverage) : mapped;
                         } else if (GiOptions.y == 6) {
                             fragColor = calculateFinalColor(vec4(0, 0, 0, color.a));
                         } else {

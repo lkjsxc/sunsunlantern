@@ -62,8 +62,8 @@ class FarOpticsTest {
         assertTrue(diffuse.contains("min(world, float(size) - world)"));
         assertTrue(diffuse.contains("smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)))"));
         String terrain = source("java/io/github/lkjsxc/sunsunlantern/mixin/WaterShaderSourceMixin.java");
-        assertTrue(terrain.contains("lanternDiffuse(materialAlbedo, coverage, normal)"));
-        assertTrue(terrain.contains("lanternCoarseLinear(materialAlbedo,"));
+        assertTrue(terrain.contains("lanternDiffuse(lanternAlbedo.rgb * localTint, coverage, normal)"));
+        assertTrue(terrain.contains("lanternCoarseLinear(lanternAlbedo.rgb * lanternMaterialTint,"));
         assertTrue(diffuse.contains("smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius)"));
         double last = 0.25;
         for (int i = -64; i <= 256; i++) {

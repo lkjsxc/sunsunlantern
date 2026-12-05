@@ -8,7 +8,10 @@ vec3 lanternToneLinear(vec3 r, float gain) {
     float g = lanternFinitePositive(gain);
     float p = max(r.r, max(r.g, r.b));
     if (g == 0.0 || p == 0.0) return vec3(0.0);
-    return r / (p + 1.0 / g);
+    // Same SDR-linear section and C1 highlight shoulder as ToneMapping.java.
+    float x = p * g;
+    if (x <= 0.8) return r * g;
+    return (r / p) * (1.0 - 0.04 / (x - 0.6));
 }
 vec3 lanternLinearToSRGB(vec3 x) {
     x = max(x, vec3(0.0));

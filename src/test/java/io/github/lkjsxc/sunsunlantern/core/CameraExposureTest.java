@@ -125,6 +125,19 @@ final class CameraExposureTest {
         assertArrayEquals(new float[5], out);
     }
 
+    @Test void sdrMidtonesAreLinearAndHighlightShoulderIsSmooth() {
+        float[] out = new float[3];
+        for (float gain : new float[] {0.5f, 1, 2, 16}) {
+            ToneMapping.mapLinear(0.8f/gain, 0.4f/gain, 0.04f/gain, gain, out, 0);
+            assertArrayEquals(new float[] {0.8f, 0.4f, 0.04f}, out, 1e-6f);
+        }
+        ToneMapping.mapLinear(0.8001f, 0.40005f, 0, 1, out, 0);
+        assertEquals(0.8001f, out[0], 1e-6);
+        assertEquals(out[0]/2, out[1], 1e-6);
+        ToneMapping.mapLinear(1, 0.5f, 0.01f, 1, out, 0);
+        assertArrayEquals(new float[] {0.9f, 0.45f, 0.009f}, out, 1e-6f);
+    }
+
     @Test void monotonicHuePreservingHighlightResponse() {
         var out = new float[3];
         // Golden sun, red bounce, warm torch, cool soul torch, neutral.
