@@ -1,12 +1,15 @@
 package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Ray;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
+import java.util.function.LongSupplier;
 
 /** Worker-owned face cache. Each sweep gathers from a complete preceding sweep, so
  * propagation speed is independent of traversal order and camera orientation. */
@@ -36,25 +39,57 @@ public final class DiffuseField {
         }
     }
 
+    /** Only exposed faces allocate ray links and per-sweep radiance. Relative hits
+     * retain even donors outside the current domain so a recenter can admit them
+     * without tracing again. One tagged int stores either a stable toroidal slot
+     * (nonnegative), an occlusion (-1), or a relative out-of-domain hit (< -1). */
+    private static final class FaceState {
+        final int[] hits;
+        final float[] light;
+        Domain resolvedDomain;
+        long dependencyBits, visibilityVersion = -1, validatedVersion = -1, primaryVersion;
+        int material, computedLevel, tracedSamples, skyHits;
+        float sky;
+        byte emission;
+        boolean topologyChanged;
+
+        FaceState(Quality quality) {
+            hits = new int[quality.hemisphere.length];
+            light = new float[3 * (quality.sweeps + 1)];
+        }
+
+        long bufferBytes() {
+            // Approximate 8-byte-aligned objects with compressed references.
+            return 88L + arrayBytes(hits.length) + arrayBytes(light.length);
+        }
+
+        private static long arrayBytes(int length) {
+            return (16L + 4L * length + 7) & ~7L;
+        }
+    }
+
     private Scene scene;
-    private final Domain domain;
+    private Domain domain;
     private final Quality quality;
-    private final BitSet activeRows = new BitSet();
+    private final SectionDependencies dependencies;
+    private final SectionDependencies.Recorder recorder;
+    private final FaceState[] states;
+    private final BitSet activeRows, activeFaces, publishedRows, primaryChanges;
+    private BitSet previousChanges, nextChanges;
     private Sun sun;
+    private List<HeldLight> heldLights;
     private final Ray ray = new Ray();
-    private final float[] direct;
-    private final float[] first;
-    private float[] previous;
-    private float[] next;
-    private final int[][] links;
-    private final int[] material;
-    private final float[] sky;
-    private final byte[] emission;
-    private final int facesPerRow;
-    private final int faceCount;
-    private boolean reuseVisibility;
-    private int sweep;
-    private int face;
+    private final int size, facesPerRow, faceCount;
+    private long epoch = 1;
+    private boolean reuseRadiance;
+    private int sweep, face, phase;
+    private int blockX, blockY, blockZ, blockSlot, surface;
+    private FaceState current;
+    private boolean changedMaterial;
+    private double px, py, pz;
+    private short[] pendingTexels;
+    private int pendingRow, pendingFace;
+    private long visibilityRebuilds, visibilityRays, gatheredFaces, reusedBounceFaces;
 
     public record Band(int y, int z, int sweep, short[] texels) {}
 
@@ -67,62 +102,168 @@ public final class DiffuseField {
         this.domain = domain;
         this.quality = quality;
         this.sun = sun;
-        facesPerRow = domain.size() * 6;
-        faceCount = facesPerRow * domain.size() * domain.size();
-        direct = new float[faceCount * 3];
-        first = new float[faceCount * 3];
-        previous = new float[faceCount * 3];
-        next = new float[faceCount * 3];
-        links = new int[faceCount][];
-        material = new int[faceCount];
-        sky = new float[faceCount];
-        emission = new byte[faceCount];
+        heldLights = VoxelTransport.snapshotHeldLights(scene);
+        size = domain.size();
+        if (size <= 0) throw new IllegalArgumentException("empty diffuse domain");
+        facesPerRow = Math.multiplyExact(size, 6);
+        faceCount = Math.multiplyExact(facesPerRow, Math.multiplyExact(size, size));
+        states = new FaceState[faceCount];
+        dependencies = new SectionDependencies(domain, quality.reach);
+        recorder = dependencies.recorder();
+        activeRows = new BitSet(size * size);
+        activeFaces = new BitSet(faceCount);
+        publishedRows = new BitSet(size * size);
+        primaryChanges = new BitSet(faceCount);
+        previousChanges = new BitSet(faceCount);
+        nextChanges = new BitSet(faceCount);
     }
 
-    /** Restart from primary lighting. A lamp or sun change keeps the geometry links. */
+    /** Legacy callers may supply a complete geometry equality proof, otherwise
+     * conservatively rebuild. Prefer the explicit dirty-region overload. */
     public void restart(Scene scene, Sun sun, boolean sameGeometry) {
+        restart(scene, sun, sameGeometry ? new DirtyRegions() : DirtyRegions.all());
+    }
+
+    public void restart(Scene scene, Sun sun, DirtyRegions dirty) {
+        recenter(scene, domain, sun, dirty);
+    }
+
+    /** Move a same-size domain and apply all changes since the preceding snapshot.
+     * Overlapping world faces keep their slots. The caller must invalidate/remap
+     * its published texture when bounds change; new bands use the new local rows.
+     * A new size or quality needs a new field. Safe even during an unfinished solve. */
+    public void recenter(Scene scene, Domain bounds, Sun sun, DirtyRegions dirty) {
+        if (bounds.size() != size) throw new IllegalArgumentException("diffuse domain size changed");
+        var held = VoxelTransport.snapshotHeldLights(scene);
+        reuseRadiance = complete();
         this.scene = scene;
         this.sun = sun;
-        reuseVisibility = sameGeometry && sweep > 0;
-        if (!reuseVisibility) activeRows.clear();
-        sweep = 0;
-        face = 0;
+        heldLights = held;
+        epoch++;
+        if (!bounds.equals(domain)) {
+            clearLeaving(bounds);
+            domain = bounds;
+            dependencies.bounds(domain);
+            publishedRows.clear();
+        }
+        dependencies.invalidate(dirty, epoch);
+        // A partial link batch is resumable if none of its observed sections
+        // changed. Primary and Jacobi work are generation-specific.
+        ray.dependencies = null;
+        current = null;
+        pendingTexels = null;
+        activeRows.clear();
+        activeFaces.clear();
+        primaryChanges.clear();
+        previousChanges.clear();
+        nextChanges.clear();
+        sweep = face = phase = 0;
+    }
+
+    private void clearLeaving(Domain bounds) {
+        int x0 = Math.max(domain.x(), bounds.x()), x1 = Math.min(domain.x() + size, bounds.x() + size);
+        if (x0 >= x1 || domain.y() + size <= bounds.y() || bounds.y() + size <= domain.y()
+            || domain.z() + size <= bounds.z() || bounds.z() + size <= domain.z()) {
+            Arrays.fill(states, null);
+            return;
+        }
+        for (int y = domain.y(); y < domain.y() + size; y++) {
+            for (int z = domain.z(); z < domain.z() + size; z++) {
+                int row = (Math.floorMod(y, size) * size + Math.floorMod(z, size)) * facesPerRow;
+                if (y < bounds.y() || y >= bounds.y() + size || z < bounds.z() || z >= bounds.z() + size) {
+                    Arrays.fill(states, row, row + facesPerRow, null);
+                } else {
+                    clearRange(row, domain.x(), x0);
+                    clearRange(row, x1, domain.x() + size);
+                }
+            }
+        }
+    }
+
+    private void clearRange(int row, int from, int to) {
+        if (from >= to) return;
+        int x = Math.floorMod(from, size);
+        int first = Math.min(to - from, size - x);
+        Arrays.fill(states, row + x * 6, row + (x + first) * 6, null);
+        if (first < to - from) Arrays.fill(states, row, row + (to - from - first) * 6, null);
+    }
+
+    private int slot(int x, int y, int z, int normal) {
+        return ((Math.floorMod(y, size) * size + Math.floorMod(z, size)) * size + Math.floorMod(x, size)) * 6 + normal;
+    }
+
+    private int localSlot(int index) {
+        int block = index / 6;
+        return slot(domain.x() + block % size, domain.y() + block / (size * size),
+            domain.z() + block / size % size, index % 6);
     }
 
     public boolean complete() {
         return sweep > quality.sweeps;
     }
 
-    /** Bound wall-clock work between faces and publish at most eight short texture rows per call. */
+    /** At most one ray, one emitter, one gather, or a small encoding batch between
+     * deadline checks. No deadline can preempt a JVM pause or a Scene callback.
+     * Even a zero budget advances one work quantum. */
     public List<Band> advance(long budgetNs) {
-        long end = System.nanoTime() + budgetNs;
+        return advance(budgetNs, System::nanoTime);
+    }
+
+    List<Band> advance(long budgetNs, LongSupplier clock) {
+        long start = clock.getAsLong();
         List<Band> bands = new ArrayList<>(8);
         while (!complete() && bands.size() < 8) {
-            if (sweep > 0 && face % facesPerRow == 0) {
-                int row = activeRows.nextSetBit(face / facesPerRow);
-                if (row < 0) {
-                    finishSweep();
-                    break;
+            if (pendingTexels != null) {
+                int rowStart = pendingRow * facesPerRow;
+                int rowEnd = rowStart + facesPerRow;
+                for (int work = 0; work < 8 && pendingFace >= 0 && pendingFace < rowEnd; work++) {
+                    encodeFace(pendingFace - rowStart);
+                    pendingFace = activeFaces.nextSetBit(pendingFace + 1);
                 }
-                face = row * facesPerRow;
-            }
-            int index = face++;
-            if (sweep == 0) {
-                initialize(index);
-            } else if (material[index] != 0) {
-                gather(index);
-            }
-            if (face % facesPerRow == 0) {
-                int row = index / facesPerRow;
-                if (activeRows.get(row)) {
-                    bands.add(encode(row));
+                if (pendingFace < 0 || pendingFace >= rowEnd) {
+                    bands.add(new Band(pendingRow / size, pendingRow % size, sweep, pendingTexels));
+                    publishedRows.set(pendingRow, activeRows.get(pendingRow));
+                    pendingTexels = null;
+                    if (face == faceCount) {
+                        finishSweep();
+                        break;
+                    }
+                }
+            } else {
+                if (sweep > 0 && face % facesPerRow == 0) {
+                    int row = activeRows.nextSetBit(face / facesPerRow);
+                    if (row < 0) {
+                        finishSweep();
+                        break;
+                    }
+                    face = row * facesPerRow;
+                }
+                int before = face;
+                if (sweep == 0) {
+                    primaryStep();
+                } else {
+                    int rowEnd = (face / facesPerRow + 1) * facesPerRow;
+                    int nextFace = activeFaces.nextSetBit(face);
+                    if (nextFace < 0 || nextFace >= rowEnd) {
+                        face = rowEnd;
+                    } else {
+                        gather(localSlot(nextFace));
+                        face = nextFace + 1;
+                    }
+                }
+                if (face != before && face % facesPerRow == 0) {
+                    int row = before / facesPerRow;
+                    if (activeRows.get(row) || sweep == 0 && publishedRows.get(row)) {
+                        pendingRow = row;
+                        pendingFace = activeFaces.nextSetBit(row * facesPerRow);
+                        pendingTexels = new short[facesPerRow * LAYERS * 4];
+                    } else if (face == faceCount) {
+                        finishSweep();
+                        break;
+                    }
                 }
             }
-            if (face == faceCount) {
-                finishSweep();
-                break;
-            }
-            if (System.nanoTime() >= end) break;
+            if (clock.getAsLong() - start >= budgetNs) break;
         }
         return bands;
     }
@@ -131,123 +272,246 @@ public final class DiffuseField {
         face = 0;
         sweep++;
         if (sweep > 1) {
-            var old = previous;
-            previous = next;
-            next = old;
+            var old = previousChanges;
+            previousChanges = nextChanges;
+            nextChanges = old;
+            nextChanges.clear();
         }
     }
 
-    private void initialize(int index) {
-        int size = domain.size();
-        int block = index / 6, normal = index % 6;
-        int x = domain.x() + block % size;
-        int y = domain.y() + block / (size * size);
-        int z = domain.z() + block / size % size;
-        if (!reuseVisibility) {
-            int surface = scene.cell(x, y, z);
-            material[index] = VoxelTransport.diffuse(surface) && VoxelTransport.exposed(scene, x, y, z, normal)
-                ? surface : 0;
-        }
-        int rgb = index * 3;
-        for (int c = rgb; c < rgb + 3; c++) {
-            direct[c] = 0;
-            first[c] = 0;
-            previous[c] = 0;
-            next[c] = 0;
-        }
-        if (material[index] == 0) {
-            links[index] = null;
-            return;
-        }
-
-        activeRows.set(index / facesPerRow);
-        double px = VoxelTransport.point(x, VoxelTransport.DX[normal]);
-        double py = VoxelTransport.point(y, VoxelTransport.DY[normal]);
-        double pz = VoxelTransport.point(z, VoxelTransport.DZ[normal]);
-        if (!reuseVisibility) {
-            traceLinks(index, normal, px, py, pz);
-        }
-        VoxelTransport.direct(scene, sun, ray, px, py, pz, normal, sky[index], direct, rgb);
-        emission[index] = (byte) scene.emission(x, y, z);
-    }
-
-    private void traceLinks(int index, int normal, double px, double py, double pz) {
-        int[] receivers = links[index];
-        if (receivers == null) receivers = new int[quality.hemisphere.length];
-        int open = 0;
-        for (int i = 0; i < receivers.length; i++) {
-            var sample = quality.hemisphere[i];
-            int result = VoxelTransport.gather(scene, ray, px, py, pz, normal, sample[0], sample[1], sample[2], quality.reach);
-            if (result == VoxelTransport.SKY) open++;
-            receivers[i] = VoxelTransport.diffuse(result)
-                ? domain.face(ray.x, ray.y, ray.z, ray.normal) : VoxelTransport.OCCLUDED;
-        }
-        links[index] = receivers;
-        sky[index] = (float) open / receivers.length;
-    }
-
-    private void gather(int index) {
-        float red = 0, green = 0, blue = 0;
-        for (int hit : links[index]) {
-            if (hit < 0) continue;
-            int from = 3 * hit;
-            int surface = material[hit];
-            red += VoxelTransport.albedo(surface, 0) * (direct[from] + previous[from]);
-            green += VoxelTransport.albedo(surface, 1) * (direct[from + 1] + previous[from + 1]);
-            blue += VoxelTransport.albedo(surface, 2) * (direct[from + 2] + previous[from + 2]);
-        }
-        int to = 3 * index;
-        next[to] = red / links[index].length;
-        next[to + 1] = green / links[index].length;
-        next[to + 2] = blue / links[index].length;
-        if (sweep == 1) {
-            System.arraycopy(next, to, first, to, 3);
-        }
-    }
-
-    private Band encode(int row) {
-        short[] data = new short[facesPerRow * LAYERS * 4];
-        int start = row * facesPerRow;
-        for (int i = 0; i < facesPerRow; i++) {
-            int index = start + i;
-            if (material[index] == 0) continue;
-            int rgb = index * 3;
-            int to = i * LAYERS * 4;
-            for (int c = 0; c < 3; c++) {
-                data[to + c] = Float.floatToFloat16(direct[rgb + c] * VoxelTransport.albedo(material[index], c));
-                data[to + 4 + c] = Float.floatToFloat16(direct[rgb + c]);
-                data[to + 8 + c] = Float.floatToFloat16(first[rgb + c]);
-                data[to + 12 + c] = sweep < 2 ? 0 : Float.floatToFloat16(Math.max(0, next[rgb + c] - first[rgb + c]));
-                int light = Byte.toUnsignedInt(emission[index]);
-                data[to + 16 + c] = Float.floatToFloat16(((light & 15) / 15.0f) * VoxelTransport.emitterTint(light >> 4, c));
+    private void primaryStep() {
+        int normal = face % 6;
+        if (phase == 0) {
+            if (normal == 0) {
+                int block = face / 6;
+                blockX = domain.x() + block % size;
+                blockY = domain.y() + block / (size * size);
+                blockZ = domain.z() + block / size % size;
+                blockSlot = slot(blockX, blockY, blockZ, 0);
+                surface = scene.cell(blockX, blockY, blockZ);
+                if (!VoxelTransport.diffuse(surface)) {
+                    for (int i = blockSlot; i < blockSlot + 6; i++) remove(i);
+                    face += 6;
+                    return;
+                }
             }
-            data[to + 3] = Float.floatToFloat16(sky[index]);
-            data[to + 7] = Float.floatToFloat16(1);
+            int slot = blockSlot + normal;
+            current = states[slot];
+            boolean reusable = current != null && current.material == surface
+                && dependencies.valid(current.dependencyBits, blockX, blockY, blockZ, current.validatedVersion);
+            boolean valid = reusable && current.tracedSamples == current.hits.length;
+            if (!valid && !VoxelTransport.exposed(scene, blockX, blockY, blockZ, normal)) {
+                remove(slot);
+                current = null;
+                face++;
+                return;
+            }
+            changedMaterial = current == null || current.material != surface;
+            if (current == null) current = states[slot] = new FaceState(quality);
+            current.material = surface;
+            current.validatedVersion = epoch;
+            current.topologyChanged = !valid;
+            px = VoxelTransport.point(blockX, VoxelTransport.DX[normal]);
+            py = VoxelTransport.point(blockY, VoxelTransport.DY[normal]);
+            pz = VoxelTransport.point(blockZ, VoxelTransport.DZ[normal]);
+            if (valid) {
+                phase = 2;
+            } else {
+                current.visibilityVersion = epoch;
+                recorder.begin(blockX, blockY, blockZ, reusable ? current.dependencyBits : 0);
+                if (!reusable) {
+                    recorder.visit(blockX, blockY, blockZ);
+                    recorder.visit(blockX + VoxelTransport.DX[normal],
+                        blockY + VoxelTransport.DY[normal], blockZ + VoxelTransport.DZ[normal]);
+                    current.tracedSamples = current.skyHits = 0;
+                    visibilityRebuilds++;
+                }
+                current.dependencyBits = recorder.bits();
+                phase = 1;
+            }
+        } else if (phase == 1) {
+            traceLink(normal);
+        } else if (phase == 2) {
+            if (current.topologyChanged || current.resolvedDomain != domain) resolveLinks();
+            ray.primary.begin(scene, sun, ray, px, py, pz, normal, current.sky, heldLights);
+            phase = 3;
+        } else if (!ray.primary.complete()) {
+            ray.primary.step(scene, ray);
+        } else {
+            int slot = blockSlot + normal;
+            boolean changed = ray.primary.write(current.light, 0);
+            if (!reuseRadiance || changedMaterial || changed) primaryChanges.set(slot);
+            current.emission = (byte) scene.emission(blockX, blockY, blockZ);
+            current.primaryVersion = epoch;
+            current.computedLevel = 0;
+            activeRows.set(face / facesPerRow);
+            activeFaces.set(face);
+            current = null;
+            phase = 0;
+            face++;
         }
-        return new Band(row / domain.size(), row % domain.size(), sweep, data);
+    }
+
+    private void remove(int slot) {
+        if (states[slot] != null) {
+            states[slot] = null;
+            primaryChanges.set(slot);
+        }
+    }
+
+    private void traceLink(int normal) {
+        var direction = quality.hemisphere[current.tracedSamples];
+        int result;
+        ray.dependencies = recorder;
+        try {
+            result = VoxelTransport.gather(scene, ray, px, py, pz, normal,
+                direction[0], direction[1], direction[2], quality.reach);
+        } finally {
+            ray.dependencies = null;
+        }
+        current.dependencyBits = recorder.bits();
+        visibilityRays++;
+        if (result == VoxelTransport.SKY) current.skyHits++;
+        current.hits[current.tracedSamples++] = VoxelTransport.diffuse(result)
+            ? relativeHit(ray.x, ray.y, ray.z, ray.normal) : VoxelTransport.OCCLUDED;
+        if (current.tracedSamples == current.hits.length) {
+            current.sky = (float) current.skyHits / current.tracedSamples;
+            current.visibilityVersion = epoch;
+            // All hits are now relative, including previously out-of-domain hits.
+            current.resolvedDomain = null;
+            phase = 2;
+        }
+    }
+
+    private int relativeHit(int x, int y, int z, int normal) {
+        // Reach is at most 18; each hit delta fits in six signed-offset bits.
+        int packed = ((x - blockX + 32) << 15) | ((y - blockY + 32) << 9)
+            | ((z - blockZ + 32) << 3) | normal;
+        return -2 - packed;
+    }
+
+    private int unwrap(int coordinate, int origin) {
+        return origin + Math.floorMod(coordinate - Math.floorMod(origin, size), size);
+    }
+
+    private void resolveLinks() {
+        for (int i = 0; i < current.hits.length; i++) {
+            int old = current.hits[i];
+            if (old == VoxelTransport.OCCLUDED) continue;
+            int x, y, z, normal;
+            if (old >= 0) {
+                // Decode a previously admitted toroidal slot in its original
+                // domain. If it leaves the new domain, keep its relative hit.
+                int block = old / 6;
+                Domain prior = current.resolvedDomain;
+                x = unwrap(block % size, prior.x());
+                y = unwrap(block / (size * size), prior.y());
+                z = unwrap(block / size % size, prior.z());
+                normal = old % 6;
+            } else {
+                int relative = -2 - old;
+                x = blockX + (relative >>> 15) - 32;
+                y = blockY + ((relative >>> 9) & 63) - 32;
+                z = blockZ + ((relative >>> 3) & 63) - 32;
+                normal = relative & 7;
+            }
+            int hit = domain.face(x, y, z, normal) >= 0 ? slot(x, y, z, normal) : relativeHit(x, y, z, normal);
+            if (old != hit) current.topologyChanged = true;
+            current.hits[i] = hit;
+        }
+        current.resolvedDomain = domain;
+    }
+
+    private void gather(int slot) {
+        var state = states[slot];
+        boolean changed = !reuseRadiance || state.topologyChanged;
+        if (!changed) {
+            for (int hit : state.hits) {
+                if (hit >= 0 && (primaryChanges.get(hit) || previousChanges.get(hit))) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (changed) {
+            float red = 0, green = 0, blue = 0;
+            int from = (sweep - 1) * 3;
+            for (int hit : state.hits) {
+                if (hit < 0) continue;
+                var donor = states[hit];
+                if (donor == null) continue;
+                int material = donor.material;
+                red += VoxelTransport.albedo(material, 0) * (donor.light[0] + (sweep == 1 ? 0 : donor.light[from]));
+                green += VoxelTransport.albedo(material, 1) * (donor.light[1] + (sweep == 1 ? 0 : donor.light[from + 1]));
+                blue += VoxelTransport.albedo(material, 2) * (donor.light[2] + (sweep == 1 ? 0 : donor.light[from + 2]));
+            }
+            int to = sweep * 3;
+            red /= state.hits.length;
+            green /= state.hits.length;
+            blue /= state.hits.length;
+            if (red != state.light[to] || green != state.light[to + 1] || blue != state.light[to + 2]) nextChanges.set(slot);
+            state.light[to] = red;
+            state.light[to + 1] = green;
+            state.light[to + 2] = blue;
+            gatheredFaces++;
+        } else {
+            reusedBounceFaces++;
+        }
+        state.computedLevel = sweep;
+    }
+
+    private void encodeFace(int i) {
+        var state = states[localSlot(pendingRow * facesPerRow + i)];
+        if (state == null) return;
+        int to = i * LAYERS * 4;
+        for (int c = 0; c < 3; c++) {
+            pendingTexels[to + c] = Float.floatToFloat16(state.light[c] * VoxelTransport.albedo(state.material, c));
+            pendingTexels[to + 4 + c] = Float.floatToFloat16(state.light[c]);
+            pendingTexels[to + 8 + c] = sweep == 0 ? 0 : Float.floatToFloat16(state.light[3 + c]);
+            pendingTexels[to + 12 + c] = sweep < 2 ? 0
+                : Float.floatToFloat16(Math.max(0, state.light[sweep * 3 + c] - state.light[3 + c]));
+            int light = Byte.toUnsignedInt(state.emission);
+            pendingTexels[to + 16 + c] = Float.floatToFloat16(((light & 15) / 15.0f) * VoxelTransport.emitterTint(light >> 4, c));
+        }
+        pendingTexels[to + 3] = Float.floatToFloat16(state.sky);
+        pendingTexels[to + 7] = Float.floatToFloat16(1);
     }
 
     public float[] incident(int x, int y, int z, int normal) {
-        int index = domain.face(x, y, z, normal);
-        if (index < 0) return new float[9];
-        int rgb = 3 * index;
         float[] result = new float[9];
+        if (domain.face(x, y, z, normal) < 0) return result;
+        var state = states[slot(x, y, z, normal)];
+        // Never expose a prior generation's possibly blocked radiance.
+        if (state == null || state.primaryVersion != epoch) return result;
         for (int c = 0; c < 3; c++) {
-            result[c] = direct[rgb + c];
-            result[3 + c] = first[rgb + c];
-            result[6 + c] = Math.max(0, previous[rgb + c] - first[rgb + c]);
+            result[c] = state.light[c];
+            if (state.computedLevel >= 1) result[3 + c] = state.light[3 + c];
+            if (state.computedLevel >= 2) result[6 + c] = Math.max(0, state.light[3 * state.computedLevel + c] - state.light[3 + c]);
         }
         return result;
     }
 
-    public int completedSweeps() {
-        return sweep;
+    long visibilityVersion(int x, int y, int z, int normal) {
+        if (domain.face(x, y, z, normal) < 0) return -1;
+        var state = states[slot(x, y, z, normal)];
+        return state == null || state.tracedSamples != state.hits.length ? -1 : state.visibilityVersion;
     }
 
+    public int completedSweeps() { return sweep; }
+    public long visibilityRebuilds() { return visibilityRebuilds; }
+    public long visibilityRays() { return visibilityRays; }
+    public long primaryRays() { return ray.casts - visibilityRays; }
+    public long gatheredFaces() { return gatheredFaces; }
+    public long reusedBounceFaces() { return reusedBounceFaces; }
+
+    /** Accounted cache storage, including sparse arrays and approximate object
+     * headers with compressed references. Excludes transient returned bands. */
     public long bufferBytes() {
-        long base = (long) faceCount * (14 * Float.BYTES + Integer.BYTES + Byte.BYTES);
-        for (var receiver : links) {
-            if (receiver != null) base += 16 + receiver.length * Integer.BYTES;
+        long base = 16L + (long) faceCount * 4 + dependencies.bufferBytes();
+        base += (long) (activeRows.size() + activeFaces.size() + publishedRows.size() + primaryChanges.size()
+            + previousChanges.size() + nextChanges.size()) / 8;
+        for (var state : states) {
+            if (state != null) base += state.bufferBytes();
         }
         return base;
     }

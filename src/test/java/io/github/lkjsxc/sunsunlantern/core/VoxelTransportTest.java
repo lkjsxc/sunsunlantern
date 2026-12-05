@@ -8,6 +8,7 @@ import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.VoxelReference.Face;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.io.BufferedReader;
@@ -129,6 +130,48 @@ final class VoxelTransportTest {
         }
     }
 
+    @Test void sunlightPlacedAndTwoHeldSourcesAddAtBothTiersAndRespectShutter() throws Exception {
+        for (var quality : Quality.values()) {
+            var room = new Rooms();
+            double[] sun = mean(solve(room, SUN, quality), RECEIVERS);
+            room.lights = List.of(torch(false));
+            double[] placed = mean(solve(room, DARK, quality), RECEIVERS);
+            room.lights = List.of();
+            room.held = List.of(new HeldLight(6.5, 6.65625, 7.5, 0.75f, 0.4f, 0.15f, 12),
+                new HeldLight(7.0, 6.5, 8.5, 0.18f, 0.4f, 0.65f, 8));
+            var heldField = solve(room, DARK, quality);
+            double[] held = mean(heldField, RECEIVERS);
+            assertTrue(held[0] > 0 && held[3] > 0 && held[6] > 0);
+            if (quality == Quality.FULL) {
+                var reference = new VoxelReference(room, DARK).converge(RECEIVERS, 65_536);
+                assertTrue(reference.relativeChange() < 0.02);
+                assertTrue(vectorError(held, reference.incident()) < 0.5);
+            }
+            long links = heldField.visibilityRebuilds(), rays = heldField.visibilityRays();
+            room.lights = List.of(torch(false));
+            heldField.restart(room, SUN, true);
+            while (!heldField.complete()) heldField.advance(quality.sliceNs);
+            double[] mixed = mean(heldField, RECEIVERS);
+            double maxError = 0;
+            for (int c = 0; c < mixed.length; c++) {
+                double sum = sun[c] + placed[c] + held[c];
+                maxError = Math.max(maxError, Math.abs(sum - mixed[c]));
+                assertEquals(sum, mixed[c], 3e-8);
+            }
+            System.out.printf(Locale.ROOT, "%s held+placed+sun maximum patch additivity residual %.12g%n", quality, maxError);
+            assertEquals(links, heldField.visibilityRebuilds());
+            assertEquals(rays, heldField.visibilityRays());
+            assertArrayEquals(new double[9], mean(heldField, WITNESS));
+            room.shutter(VoxelTransport.DIFFUSE | 0x707070);
+            heldField.restart(room, SUN, new DirtyRegions().blockColumn(8, 7));
+            while (!heldField.complete()) heldField.advance(quality.sliceNs);
+            assertArrayEquals(new double[9], mean(heldField, RECEIVERS));
+            assertArrayEquals(new double[9], mean(heldField, WITNESS));
+            System.out.printf("%s mixed closed shutter and sealed witness %s / %s%n",
+                quality, Arrays.toString(mean(heldField, RECEIVERS)), Arrays.toString(mean(heldField, WITNESS)));
+        }
+    }
+
     @Test void voxelCornerAndUnknownCellsDoNotTransmit() {
         var ray = new VoxelTransport.Ray();
         Scene scene = new Scene() {
@@ -235,6 +278,7 @@ final class VoxelTransportTest {
         private final int[] cells = new int[24 * 24 * 24];
         private final int[] tops = new int[24 * 24];
         private List<Emitter> lights = List.of();
+        private List<HeldLight> held = List.of();
 
         Rooms() throws Exception {
             try (var stream = VoxelTransportTest.class.getResourceAsStream("/transport/rooms.tsv");
@@ -275,6 +319,7 @@ final class VoxelTransportTest {
         }
 
         @Override public List<Emitter> emitters(int x, int y, int z) { return lights; }
+        @Override public List<HeldLight> heldLights() { return held; }
 
         VoxelVolume legacyVolume() {
             var volume = new VoxelVolume(24, 24, 24, true);
