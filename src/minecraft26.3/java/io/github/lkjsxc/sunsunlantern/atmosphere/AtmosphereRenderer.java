@@ -19,6 +19,7 @@ import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowClient;
+import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import io.github.lkjsxc.sunsunlantern.water.UnderwaterRenderer;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
@@ -42,9 +43,10 @@ public final class AtmosphereRenderer {
     public static final BindGroupLayout FRAME_LAYOUT = BindGroupLayout.builder()
         .withUniform(UNIFORM, UniformType.UNIFORM_BUFFER)
         .build();
-    public static final RenderPipeline SKY = pipeline("sky", true, false);
-    public static final RenderPipeline OPAQUE_SKY = pipeline("opaque_sky", true, true);
-    public static final RenderPipeline HAZE = pipeline("haze", false, false);
+    public static final RenderPipeline SKY = pipeline("sky", true, false, false);
+    public static final RenderPipeline OPAQUE_SKY = pipeline("opaque_sky", true, true, false);
+    public static final RenderPipeline HAZE = pipeline("haze", false, false, false);
+    public static final RenderPipeline DISTANT_FOG_INSPECTION = pipeline("distant_fog_inspection", false, true, true);
 
     private static final Matrix4f NEAR_CLIP_TO_WORLD = new Matrix4f();
     private static final Vector4f WATER_PHASE = new Vector4f();
@@ -57,10 +59,11 @@ public final class AtmosphereRenderer {
     private static boolean renderAtmosphere;
     private static boolean logged;
     private static boolean loggedDistant;
+    private static boolean loggedDistantInspection;
 
     private AtmosphereRenderer() {}
 
-    private static RenderPipeline pipeline(String name, boolean sky, boolean opaque) {
+    private static RenderPipeline pipeline(String name, boolean sky, boolean opaque, boolean inspection) {
         var shader = Identifier.fromNamespaceAndPath("sunsunlantern", "core/atmosphere");
         var blend = opaque ? Optional.<BlendFunction>empty()
             : Optional.of(new BlendFunction(BlendFactor.SRC_ALPHA, BlendFactor.ONE_MINUS_SRC_ALPHA));
@@ -70,7 +73,7 @@ public final class AtmosphereRenderer {
             .withFragmentShader(shader)
             .withBindGroupLayout(FRAME_LAYOUT)
             .withColorTargetState(new ColorTargetState(blend, GpuFormat.RGBA8_UNORM,
-                opaque ? ColorTargetState.WRITE_ALL : ColorTargetState.WRITE_COLOR))
+                opaque && !inspection ? ColorTargetState.WRITE_ALL : ColorTargetState.WRITE_COLOR))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
             .withCull(false);
         if (sky) {
@@ -81,6 +84,7 @@ public final class AtmosphereRenderer {
                 .withUniform("AtmosphereDepth", UniformType.COMBINED_IMAGE_SAMPLER)
                 .build());
         }
+        if (inspection) builder.withShaderDefine("LANTERN_FOG_INSPECTION");
         return builder.build();
     }
 
@@ -167,13 +171,20 @@ public final class AtmosphereRenderer {
 
     public static void drawHaze(GpuTextureView color, GpuTextureView depth) {
         if (active()) {
-            drawHaze(RenderSystem.getDevice().createCommandEncoder(), color, depth, nearFrame);
+            drawHaze(RenderSystem.getDevice().createCommandEncoder(), color, depth, nearFrame, HAZE);
         }
     }
 
     public static void drawDistantHaze(GpuTextureView color, GpuTextureView depth, Matrix4fc clipToWorld) {
         var encoder = RenderSystem.getDevice().createCommandEncoder();
-        drawHaze(encoder, color, depth, upload(encoder, clipToWorld, Float.MAX_VALUE, Float.MAX_VALUE));
+        boolean inspection = GiTerrain.inspectingFog();
+        var pipeline = inspection ? DISTANT_FOG_INSPECTION : HAZE;
+        if (RenderSystem.getCompiledPipelineNullable(pipeline) == null) return;
+        drawHaze(encoder, color, depth, upload(encoder, clipToWorld, Float.MAX_VALUE, Float.MAX_VALUE), pipeline);
+        if (inspection && !loggedDistantInspection) {
+            loggedDistantInspection = true;
+            LanternClient.LOGGER.info("Diffuse terrain fog inspection includes Distant Horizons haze");
+        }
         if (!loggedDistant) {
             loggedDistant = true;
             LanternClient.LOGGER.info("Atmosphere applied to Distant Horizons terrain");
@@ -181,9 +192,9 @@ public final class AtmosphereRenderer {
     }
 
     private static void drawHaze(CommandEncoder encoder, GpuTextureView color, GpuTextureView depth,
-        GpuBufferSlice frame) {
+        GpuBufferSlice frame, RenderPipeline pipeline) {
         try (var pass = encoder.createRenderPass(() -> "Sunsun Lantern aerial perspective", color, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(HAZE));
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline));
             pass.setUniform(UNIFORM, frame);
             pass.setUniform("AtmosphereDepth", depth, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
             pass.draw(3, 1, 0, 0);

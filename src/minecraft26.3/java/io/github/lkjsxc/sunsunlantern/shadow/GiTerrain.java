@@ -117,6 +117,10 @@ public final class GiTerrain extends RenderPipeline {
         return active() && layer != Layer.COLOR;
     }
 
+    public static boolean inspectingFog() {
+        return ENABLED && layer == Layer.FOG;
+    }
+
     public static boolean drawHaze() {
         return !active() || skylitCamera && (layer == Layer.COLOR || layer == Layer.FOG);
     }

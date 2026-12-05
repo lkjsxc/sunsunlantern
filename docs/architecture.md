@@ -289,8 +289,8 @@ Use `/lanterntransport color` for ordinary shading. The other choices are
 `source`, `direct`, `bounce1`, `bounce2`, `sky_visibility`, `fog` and
 `blockers`. The bounce choices show incident light before application of the
 receiver's texture, and blockers shows the resolved opaque face coverage.
-The fog layer shows the vanilla fog contribution with Lantern's haze when
-eligible. Shader-pack renderers decline the prototype, as with the other
+The fog layer shows vanilla fog and Lantern haze when eligible, including the
+shared haze applied to Distant Horizons' Blaze3D terrain. Shader-pack renderers decline the prototype, as with the other
 Lantern terrain effects.
 
 `VoxelTransportTest` includes the model room, a closed shutter and a sealed

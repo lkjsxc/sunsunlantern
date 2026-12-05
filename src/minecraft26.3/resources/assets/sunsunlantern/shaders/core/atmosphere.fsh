@@ -33,8 +33,19 @@ void main() {
     vec3 fromCamera = relative.xyz / relative.w;
     float rayLengthSquared = dot(fromCamera, fromCamera);
     if (rayLengthSquared <= 24.0 * 24.0) {
+#ifdef LANTERN_FOG_INSPECTION
+        fragColor = vec4(0.0);
+        return;
+#else
         discard;
+#endif
     }
-    fragColor = lanternHazeOverlay(fromCamera, sqrt(rayLengthSquared), skyPalette);
+    vec4 haze = lanternHazeOverlay(fromCamera, sqrt(rayLengthSquared), skyPalette);
+#ifdef LANTERN_FOG_INSPECTION
+    // Preserve DH's coverage alpha but isolate additive haze on a black surface.
+    fragColor = vec4(haze.rgb * haze.a, 0.0);
+#else
+    fragColor = haze;
+#endif
 #endif
 }

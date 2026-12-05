@@ -29,7 +29,11 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage) {
     if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ivec3(size)))) return vec3(0.0);
     ivec2 texel = ivec2(5 * (6 * cell.x + face), cell.y * size + cell.z);
     vec4 direct = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0);
-    if (GiOptions.y == 7) return vec3(direct.a);
+    if (GiOptions.y == 7) {
+        // Keep mask air black, and use orientation and distance to expose overlapping blockers.
+        vec3 facing = 0.35 + 0.35 * axis + 0.10 * normal;
+        return direct.a * facing * (1.0 - smoothstep(0.0, float(size), length(lanternGiPosition)));
+    }
     if (direct.a == 0.0) return vec3(0.0);
 
     vec3 first = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).rgb;
