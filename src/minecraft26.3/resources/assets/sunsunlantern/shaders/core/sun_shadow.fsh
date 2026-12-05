@@ -2,6 +2,7 @@
 #extension GL_ARB_separate_shader_objects : require
 
 #include <sunsunlantern:shadow_frame.glsl>
+#include <sunsunlantern:world_blocks.glsl>
 #ifdef LANTERN_UNDERWATER
 #include <sunsunlantern:underwater_frame.glsl>
 #endif
@@ -10,10 +11,12 @@
 #else
 #include <sunsunlantern:sun_light.glsl>
 #endif
+#ifdef LANTERN_HAZE
+#include <sunsunlantern:aerial_perspective.glsl>
+#endif
 
 uniform sampler2D SceneColor;
 uniform sampler2D SceneDepth;
-uniform sampler2D WorldBlocks;
 #ifndef LANTERN_UNDERWATER
 uniform sampler2D BounceColorField;
 #endif
@@ -28,12 +31,10 @@ layout(location = 8) flat in mat4 worldToClip;
 #endif
 layout(location = 0) out vec4 fragColor;
 
-const ivec3 SECTION_COUNTS = ivec3(8, 6, 8);
 const int HAS_CASTERS = 128;
 const int PLANT = 1;
 const int LEAVES = 2;
 const int POROUS_PARTIAL = 3;
-const int OPAQUE = 64;
 const int VEGETATED_SOLID = 65;
 const int POROUS = 66;
 const int LOW_ABSORPTION = 67;
@@ -42,27 +43,14 @@ const int PUDDLE_BRICK = 69;
 const int PUDDLE_EARTH = 70;
 const float TRACE_RANGE = 52.0;
 
-bool inVolume(ivec3 cell) {
-    return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, 16 * SECTION_COUNTS));
-}
-
-int sectionSlot(ivec3 cell) {
-    ivec3 section = ((cell >> 4) + AtlasOffset.xyz) % SECTION_COUNTS;
-    return section.x + SECTION_COUNTS.x * (section.z + SECTION_COUNTS.z * section.y);
-}
-
 ivec2 voxelData(ivec3 cell) {
-    ivec3 local = cell & 15;
-    int slot = sectionSlot(cell);
-    ivec2 tile = ivec2(slot & 15, slot >> 4) << 6;
-    ivec2 texel = tile + ivec2(local.x + ((local.y & 3) << 4), local.z + ((local.y >> 2) << 4));
-    return ivec2(texelFetch(WorldBlocks, texel, 0).rg * 255.0 + 0.5);
+    return worldVoxel(cell, AtlasOffset.xyz);
 }
 
 #if defined(LANTERN_TORCH) && !defined(LANTERN_UNDERWATER)
 uint solidColumn(ivec3 cell) {
     if (!inVolume(cell)) return 65535u;
-    int slot = sectionSlot(cell);
+    int slot = worldSectionSlot(cell, AtlasOffset.xyz);
     ivec2 tile = (ivec2(slot & 63, slot >> 6) << 4) + ivec2(0, 1536);
     uvec2 bytes = uvec2(texelFetch(WorldBlocks, tile + (cell.xz & 15), 0).rg * 255.0 + 0.5);
     return bytes.x | (bytes.y << 8);
@@ -76,11 +64,6 @@ int voxel(ivec3 cell) {
 int blockMaterial(int packed) {
     int data = packed & 127;
     return data < OPAQUE ? data & 3 : data;
-}
-
-int blockSkylight(int packed) {
-    int data = packed & 127;
-    return data < OPAQUE ? data >> 2 : 0;
 }
 
 int shadowMaterial(int packed) {
@@ -397,7 +380,7 @@ bool shadeSurface(vec3 fromCamera, float range, float footprint, float heightSte
 #endif
     bool torch = false;
 #ifdef LANTERN_TORCH
-    torch = (blockFace || normal.y > 0.5) && receiverData.g == 0;
+    torch = (blockFace || normal.y > 0.5) && (receiverData.g & 15) == 0;
 #endif
 #ifdef LANTERN_WET
     if (!torch && wet == 0.0 && sun == 0.0 && bounce == 0.0) {
@@ -506,8 +489,10 @@ void main() {
 #ifdef LANTERN_HAZE
     if (range > 24.0) {
         vec4 haze = lanternHazeOverlay(fromCamera, range, skyPalette);
-        fragColor = vec4(mix(color, haze.rgb, haze.a), 0.0);
-        return;
+        if (haze.a > 0.0) {
+            fragColor = vec4(mix(color, haze.rgb, haze.a), 0.0);
+            return;
+        }
     }
 #endif
     if (!shaded) {

@@ -4,6 +4,8 @@ layout(std140) uniform LanternAtmosphere {
     mat4 AtmosphereClipToWorld;
     vec4 AtmosphereSun;
     vec4 AtmosphereWeather;
+    vec4 AtmosphereCameraInVolume;
+    ivec4 AtmosphereAtlasOffset;
 };
 
 float lanternDusk() {
@@ -54,20 +56,4 @@ float lanternHaze(vec3 fromCamera, float rayLength) {
     float onset = smoothstep(24.0, 48.0, rayLength);
     float extinction = mix(0.0085, 0.028, AtmosphereWeather.y);
     return AtmosphereSun.w * onset * (1.0 - exp2(-extinction * distanceInHaze * meanDensity));
-}
-
-vec4 lanternHazeOverlay(vec3 fromCamera, float rayLength, mat3 palette) {
-    float horizontalLength = length(fromCamera.xz);
-    float haze = lanternHaze(fromCamera, rayLength);
-    vec3 color = lanternHorizon(fromCamera.x, max(horizontalLength, rayLength * 0.001), palette);
-    float fogDistance = max(horizontalLength, abs(fromCamera.y));
-    if (fogDistance > AtmosphereWeather.z) {
-        // When vanilla fades out its outer chunks, use this sky behind them instead of vanilla blue.
-        float fogEnd = max(AtmosphereWeather.z + 0.01, AtmosphereWeather.w);
-        float edge = AtmosphereSun.w * smoothstep(AtmosphereWeather.z, fogEnd, fogDistance);
-        float opacity = edge + haze * (1.0 - edge);
-        color = mix(color, lanternSky(fromCamera.y / rayLength, color, palette), edge / max(opacity, 0.000001));
-        haze = opacity;
-    }
-    return vec4(color, haze);
 }
