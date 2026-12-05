@@ -34,7 +34,7 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     void main()""").replace("vertexColor *= vColor;", """
                         vertexColor *= vColor;
                         vertexColor.rgb = lanternCoarseDiffuse(vColor.rgb, vertexColor.rgb, dhNormal(irisNormal),
-                            vec2(float(lights >> 4u), float(lights & 15u)) / 15.0, AtmosphereSun.xyz);"""));
+                            vec2(float(lights >> 4u), float(lights & 15u)) / 15.0, AtmospherePrimary, AtmosphereBeam.rgb, AtmosphereSkyLight);"""));
             }
             return;
         }

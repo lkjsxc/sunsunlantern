@@ -21,6 +21,7 @@ import io.github.lkjsxc.sunsunlantern.settings.WaterMode;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowClient;
 import io.github.lkjsxc.sunsunlantern.InspectionLayer;
 import io.github.lkjsxc.sunsunlantern.core.FarOptics;
+import io.github.lkjsxc.sunsunlantern.core.CelestialUniforms;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import io.github.lkjsxc.sunsunlantern.far.FarFrameView;
@@ -63,7 +64,7 @@ public final class AtmosphereRenderer {
     private static SectionPos volumeOrigin;
     private static float sunX;
     private static float sunY, sunPower;
-    private static float daylight;
+    private static float daylight, openAir;
     private static float cameraHeight;
     private static float weather, nearFogStart, nearFogEnd;
     private static GpuBufferSlice nearFrame;
@@ -117,27 +118,36 @@ public final class AtmosphereRenderer {
                 && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS)))) {
             return;
         }
-        float angle = state.skyRenderState.sunAngle;
-        double lightAngle = GiTerrain.ENABLED ? Sun.sampleAngle(angle) : angle;
-        sunY = (float) Math.cos(lightAngle);
-        sunPower = Sun.samplePower(sunY, state.skyRenderState.rainBrightness);
+        boolean shared = ViewCelestial.bridged();
+        if (shared) {
+            var celestial = ViewCelestial.state();
+            sunX = (float) celestial.sunX();
+            sunY = (float) celestial.sunY();
+            sunPower = celestial.sunPower();
+        } else {
+            float angle = state.skyRenderState.sunAngle;
+            sunX = (float) -Math.sin(angle);
+            sunY = (float) Math.cos(angle);
+            sunPower = Sun.samplePower(sunY, state.skyRenderState.rainBrightness);
+        }
         int skyLight = mc.level.getBrightness(LightLayer.SKY, camera.blockPos);
-        renderAtmosphere = skyEnabled && sunY > 0.0f && skyLight > 6
+        renderAtmosphere = skyEnabled && (shared || sunY > 0.0f) && skyLight > 6
             && RenderSystem.getCompiledPipelineNullable(SKY) != null
             && RenderSystem.getCompiledPipelineNullable(HAZE) != null;
         if (!renderAtmosphere && !needsSkyFrame) {
             return;
         }
-        sunX = (float) -Math.sin(lightAngle);
-        float openAir = Mth.smoothstep(Mth.clamp((skyLight - 6) / 6.0f, 0.0f, 1.0f));
-        daylight = openAir * Mth.smoothstep(Mth.clamp(sunY / 0.14f, 0.0f, 1.0f));
+        openAir = Mth.smoothstep(Mth.clamp((skyLight - 6) / 6.0f, 0.0f, 1.0f));
+        daylight = openAir * (shared ? ViewCelestial.state().daylight()
+            : Mth.smoothstep(Mth.clamp(sunY / 0.14f, 0.0f, 1.0f)));
         cameraHeight = (float) camera.pos.y;
         double ticks = mc.level.getGameTime() + state.worldPartialTicks;
         // Share camera-relative periodic phase between the near and LOD terrain passes.
         WATER_PHASE.set((float) (camera.pos.x % 256.0), (float) (camera.pos.y % 256.0),
             (float) (camera.pos.z % 256.0), (float) (ticks % 4096.0) / 4096.0f);
-        float rain = 1.0f - state.skyRenderState.rainBrightness;
-        weather = Mth.clamp(rain * 0.75f + mc.level.getThunderLevel(state.worldPartialTicks) * 0.25f, 0.0f, 1.0f);
+        float rain = shared ? ViewCelestial.state().rain() : 1.0f - state.skyRenderState.rainBrightness;
+        float thunder = shared ? ViewCelestial.state().thunder() : mc.level.getThunderLevel(state.worldPartialTicks);
+        weather = Mth.clamp(rain * 0.75f + thunder * 0.25f, 0.0f, 1.0f);
         volumeOrigin = renderAtmosphere ? ShadowClient.volumeOrigin() : null;
         if (volumeOrigin != null) {
             CAMERA_IN_VOLUME.set((float) (camera.pos.x - volumeOrigin.minBlockX()),
@@ -167,7 +177,7 @@ public final class AtmosphereRenderer {
     }
 
     public static boolean replacesSky() {
-        return active() && daylight == 1.0f && RenderSystem.getCompiledPipelineNullable(OPAQUE_SKY) != null;
+        return active() && (ViewCelestial.bridged() ? openAir : daylight) == 1.0f && RenderSystem.getCompiledPipelineNullable(OPAQUE_SKY) != null;
     }
 
     public static void drawSky(RenderPass pass) {
@@ -208,7 +218,7 @@ public final class AtmosphereRenderer {
     }
 
     public static boolean drawFarHaze(FarFrameView view) {
-        if (!active() || view.alreadyFogged || !FarOptics.canHaze(view.caps, view.alpha, volumeOrigin != null)) return false;
+        if (!active() || (ViewCelestial.bridged() && view.celestial != ViewCelestial.state()) || view.alreadyFogged || !FarOptics.canHaze(view.caps, view.alpha, volumeOrigin != null)) return false;
         boolean inspection = InspectionLayer.current() == InspectionLayer.FOG;
         boolean premultiplied = view.alpha == FarOptics.Alpha.PREMULTIPLIED;
         var pipeline = inspection ? (premultiplied ? PREMULTIPLIED_INSPECTION : FOG_INSPECTION)
@@ -242,7 +252,7 @@ public final class AtmosphereRenderer {
 
     private static GpuBufferSlice upload(CommandEncoder encoder, Matrix4fc clipToWorld, float fogStart, float fogEnd, FarFrameView view) {
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.calloc(144);
+            var bytes = stack.calloc(144 + CelestialUniforms.ATMOSPHERE_BYTES);
             clipToWorld.get(bytes);
             bytes.position(64);
             bytes.putFloat(sunX).putFloat(sunY).putFloat(sunPower).putFloat(daylight);
@@ -257,7 +267,13 @@ public final class AtmosphereRenderer {
             bytes.position(128);
             // Scale zero selects the native RenderPearl clip convention for near geometry.
             bytes.putFloat(view == null ? 0 : view.range.scale).putFloat(view == null ? 0 : view.range.bias)
-                .putFloat(view == null ? 0 : view.clearDepth).putFloat(view != null && view.providerOwnsFade ? 1 : 0).flip();
+                .putFloat(view == null ? 0 : view.clearDepth).putFloat(view != null && view.providerOwnsFade ? 1 : 0);
+            if (ViewCelestial.bridged()) {
+                CelestialUniforms.atmosphere(bytes, ViewCelestial.state(), 1, openAir);
+            } else {
+                bytes.position(bytes.capacity());
+            }
+            bytes.flip();
             return encoder.transientMemory().uploadGpu(bytes,
                 RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
         }

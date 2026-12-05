@@ -5,7 +5,9 @@ layout(location = 7) in vec3 lanternMaterialTint;
 layout(std140) uniform LanternGi {
     vec4 GiCameraInDomain;
     ivec4 GiOptions;
-    vec4 GiSun;
+    vec4 GiPrimary;
+    vec4 GiBeam;
+    vec4 GiSkyLight;
 };
 uniform sampler2D LanternRadiance;
 

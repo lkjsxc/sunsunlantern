@@ -34,8 +34,8 @@ void main() {
     vec4 relative = vec4(worldAtZeroDepth, worldWAtZeroDepth) + AtmosphereClipToWorld[2] * depth;
 #ifdef LANTERN_SKY
     vec3 ray = normalize(relative.xyz);
-    vec3 horizon = lanternHorizon(ray.x, max(length(ray.xz), 0.001), skyPalette);
-    fragColor = vec4(lanternSky(ray.y, horizon, skyPalette), AtmosphereSun.w);
+    vec3 horizon = lanternHorizon(ray.xz, max(length(ray.xz), 0.001), skyPalette);
+    fragColor = vec4(lanternSky(ray.y, horizon, skyPalette), lanternSharedCelestial() ? AtmosphereZenith.w : AtmosphereSun.w);
 #else
     vec3 fromCamera = relative.xyz / relative.w;
     float rayLengthSquared = dot(fromCamera, fromCamera);

@@ -22,6 +22,10 @@ import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import io.github.lkjsxc.sunsunlantern.core.GiFramePolicy;
+import io.github.lkjsxc.sunsunlantern.core.CelestialGiKey;
+import io.github.lkjsxc.sunsunlantern.core.CelestialUniforms;
+import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -77,11 +81,13 @@ public final class GiTerrain extends RenderPipeline {
     private static Domain solverDomain;
     private static Quality solverQuality;
     private static long solverGeneration;
+    private static ClientLevel solverWorld;
+    private static CelestialGiKey celestialKey = new CelestialGiKey();
     private static boolean skylitCamera;
     private static boolean loggedPipeline;
     private static boolean complete;
 
-    private record Update(long generation, DiffuseField field, GiScene snapshot, Domain bounds, Quality quality,
+    private record Update(ClientLevel world, long generation, DiffuseField field, GiScene snapshot, Domain bounds, Quality quality,
                           List<DiffuseField.Band> bands,
                           long elapsedNs, long bufferBytes, int sweeps) {}
 
@@ -145,16 +151,19 @@ public final class GiTerrain extends RenderPipeline {
         if (!ENABLED) return;
         var level = Minecraft.getInstance().level;
         var volume = ShadowClient.activeVolume();
-        if (level == null || level.dimension() != Level.OVERWORLD || volume == null
+        if (!ViewCelestial.active() || level == null || level.dimension() != Level.OVERWORLD || volume == null
             || state.cameraRenderState.fogType != FogType.NONE || state.renderWireframeTerrain) {
             // Drop world references on disconnect. Underwater preserves the same-world cache.
             if (level != world) {
                 world = null;
                 domain = null;
                 scene = null;
+                GiScene.clearCapture();
                 solver = null;
                 solverScene = null;
                 solverDomain = null;
+                solverWorld = null;
+                celestialKey = new CelestialGiKey();
                 generation++;
             }
             return;
@@ -169,16 +178,18 @@ public final class GiTerrain extends RenderPipeline {
             || pos.getZ() < next.z() + 6 || pos.getZ() >= next.z() + SIZE - 6) {
             next = new Domain((pos.getX() & ~7) - 12, (pos.getY() & ~7) - 10, (pos.getZ() & ~7) - 12, SIZE);
         }
-        // Quantize slow changes to keep a full solve time between transport generations.
-        double angle = Sun.sampleAngle(state.skyRenderState.sunAngle);
-        var nextSun = new Sun(-Math.sin(angle), Math.cos(angle), 0,
-            Sun.samplePower(Math.cos(angle), state.skyRenderState.rainBrightness));
+        if (level != world) celestialKey = new CelestialGiKey();
+        celestialKey.update(ViewCelestial.state());
+        var nextSun = celestialKey.transport();
         Quality nextQuality = switch (QUALITY_OVERRIDE) {
             case "fast" -> Quality.FAST;
             case "full" -> Quality.FULL;
             default -> LanternOptions.fullDiffuseQuality() ? Quality.FULL : Quality.FAST;
         };
-        var nextScene = new GiScene(volume, (next.x() >> 4) - 2, (next.y() >> 4) - 1, (next.z() >> 4) - 2);
+        var held = ShadowClient.heldLights().snapshot(Minecraft.getInstance().player, state.worldPartialTicks);
+        var nextScene = GiScene.capture(volume, (next.x() >> 4) - 2, (next.y() >> 4) - 1, (next.z() >> 4) - 2,
+            level == world ? scene : null, held);
+        held = nextScene.heldLights();
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
         if (field == null) {
@@ -188,7 +199,12 @@ public final class GiTerrain extends RenderPipeline {
             fieldView = device.createTextureView(field);
             staging = MemoryUtil.memAlloc(ROW_WIDTH * 8);
         }
-        if (world != level || !next.equals(domain) || !nextSun.equals(sun) || nextQuality != quality || !nextScene.geometryEquals(scene)) {
+        boolean captureChanged = world != level || !next.equals(domain) || nextQuality != quality || !nextScene.geometryEquals(scene);
+        boolean sourcesChanged = !nextSun.equals(sun) || scene == null || !held.equals(scene.heldLights());
+        boolean removedHeld = scene != null && held.size() < scene.heldLights().size();
+        // Let a coherent generation finish under continuous movement/time changes.
+        // Geometry and source removal must revoke the old atlas immediately.
+        if (GiFramePolicy.invalidate(captureChanged, removedHeld, complete, sourcesChanged)) {
             world = level;
             domain = next;
             sun = nextSun;
@@ -203,12 +219,15 @@ public final class GiTerrain extends RenderPipeline {
         if (pending != null && pending.isDone()) {
             try {
                 var update = pending.join();
-                solver = update.field;
-                solverScene = update.snapshot;
-                solverDomain = update.bounds;
-                solverQuality = update.quality;
-                solverGeneration = update.generation;
-                if (update.generation == generation) {
+                if (update.world == world) {
+                    solver = update.field;
+                    solverScene = update.snapshot;
+                    solverDomain = update.bounds;
+                    solverQuality = update.quality;
+                    solverWorld = update.world;
+                    solverGeneration = update.generation;
+                }
+                if (GiFramePolicy.accepts(world, generation, update.world, update.generation)) {
                     for (var band : update.bands) {
                         staging.asShortBuffer().put(band.texels());
                         TextureUpload.write(encoder, field, staging, 0, band.y() * SIZE + band.z(), ROW_WIDTH, 1);
@@ -222,6 +241,11 @@ public final class GiTerrain extends RenderPipeline {
             } catch (java.util.concurrent.CompletionException failure) {
                 LanternClient.LOGGER.error("Diffuse terrain calculation failed", failure.getCause());
                 complete = true;
+                solver = null;
+                solverScene = null;
+                solverDomain = null;
+                solverWorld = null;
+                encoder.clearColorTexture(field, new Vector4f());
             }
             pending = null;
         }
@@ -229,31 +253,38 @@ public final class GiTerrain extends RenderPipeline {
             GiScene captured = scene;
             Domain bounds = domain;
             Sun lighting = sun;
-            DiffuseField previous = bounds.equals(solverDomain) && nextQuality == solverQuality ? solver : null;
-            boolean reuseVisibility = captured.sameVisibility(solverScene);
+            DiffuseField previous = solverWorld == world && solverDomain != null
+                && bounds.size() == solverDomain.size() && nextQuality == solverQuality ? solver : null;
+            GiScene priorScene = solverScene;
+            ClientLevel capturedWorld = world;
             long previousRevision = solverGeneration;
             long revision = generation;
             pending = CompletableFuture.supplyAsync(() -> {
                 long start = System.nanoTime();
                 var task = previous;
-                if (task == null) {
-                    task = new DiffuseField(captured.prepare(), bounds, lighting, nextQuality);
-                } else if (previousRevision != revision) {
-                    task.restart(captured.prepare(), lighting, reuseVisibility);
+                GiScene prepared = priorScene;
+                if (task == null || previousRevision != revision) {
+                    prepared = captured.prepare(previous == null ? null : priorScene);
+                    if (task == null) {
+                        task = new DiffuseField(prepared, bounds, lighting, nextQuality);
+                    } else {
+                        task.recenter(prepared, bounds, lighting, captured.dirtySince(priorScene));
+                    }
                 }
                 var bands = task.advance(nextQuality.sliceNs);
                 long elapsed = System.nanoTime() - start;
-                return new Update(revision, task, captured, bounds, nextQuality, bands, elapsed, task.complete() && TIMING ? task.bufferBytes() : 0,
+                return new Update(capturedWorld, revision, task, prepared, bounds, nextQuality, bands, elapsed, task.complete() && TIMING ? task.bufferBytes() : 0,
                     task.completedSweeps());
             }, WORKER);
         }
 
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(48);
+            var bytes = stack.malloc(32 + CelestialUniforms.PRIMARY_BYTES);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
                 .putFloat((float) (camera.pos.z - domain.z())).putFloat(0);
             bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(0).putInt(0);
-            bytes.putFloat((float) sun.x()).putFloat((float) sun.y()).putFloat(sun.power()).putFloat(0).flip();
+            CelestialUniforms.primary(bytes, ViewCelestial.state(), 1);
+            bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
                 GpuBuffer.USAGE_UNIFORM);
         }

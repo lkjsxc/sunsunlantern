@@ -7,14 +7,37 @@ layout(std140) uniform LanternAtmosphere {
     vec4 AtmosphereCameraInVolume;
     ivec4 AtmosphereAtlasOffset;
     vec4 AtmosphereDepthMapping;
+    vec4 AtmospherePrimary;
+    vec4 AtmosphereBeam;
+    vec4 AtmosphereSkyLight;
+    vec4 AtmosphereSolar;
+    vec4 AtmosphereLunar;
+    vec4 AtmosphereHorizon;
+    vec4 AtmosphereZenith;
+    vec4 AtmosphereCrescent;
+    vec4 AtmosphereSolarTint;
 };
+
+bool lanternSharedCelestial() { return AtmosphereHorizon.w > 0.0; }
+vec3 lanternPrimaryDirection() {
+    return lanternSharedCelestial() ? AtmospherePrimary.xyz : vec3(AtmosphereSun.xy, 0.0);
+}
+float lanternPrimaryPower() {
+    return lanternSharedCelestial() ? AtmospherePrimary.w * AtmosphereZenith.w : AtmosphereSun.w;
+}
+vec3 lanternPrimaryTint() {
+    return lanternSharedCelestial() ? AtmosphereBeam.rgb : lanternSunLight(AtmosphereSun.y) / lanternSunLight(AtmosphereSun.y).r;
+}
+vec3 lanternSkyDisplay(vec3 linear) {
+    return mix(12.92 * linear, 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), linear));
+}
 
 float lanternDusk() {
     return 1.0 - smoothstep(0.12, 0.62, AtmosphereSun.y);
 }
 
 vec3 lanternSunTint() {
-    vec3 sun = lanternSunLight(AtmosphereSun.y);
+    vec3 sun = lanternSharedCelestial() ? AtmosphereSolarTint.rgb : lanternSunLight(AtmosphereSun.y);
     return sun / sun.r;
 }
 
@@ -24,6 +47,10 @@ float lanternOvercast() {
 }
 
 mat3 lanternSkyPalette() {
+    if (lanternSharedCelestial()) {
+        vec3 horizon = lanternSkyDisplay(AtmosphereHorizon.rgb);
+        return mat3(horizon, horizon, lanternSkyDisplay(AtmosphereZenith.rgb));
+    }
     float dusk = lanternDusk();
     float overcast = lanternOvercast();
     vec3 clear = vec3(0.66, 0.81, 0.94);
@@ -36,8 +63,9 @@ mat3 lanternSkyPalette() {
     return mat3(opposite, sunward, high);
 }
 
-vec3 lanternHorizon(float rayX, float horizontalLength, mat3 palette) {
-    float towardSun = 0.5 + 0.5 * rayX * sign(AtmosphereSun.x) / horizontalLength;
+vec3 lanternHorizon(vec2 rayXZ, float horizontalLength, mat3 palette) {
+    vec2 sunXZ = lanternSharedCelestial() ? AtmosphereSolar.xz : vec2(sign(AtmosphereSun.x), 0.0);
+    float towardSun = 0.5 + 0.5 * dot(rayXZ, sunXZ) / (horizontalLength * max(length(sunXZ), 0.001));
     return mix(palette[0], palette[1], towardSun * towardSun);
 }
 

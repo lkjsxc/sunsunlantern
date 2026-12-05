@@ -8,13 +8,12 @@ vec3 giToDisplay(vec3 linear) {
 
 // Same primary irradiance as VoxelTransport.direct. The coarse mesh supplies sky
 // and block light. No visibility query is available outside the local capture.
-vec3 lanternCoarseDiffuse(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky, vec3 sun) {
+vec3 lanternCoarseDiffuse(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky,
+                         vec4 primary, vec3 beam, vec4 skyLight) {
     float sky = clamp(blockSky.y, 0.0, 1.0);
-    float solar = max(dot(normal.xy, sun.xy), 0.0) * sun.z * sky;
-    vec3 irradiance = LANTERN_BEAM * solar
-        + LANTERN_SKY_LIGHT * (LANTERN_SKY_FILL * sun.z * sky);
-    // At night the native lightmap also carries moonlight. Preserve native
-    // emitter light in proportion to the measured block-light channel.
-    float nativeWeight = max(1.0 - sun.z, blockSky.x);
-    return mix(giToDisplay(giToLinear(albedo) * irradiance), litColor, nativeWeight);
+    float solar = max(dot(normal, primary.xyz), 0.0) * primary.w * sky;
+    vec3 irradiance = beam * solar + skyLight.rgb * (skyLight.w * sky);
+    // Coarse geometry cannot certify an emitter's occlusion or material.
+    // Retain native emitter lighting using the measured block-light channel.
+    return mix(giToDisplay(giToLinear(albedo) * irradiance), litColor, clamp(blockSky.x, 0.0, 1.0));
 }

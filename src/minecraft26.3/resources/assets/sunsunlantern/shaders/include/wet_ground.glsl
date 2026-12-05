@@ -108,12 +108,12 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
         }
     }
 
-    vec3 horizon = lanternHorizon(reflectedRay.x, max(length(reflectedRay.xz), 0.001), skyPalette);
+    vec3 horizon = lanternHorizon(reflectedRay.xz, max(length(reflectedRay.xz), 0.001), skyPalette);
     vec3 sky = lanternSky(reflectedRay.y, horizon, skyPalette);
     float day = AtmosphereSun.w;
     float overcast = lanternOvercast();
     float clear = day * (1.0 - overcast);
-    vec3 reflected = mix(vec3(0.12, 0.18, 0.25), sky, day);
+    vec3 reflected = lanternSharedCelestial() ? sky : mix(vec3(0.12, 0.18, 0.25), sky, day);
     float grazing = 1.0 - clamp(reflectedRay.y, 0.0, 1.0);
     // Retain water's normal-incidence reflectance while making the clear sky legible at walking angles.
     float clearGrazing = grazing * grazing * (0.65 + 0.35 * grazing);
@@ -129,9 +129,9 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
 #ifdef LANTERN_TORCH
     reflected += localLight * 0.34;
 #endif
-    float lightAngle = max(dot(reflectedRay, vec3(AtmosphereSun.xy, 0.0)), 0.0);
+    float lightAngle = max(dot(reflectedRay, lanternPrimaryDirection()), 0.0);
     float sunCore = mix(0.70, 0.90, clear) * pow(lightAngle, mix(230.0, 400.0, clear));
-    float glint = (0.16 * pow(lightAngle, 28.0) + sunCore) * day * mix(1.0, 0.22, overcast);
+    float glint = (0.16 * pow(lightAngle, 28.0) + sunCore) * lanternPrimaryPower() * (lanternSharedCelestial() ? 1.0 : mix(1.0, 0.22, overcast));
     // Suspended sediment and the water film preserve broad color while suppressing bed texture.
     float luma = dot(ground, vec3(0.2126, 0.7152, 0.0722));
     vec3 body = muddy
@@ -145,7 +145,7 @@ vec3 lanternPuddle(vec3 wetGround, vec3 ground, vec3 fromCamera, vec3 viewRay, v
     }
     // Approximate linear light for the Fresnel blend on the game's normalized color target.
     vec3 puddle = sqrt(mix(body * body, reflected * reflected, fresnel));
-    puddle += (lanternSunTint() * glint + vec3(0.13, 0.17, 0.19) * crest * mix(0.2, 1.0, day))
+    puddle += (lanternPrimaryTint() * glint + vec3(0.13, 0.17, 0.19) * crest * mix(0.2, 1.0, day))
         * (1.0 - puddle);
 #if defined(LANTERN_TORCH_FULL) && defined(LANTERN_PUDDLE_REFLECTIONS)
     vec3 streakRay = reflectedRay;
@@ -174,7 +174,7 @@ vec3 lanternWetGround(vec3 terrain, vec3 fromCamera, vec3 normal, int material, 
     float cosine = clamp(ray.y, 0.0, 1.0);
     float grazing = 1.0 - cosine;
     float fresnel = mix(0.012, glossy ? 0.53 : 0.085, grazing * grazing * grazing);
-    vec3 horizon = lanternHorizon(ray.x, max(length(ray.xz), 0.001), skyPalette);
+    vec3 horizon = lanternHorizon(ray.xz, max(length(ray.xz), 0.001), skyPalette);
     vec3 sky = lanternSky(mix(cosine, 0.35, roughness), horizon, skyPalette);
     vec3 wetGround = mix(ground, sky, wet * fresnel * AtmosphereSun.w);
     float threshold = lanternPuddleThreshold(material);

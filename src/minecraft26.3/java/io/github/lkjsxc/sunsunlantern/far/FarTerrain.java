@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.far;
 
 import io.github.lkjsxc.sunsunlantern.far.dh.DistantHorizonsFarTerrainProvider;
+import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
 import net.fabricmc.loader.api.FabricLoader;
 
 public final class FarTerrain {
@@ -18,7 +19,7 @@ public final class FarTerrain {
     }
 
     public static boolean supportsUnderwater() { return !unadapted && potential == 0; }
-    public static void beginFrame() { potential = provider == null ? 0 : provider.beginFrame(); }
+    public static void beginFrame() { potential = provider == null ? 0 : provider.beginFrame(ViewCelestial.bridged() ? ViewCelestial.state() : null); }
     public static void endFrame() {
         potential = 0;
         if (provider != null) provider.endFrame();

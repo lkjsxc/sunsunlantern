@@ -131,7 +131,7 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
     float haze = lanternHaze(lanternSurface, distanceToCamera);
     vec3 body = mix(volume * (1.0 - fresnel), horizon * (alpha - fresnel), haze);
     vec3 color = (reflected * fresnel + body) / alpha;
-    color += lanternSunTint() * glint * (1.0 - color) / alpha;
+    color += lanternPrimaryTint() * glint * (1.0 - color) / alpha;
     // Rain crests catch the bright overcast sky even where the water's Fresnel contribution is small.
     color += vec3(0.13, 0.17, 0.19) * rainRing.z * mix(0.2, 1.0, day) * (1.0 - color) / alpha;
     return vec4(color, alpha);

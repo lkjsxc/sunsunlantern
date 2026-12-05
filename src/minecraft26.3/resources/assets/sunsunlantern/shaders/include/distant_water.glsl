@@ -38,6 +38,6 @@ vec4 lanternDistantWater(vec3 position, vec3 dx, vec3 dy, vec3 normal, float sce
     // The far composite applies Lantern aerial perspective after this pass.
     // Do not haze the LOD water a second time here.
     vec3 color = (reflected * fresnel + volume * (1.0 - fresnel)) / alpha;
-    color += lanternSunTint() * lanternWaterGlint(reflectionRay, shallow, surface) * (1.0 - color) / alpha;
+    color += lanternPrimaryTint() * lanternWaterGlint(reflectionRay, shallow, surface) * (1.0 - color) / alpha;
     return vec4(color, alpha);
 }

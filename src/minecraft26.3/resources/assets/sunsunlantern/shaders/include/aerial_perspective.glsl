@@ -34,7 +34,7 @@ vec4 lanternHazeOverlay(vec3 fromCamera, float rayLength, mat3 palette) {
     }
     float horizontalLength = length(fromCamera.xz);
     float haze = light * lanternHaze(fromCamera, rayLength);
-    vec3 color = lanternHorizon(fromCamera.x, max(horizontalLength, rayLength * 0.001), palette);
+    vec3 color = lanternHorizon(fromCamera.xz, max(horizontalLength, rayLength * 0.001), palette);
     float fogDistance = max(horizontalLength, abs(fromCamera.y));
     if (AtmosphereDepthMapping.w == 0.0 && fogDistance > AtmosphereWeather.z) {
         // Match the sky behind vanilla's distant chunk fade where the ray crosses lit air.

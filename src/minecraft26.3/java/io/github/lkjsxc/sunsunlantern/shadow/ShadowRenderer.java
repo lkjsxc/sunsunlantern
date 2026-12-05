@@ -16,6 +16,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
+import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
 import io.github.lkjsxc.sunsunlantern.rain.RainCover;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.settings.TorchLightMode;
@@ -100,7 +101,7 @@ public final class ShadowRenderer {
         register.accept(TorchRenderer.HALO);
     }
 
-    private static final int FRAME_BYTES = 144;
+    private static final int FRAME_BYTES = 160;
     private static final int WET_FRAME_BYTES = FRAME_BYTES + 32;
     private static GpuTexture sceneColor;
     private static GpuTextureView sceneColorView;
@@ -241,16 +242,22 @@ public final class ShadowRenderer {
                 .putFloat((float) (camera.pos.z - (origin.z() << 4))).putFloat(bounce);
             writeAtlasOffset(bytes, origin);
             bytes.putInt(origin.x() << 4).putInt(origin.y() << 4).putInt(origin.z() << 4).putInt(0);
-            float angle = state.skyRenderState.sunAngle;
-            bytes.putFloat(-Mth.sin(angle)).putFloat(Mth.cos(angle)).putFloat(0)
+            boolean shared = !underwater && ViewCelestial.bridged();
+            var celestial = shared ? ViewCelestial.state() : null;
+            float angle = shared ? 0 : state.skyRenderState.sunAngle;
+            bytes.putFloat(shared ? (float) celestial.primaryX() : -Mth.sin(angle))
+                .putFloat(shared ? (float) celestial.primaryY() : Mth.cos(angle))
+                .putFloat(shared ? (float) celestial.primaryZ() : 0)
                 .putFloat(underwater ? 0.0f : strength(state));
             var colorOrigin = color == null ? BlockPos.ZERO : color.origin();
             bytes.putInt(colorOrigin.getX()).putInt(colorOrigin.getY()).putInt(colorOrigin.getZ()).putInt(0);
+            bytes.putFloat(shared ? celestial.primaryRed() : 0).putFloat(shared ? celestial.primaryGreen() : 0)
+                .putFloat(shared ? celestial.primaryBlue() : 0).putFloat(shared ? 1 : 0);
             if (torch != 0) {
                 float tick = (level.getGameTime() & 1023) + (level.tickRateManager().runsNormally() ? state.worldPartialTicks : 0);
                 float daylight = level.dimension() == Level.OVERWORLD
-                    ? Mth.smoothstep(Mth.clamp((Mth.cos(angle) + 0.06f) / 0.35f, 0.0f, 1.0f))
-                        * state.skyRenderState.rainBrightness
+                    ? (shared ? celestial.daylight() : Mth.smoothstep(Mth.clamp((Mth.cos(angle) + 0.06f) / 0.35f, 0.0f, 1.0f))
+                        * state.skyRenderState.rainBrightness)
                     : 0.0f;
                 bytes.putFloat(tick * (Mth.TWO_PI / 1024.0f)).putFloat(0)
                     .putFloat(daylight).putFloat(0);
@@ -397,7 +404,8 @@ public final class ShadowRenderer {
     }
 
     private static float strength(LevelRenderState state) {
-        return !GiTerrain.active() && LanternOptions.directEnabled() ? daylight(state) : 0.0f;
+        return !GiTerrain.active() && LanternOptions.directEnabled()
+            ? (ViewCelestial.bridged() ? ViewCelestial.state().primaryPower() : daylight(state)) : 0.0f;
     }
 
     private static float bounceStrength(LevelRenderState state) {
@@ -410,6 +418,7 @@ public final class ShadowRenderer {
         if (level.dimension() != Level.OVERWORLD) {
             return 0.0f;
         }
+        if (ViewCelestial.bridged()) return ViewCelestial.state().daylight();
         float height = Mth.cos(state.skyRenderState.sunAngle);
         float thunder = level.getThunderLevel(state.worldPartialTicks);
         return Mth.smoothstep(Mth.clamp(height / 0.18f, 0.0f, 1.0f))

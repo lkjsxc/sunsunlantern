@@ -7,6 +7,9 @@ import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import java.nio.ByteBuffer;
+import java.util.List;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
@@ -32,6 +35,9 @@ final class HeldTorchLights {
 
     private int main;
     private int off;
+    private HeldLight cachedMain, cachedOff;
+    private int cachedMainFlags, cachedOffFlags;
+    private List<HeldLight> cached = List.of();
 
     void update(LocalPlayer player) {
         if (player == null || player.isSpectator()) {
@@ -67,6 +73,41 @@ final class HeldTorchLights {
             int alignment = RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment();
             return encoder.transientMemory().uploadGpu(bytes, alignment, GpuBuffer.USAGE_UNIFORM);
         }
+    }
+
+    List<HeldLight> snapshot(LocalPlayer player, float partialTick) {
+        if (!active() || player == null || player.isSpectator()) return List.of();
+        var eye = player.getEyePosition(partialTick);
+        float yaw = player.getViewYRot(partialTick) * Mth.DEG_TO_RAD;
+        float sin = Mth.sin(yaw), cos = Mth.cos(yaw);
+        double x = eye.x - 0.16 * sin;
+        double y = eye.y - Math.min(0.46f, player.getEyeHeight() * 0.45f);
+        double z = eye.z + 0.16 * cos;
+        float side = player.getMainArm() == HumanoidArm.RIGHT ? 0.24f : -0.24f;
+        var left = sample(cachedMain, cachedMainFlags, x - side * cos, y, z - side * sin, main);
+        var right = sample(cachedOff, cachedOffFlags, x + side * cos, y, z + side * sin, off);
+        if (left != cachedMain || right != cachedOff) {
+            cachedMain = left;
+            cachedOff = right;
+            cached = left == null ? (right == null ? List.of() : List.of(right))
+                : (right == null ? List.of(left) : List.of(left, right));
+        }
+        cachedMainFlags = main;
+        cachedOffFlags = off;
+        return cached;
+    }
+
+    private static HeldLight sample(HeldLight prior, int priorFlags, double x, double y, double z, int flags) {
+        if (flags == 0) return null;
+        // Quantize motion, without changing the occupied voxel.
+        x = Math.floor(x * 4) / 4 + 0.125;
+        y = Math.floor(y * 4) / 4 + 0.125;
+        z = Math.floor(z * 4) / 4 + 0.125;
+        if (prior != null && priorFlags == flags && prior.x() == x && prior.y() == y && prior.z() == z) return prior;
+        float power = 2.2f * (flags & 15) / 15.0f;
+        int palette = flags >> 4;
+        return new HeldLight(x, y, z, power * VoxelTransport.emitterTint(palette, 0),
+            power * VoxelTransport.emitterTint(palette, 1), power * VoxelTransport.emitterTint(palette, 2), 12);
     }
 
     private static void put(ByteBuffer bytes, float x, float y, float z, int flags) {

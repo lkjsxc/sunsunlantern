@@ -208,7 +208,7 @@ vec3 shadeSun(vec3 terrain, vec3 surface, vec3 normal, vec3 axis, vec3 start, fl
     float sunFacing = smoothstep(0.0, 0.10, incidence);
     vec2 occlusion = vec2(0);
     if (sunFacing > 0.0) {
-        vec3 across = vec3(0, 0, 1);
+        vec3 across = ShadowBeam.w > 0.0 ? normalize(cross(sun, abs(sun.y) < 0.95 ? vec3(0, 1, 0) : vec3(1, 0, 0))) : vec3(0, 0, 1);
         vec3 up = cross(across, sun);
         float phase = rayPhase(surface, axis);
         vec3 rimX = cos(phase) * across + sin(phase) * up;
@@ -231,7 +231,7 @@ vec3 shadeSun(vec3 terrain, vec3 surface, vec3 normal, vec3 axis, vec3 start, fl
     vec3 leafTint = mix(vec3(0.64, 0.59, 0.51), vec3(1.08, 0.96, 0.73), axis.y);
     vec3 skyFill = terrain * (1.0 - 0.42 * amount * (faceShade * shadeTint + leafShade * leafTint));
 
-    vec3 gain = 2.05 * incidence * lanternSunLight(sun.y);
+    vec3 gain = 2.05 * incidence * (ShadowBeam.w > 0.0 ? ShadowBeam.rgb : lanternSunLight(sun.y));
 
     // A quadratic shoulder keeps the slope at white, preserving bright texture levels.
     vec3 headroom = 1.0 - terrain;

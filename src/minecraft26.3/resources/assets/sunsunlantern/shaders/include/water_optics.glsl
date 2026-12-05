@@ -53,17 +53,17 @@ vec3 lanternWaterTransmission(float path, float shallow) {
 
 vec3 lanternWaterSkyReflection(vec3 reflectionRay, float wet, out vec3 horizon) {
     mat3 palette = lanternSkyPalette();
-    horizon = lanternHorizon(reflectionRay.x, max(length(reflectionRay.xz), 0.001), palette);
+    horizon = lanternHorizon(reflectionRay.xz, max(length(reflectionRay.xz), 0.001), palette);
     vec3 sky = lanternSky(reflectionRay.y, horizon, palette);
     sky = mix(sky, lanternSky(reflectionRay.y + 0.24, horizon, palette), wet * 0.42);
-    return mix(vec3(0.12, 0.18, 0.25), sky, AtmosphereSun.w);
+    return lanternSharedCelestial() ? sky : mix(vec3(0.12, 0.18, 0.25), sky, AtmosphereSun.w);
 }
 
 float lanternWaterGlint(vec3 reflectionRay, float shallow, float surface) {
-    float lightAngle = max(0.0, dot(reflectionRay, vec3(AtmosphereSun.xy, 0.0)));
+    float lightAngle = max(0.0, dot(reflectionRay, lanternPrimaryDirection()));
     float sheen = pow(lightAngle, mix(22.0, 28.0, shallow));
     return (0.13 * sheen + 0.82 * pow(lightAngle, 430.0))
-        * surface * AtmosphereSun.w * (1.0 - lanternOvercast()) * (1.0 - 0.74 * shallow);
+        * surface * lanternPrimaryPower() * (lanternSharedCelestial() ? 1.0 : 1.0 - lanternOvercast()) * (1.0 - 0.74 * shallow);
 }
 
 vec3 lanternWaterVolume(vec3 transmission, float shallow) {

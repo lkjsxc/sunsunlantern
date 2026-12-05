@@ -48,7 +48,7 @@ abstract class WaterShaderSourceMixin {
                             fragColor = vec4(gi, color.a);
                             if (coverage < 1.0) {
                                 vec3 coarse = lanternCoarseDiffuse(lanternAlbedo.rgb * lanternMaterialTint,
-                                    color.rgb, normal, lanternBlockSky, GiSun.xyz);
+                                    color.rgb, normal, lanternBlockSky, GiPrimary, GiBeam.rgb, GiSkyLight);
                                 fragColor = mix(calculateFinalColor(vec4(coarse, color.a)), fragColor, coverage);
                             }
                         } else if (GiOptions.y == 6) {
