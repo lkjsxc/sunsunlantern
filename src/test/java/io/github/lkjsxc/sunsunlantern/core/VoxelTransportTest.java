@@ -24,6 +24,8 @@ final class VoxelTransportTest {
         List.of(new Face(9, 5, 6, 1), new Face(9, 5, 7, 1), new Face(9, 5, 8, 1),
             new Face(10, 5, 6, 1), new Face(10, 5, 7, 1), new Face(10, 5, 8, 1),
             new Face(11, 5, 6, 1), new Face(11, 5, 7, 1), new Face(11, 5, 8, 1));
+    private static final List<Face> CORNER = List.of(new Face(11, 5, 6, 1), new Face(11, 5, 7, 1),
+        new Face(12, 5, 6, 1), new Face(12, 5, 7, 1));
     private static final List<Face> WITNESS = List.of(new Face(18, 5, 7, 1), new Face(18, 5, 8, 1));
     private static final Domain DOMAIN = new Domain(0, 0, 0, 24);
 
@@ -58,7 +60,7 @@ final class VoxelTransportTest {
     @Test void lampTransportInDarkRoomClearsOnEdit() throws Exception {
         var room = new Rooms();
         room.fill(6, 10, 5, 7, 10, 10, VoxelTransport.DIFFUSE | 0x707070);
-        room.lights = List.of(new Emitter(6.5, 6.65625, 7.5, 2.2f * 14 / 15, 2.2f * 14 / 15 * 0.53f, 2.2f * 14 / 15 * 0.2f));
+        room.lights = List.of(torch(false));
         var reference = new VoxelReference(room, DARK).converge(RECEIVERS, 65_536);
         assertTrue(reference.relativeChange() < 0.02);
         var field = solve(room, DARK);
@@ -76,6 +78,34 @@ final class VoxelTransportTest {
         field.restart(room, DARK, true);
         while (!field.complete()) field.advance(1_500_000);
         assertArrayEquals(new double[9], mean(field, RECEIVERS));
+    }
+
+    @Test void lampReachesReceiverWithoutDirectVisibilityAroundCorner() throws Exception {
+        var room = new Rooms();
+        corner(room);
+        room.lights = List.of(torch(false));
+        var warmReference = new VoxelReference(room, DARK).converge(CORNER, 65_536);
+        var warm = mean(solve(room, DARK), CORNER);
+        assertArrayEquals(new double[3], Arrays.copyOf(warm, 3));
+        assertTrue(warmReference.relativeChange() < 0.02);
+        assertTrue(warmReference.incident()[6] > 0 && warm[6] > 0);
+        room.lights = List.of(torch(true));
+        var neutral = mean(solve(room, DARK), CORNER);
+        assertTrue(warm[3] + warm[6] - warm[4] - warm[7] > neutral[3] + neutral[6] - neutral[4] - neutral[7]);
+    }
+
+    private static void corner(Rooms room) {
+        room.fill(6, 10, 5, 7, 10, 10, VoxelTransport.DIFFUSE | 0x707070);
+        room.fill(10, 6, 5, 10, 9, 8, VoxelTransport.DIFFUSE | 0x707070);
+    }
+
+    private static Emitter torch(boolean neutral) {
+        float power = 2.2f * 14 / 15;
+        if (neutral) {
+            float luma = power * (0.2126f + 0.53f * 0.7152f + 0.20f * 0.0722f);
+            return new Emitter(6.5, 6.65625, 7.5, luma, luma, luma);
+        }
+        return new Emitter(6.5, 6.65625, 7.5, power, power * 0.53f, power * 0.2f);
     }
 
     @Test void voxelCornerAndUnknownCellsDoNotTransmit() {
@@ -119,18 +149,20 @@ final class VoxelTransportTest {
     public static void main(String[] args) throws Exception {
         Locale.setDefault(Locale.ROOT);
         System.out.println("condition\tsweep\tworker_calls\tvector_error\trelative_change\treference_samples\tdirect_RGB\tbounce1_RGB\tbounce2+_RGB\tbounce_R_G\tcore_bytes");
-        for (String condition : List.of("sun_open", "sun_neutral", "sun_gray_world", "sun_shut", "sealed", "torch_open", "torch_shut", "torch_off")) {
+        for (String condition : List.of("sun_open", "sun_neutral", "sun_gray_world", "sun_shut", "sealed", "torch_open", "torch_shut", "torch_off", "torch_corner", "torch_corner_neutral")) {
             var room = new Rooms();
             if (condition.equals("sun_neutral")) room.fill(5, 6, 5, 5, 8, 10, VoxelTransport.DIFFUSE | 0x565656);
             if (condition.equals("sun_gray_world")) room.fill(5, 6, 5, 5, 8, 10, VoxelTransport.DIFFUSE | 0x4c4c4c);
             if (condition.endsWith("_shut")) room.shutter(VoxelTransport.DIFFUSE | 0x707070);
             boolean warm = condition.startsWith("torch");
             if (warm) room.fill(6, 10, 5, 7, 10, 10, VoxelTransport.DIFFUSE | 0x707070);
+            boolean aroundCorner = condition.startsWith("torch_corner");
+            if (aroundCorner) corner(room);
             if (warm && !condition.equals("torch_off")) {
-                room.lights = List.of(new Emitter(6.5, 6.65625, 7.5, 2.2f * 14 / 15, 2.2f * 14 / 15 * 0.53f, 2.2f * 14 / 15 * 0.2f));
+                room.lights = List.of(torch(condition.endsWith("_neutral")));
             }
             Sun sun = warm ? DARK : SUN;
-            List<Face> faces = condition.equals("sealed") ? WITNESS : RECEIVERS;
+            List<Face> faces = condition.equals("sealed") ? WITNESS : aroundCorner ? CORNER : RECEIVERS;
             var reference = new VoxelReference(room, sun).converge(faces, 65_536);
             print(condition, "reference", 0, reference, reference.incident(), 0);
             var field = new DiffuseField(room, DOMAIN, sun);
