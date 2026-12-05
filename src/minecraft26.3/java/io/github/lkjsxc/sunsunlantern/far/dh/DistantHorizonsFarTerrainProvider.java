@@ -46,6 +46,7 @@ public final class DistantHorizonsFarTerrainProvider implements FarTerrainProvid
         var ct = color.texture();
         var dt = depth.texture();
         if (ct.isClosed() || dt.isClosed() || ct.getFormat() != GpuFormat.RGBA8_UNORM || !dt.getFormat().hasDepthAspect()
+            || ct.getDepthOrLayers() != 1 || dt.getDepthOrLayers() != 1 || color.baseMipLevel() != 0 || depth.baseMipLevel() != 0
             || color.getWidth(0) != depth.getWidth(0) || color.getHeight(0) != depth.getHeight(0)
             || (ct.usage() & GpuTexture.USAGE_RENDER_ATTACHMENT) == 0 || (dt.usage() & GpuTexture.USAGE_TEXTURE_BINDING) == 0) return false;
         params.dhMvmProjMatrix.putValuesInArray(projection);

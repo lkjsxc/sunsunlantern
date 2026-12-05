@@ -42,10 +42,15 @@ abstract class WaterShaderSourceMixin {
                     .replace("void main() {", "#include <sunsunlantern:gi_terrain.glsl>\n\nvoid main() {")
                     .replace("fragColor = calculateFinalColor(color);", """
                         float coverage;
-                        vec3 coarse;
-                        vec3 gi = lanternDiffuse(lanternAlbedo.rgb, color.rgb, coverage, coarse);
+                        vec3 normal;
+                        vec3 gi = lanternDiffuse(lanternAlbedo.rgb, coverage, normal);
                         if (GiOptions.y == 0) {
-                            fragColor = mix(calculateFinalColor(vec4(coarse, color.a)), vec4(gi, color.a), coverage);
+                            fragColor = vec4(gi, color.a);
+                            if (coverage < 1.0) {
+                                vec3 coarse = lanternCoarseDiffuse(lanternAlbedo.rgb * lanternMaterialTint,
+                                    color.rgb, normal, lanternBlockSky, GiSun.xyz);
+                                fragColor = mix(calculateFinalColor(vec4(coarse, color.a)), fragColor, coverage);
+                            }
                         } else if (GiOptions.y == 6) {
                             fragColor = calculateFinalColor(vec4(0, 0, 0, color.a));
                         } else {

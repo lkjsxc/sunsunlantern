@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 class FarOpticsTest {
     @Test void nativeFogRemainsUntilEveryInputIsAvailable() {
+        assertFalse(canHaze(HAZE, null, true));
         for (var alpha : Alpha.values()) {
             assertEquals(alpha != Alpha.UNKNOWN, canHaze(HAZE, alpha, true));
             assertFalse(canHaze(HAZE, alpha, false));
@@ -60,7 +61,8 @@ class FarOpticsTest {
         String diffuse = shader("include/gi_terrain.glsl");
         assertTrue(diffuse.contains("min(world, float(size) - world)"));
         assertTrue(diffuse.contains("smoothstep(0.0, 3.0, min(edge.x, min(edge.y, edge.z)))"));
-        assertTrue(diffuse.contains("lanternCoarseDiffuse("));
+        String terrain = source("java/io/github/lkjsxc/sunsunlantern/mixin/WaterShaderSourceMixin.java");
+        assertTrue(terrain.contains("lanternCoarseDiffuse("));
         double last = 0.25;
         for (int i = -64; i <= 256; i++) {
             double edge = i / 64.0;

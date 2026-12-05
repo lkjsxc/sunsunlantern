@@ -24,7 +24,7 @@ public final class FarOptics {
     }
 
     public static boolean canHaze(int caps, Alpha alpha, boolean hasVolume) {
-        return hasVolume && alpha != Alpha.UNKNOWN && has(caps, HAZE);
+        return hasVolume && (alpha == Alpha.STRAIGHT || alpha == Alpha.PREMULTIPLIED) && has(caps, HAZE);
     }
 
     private FarOptics() {}
