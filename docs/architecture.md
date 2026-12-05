@@ -284,8 +284,9 @@ other settings held fixed.
 
 A world or quality change starts with an empty publication. Geometry edits in
 captured columns revoke their potentially dependent indirect light before the
-next terrain draw. The worker uses section changes to rebuild affected links.
-A camera recenter keeps the overlapping world cells in a wrapped texture and
+next terrain draw. A revoked local receiver stays dark until it gets fresh
+visibility, because the mesh sky light can lag behind a closed shutter. The
+worker uses section changes to rebuild affected links. A camera recenter keeps the overlapping world cells in a wrapped texture and
 invalidates new cells through a separate validity texture. It needs no radiance
 copy. Camera rotation needs no transport work.
 

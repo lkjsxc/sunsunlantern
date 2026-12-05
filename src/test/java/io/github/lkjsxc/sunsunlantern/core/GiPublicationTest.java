@@ -84,10 +84,10 @@ final class GiPublicationTest {
         publication.publish(open, 1, 2, 1, 1L, (offset, x, y, width) -> uploads.add(List.of(offset, x, y, width)));
         assertEquals(List.of(List.of(0, 5, 7, 3), List.of(3, 0, 7, 5)), uploads);
         assertEquals(SIZE, publication.coverage());
-        publication.invalidate();
+        publication.invalidate(true);
         assertEquals(0, publication.coverage());
         var mask = bytes(publication);
-        while (mask.hasRemaining()) assertEquals(0, mask.get());
+        while (mask.hasRemaining()) assertEquals(127, mask.get());
 
         var closed = publication.solve(false);
         assertTrue(closed.visibility() > open.visibility());
@@ -95,6 +95,10 @@ final class GiPublicationTest {
         assertEquals(0, publication.publish(open, 1, 2, 6, 2L,
             (offset, x, y, width) -> fail("stale shutter light reached the texture")));
         assertEquals(SIZE, publication.publish(closed, 1, 2, 0, 3L, NO_UPLOAD));
+        int row = 7 * SIZE;
+        assertEquals(255, Byte.toUnsignedInt(bytes(publication).get(row)));
+        publication.finishPrimary(closed);
+        assertEquals(0, bytes(publication).get(0));
     }
 
     private static void assertOverlap(Domain from, Domain to) {

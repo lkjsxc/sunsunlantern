@@ -7,7 +7,7 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
 /** Immutable references to staged client captures. The worker never reads Minecraft state. */
 final class GiScene implements VoxelTransport.Scene {
@@ -64,9 +64,20 @@ final class GiScene implements VoxelTransport.Scene {
         for (int i = 0; i < sections.length; i++) {
             var a = sections[i];
             if (a == null) continue;
-            var b = other.section(x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH);
+            int sy = y + i / (WIDTH * WIDTH);
+            var b = other.section(x + i % WIDTH, sy, z + i / WIDTH % WIDTH);
             if (b != null && (a.cells() != b.cells() && !Arrays.equals(a.cells(), b.cells())
-                || a.tops() != b.tops() && !Arrays.equals(a.tops(), b.tops()))) return true;
+                || skyVisibilityChanged(a.tops(), b.tops(), sy))) return true;
+        }
+        return false;
+    }
+
+    private static boolean skyVisibilityChanged(int[] a, int[] b, int sectionY) {
+        if (a == b) return false;
+        int floor = (sectionY << 4) - 1;
+        int ceiling = floor + 16;
+        for (int i = 0; i < a.length; i++) {
+            if (Math.clamp(a[i], floor, ceiling) != Math.clamp(b[i], floor, ceiling)) return true;
         }
         return false;
     }
@@ -128,9 +139,18 @@ final class GiScene implements VoxelTransport.Scene {
         }
     }
 
-    void rememberColumns(Set<Long> columns) {
+    record CapturedHeight(int min, int max) {
+        CapturedHeight union(CapturedHeight other) {
+            return new CapturedHeight(Math.min(min, other.min), Math.max(max, other.max));
+        }
+    }
+
+    void rememberColumns(Map<Long, CapturedHeight> columns) {
         for (int i = 0; i < sections.length; i++) {
-            if (sections[i] != null) columns.add(columnKey(x + i % WIDTH, z + i / WIDTH % WIDTH));
+            if (sections[i] == null) continue;
+            int sy = y + i / (WIDTH * WIDTH);
+            columns.merge(columnKey(x + i % WIDTH, z + i / WIDTH % WIDTH), new CapturedHeight(sy, sy),
+                CapturedHeight::union);
         }
     }
 

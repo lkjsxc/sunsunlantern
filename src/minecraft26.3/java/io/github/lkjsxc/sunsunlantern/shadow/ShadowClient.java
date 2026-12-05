@@ -22,6 +22,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
 
 public final class ShadowClient implements ClientModInitializer {
     private static ShadowClient instance;
@@ -55,7 +56,7 @@ public final class ShadowClient implements ClientModInitializer {
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z());
-            if (GiTerrain.ENABLED) GiTerrain.geometryChanged(level, chunk.getPos().x(), chunk.getPos().z());
+            if (GiTerrain.ENABLED) GiTerrain.chunkUnloaded(level, chunk.getPos().x(), chunk.getPos().z());
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             GiTerrain.close();
@@ -116,11 +117,17 @@ public final class ShadowClient implements ClientModInitializer {
     public static void blockChanged(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
         if (instance != null && GiTerrain.ENABLED && before != after) {
             int x = pos.getX() >> 4, z = pos.getZ() >> 4;
-            if (ShadowVolume.changesTransport(level, pos, before, after)) {
-                GiTerrain.geometryChanged(level, x, z);
+            int y = pos.getY() >> 4;
+            var blocksHorizon = Heightmap.Types.MOTION_BLOCKING.isOpaque();
+            boolean heightChanged = blocksHorizon.test(before) != blocksHorizon.test(after);
+            if (heightChanged) {
                 instance.volume.transportColumnChanged(level, x, z);
+                GiTerrain.geometryChanged(level, x, y, z, true);
+            } else if (ShadowVolume.transportMaterial(before, level, pos) != ShadowVolume.transportMaterial(after, level, pos)) {
+                instance.volume.transportChanged(level, x, y, z);
+                GiTerrain.geometryChanged(level, x, y, z, false);
             } else {
-                instance.volume.dirty(level, x, pos.getY() >> 4, z);
+                instance.volume.dirty(level, x, y, z);
             }
         }
         if (instance != null && (ShadowVolume.material(before) != ShadowVolume.material(after)

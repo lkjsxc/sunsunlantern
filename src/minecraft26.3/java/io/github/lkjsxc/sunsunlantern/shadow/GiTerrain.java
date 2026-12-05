@@ -26,7 +26,7 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +51,7 @@ public final class GiTerrain extends RenderPipeline {
     private static final int SIZE = 32, TEXELS_PER_CELL = 6 * DiffuseField.LAYERS;
     private static final int ROW_WIDTH = SIZE * TEXELS_PER_CELL;
     private static final GiPublication PUBLICATION = new GiPublication(SIZE);
-    private static final HashSet<Long> CAPTURED_COLUMNS = new HashSet<>();
+    private static final Map<Long, GiScene.CapturedHeight> CAPTURED_COLUMNS = new HashMap<>();
     private static final String QUALITY_OVERRIDE = System.getProperty("sunsunlantern.giQuality", "");
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final Map<RenderPipeline, GiTerrain> VARIANTS = new IdentityHashMap<>();
@@ -131,8 +131,14 @@ public final class GiTerrain extends RenderPipeline {
         return frame != null;
     }
 
-    static void geometryChanged(ClientLevel level, int sx, int sz) {
-        if (level == world && CAPTURED_COLUMNS.contains(GiScene.columnKey(sx, sz))) geometryDirty = true;
+    static void geometryChanged(ClientLevel level, int sx, int sy, int sz, boolean blocksSky) {
+        if (level != world) return;
+        var height = CAPTURED_COLUMNS.get(GiScene.columnKey(sx, sz));
+        if (height != null && sy >= height.min() && (blocksSky || sy <= height.max())) geometryDirty = true;
+    }
+
+    static void chunkUnloaded(ClientLevel level, int sx, int sz) {
+        if (level == world && CAPTURED_COLUMNS.containsKey(GiScene.columnKey(sx, sz))) geometryDirty = true;
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original, boolean sodium) {
@@ -170,7 +176,7 @@ public final class GiTerrain extends RenderPipeline {
                 solverTicket = null;
                 solverWorld = null;
                 CAPTURED_COLUMNS.clear();
-                PUBLICATION.invalidate();
+                PUBLICATION.invalidate(false);
             }
             return;
         }
@@ -215,18 +221,18 @@ public final class GiTerrain extends RenderPipeline {
         boolean changedSun = !nextSun.equals(sun);
         boolean visibilityChanged = geometryDirty || changedScene && nextScene.changedKnownGeometry(scene);
         int before = PUBLICATION.coverage();
-        if (reset || visibilityChanged) {
-            // Higher bounces can depend on donors throughout the domain. Revoke the
-            // publication when a captured column changed, including rows in other rooms.
-            PUBLICATION.invalidate();
-            CAPTURED_COLUMNS.clear();
-        }
         if (recenter) {
             PUBLICATION.domain(next);
             // Every retained receiver is less than one domain width from the old
             // capture origin. Keep all columns which any such capture could have used.
             int sx = next.x() >> 4, sz = next.z() >> 4;
-            CAPTURED_COLUMNS.removeIf(key -> Math.abs((int) (key >> 32) - sx) > 6 || Math.abs(key.intValue() - sz) > 6);
+            CAPTURED_COLUMNS.keySet().removeIf(key -> Math.abs((int) (key >> 32) - sx) > 6 || Math.abs(key.intValue() - sz) > 6);
+        }
+        if (reset || visibilityChanged) {
+            // Higher bounces can depend on donors throughout the domain. Revoke the
+            // publication when a captured column changed, including rows in other rooms.
+            PUBLICATION.invalidate(visibilityChanged && !reset);
+            CAPTURED_COLUMNS.clear();
         }
         if (changedSun || changedScene) PUBLICATION.sourceChanged(now);
         PUBLICATION.expire(now);
@@ -267,6 +273,9 @@ public final class GiTerrain extends RenderPipeline {
                         uploaded += cells;
                         if (band.sweep() > 0 && cells > 0) indirect++;
                     }
+                    if (update.sweeps > 0 && update.snapshot.sameCapture(scene)) {
+                        PUBLICATION.finishPrimary(update.ticket);
+                    }
                     complete = solver.complete();
                     if (TIMING) {
                         LanternClient.LOGGER.info("GI publish ns={} first={} covered={} cells={} uploadNs={} visibility={} source={}",
@@ -281,7 +290,7 @@ public final class GiTerrain extends RenderPipeline {
                 }
             } catch (java.util.concurrent.CompletionException failure) {
                 LanternClient.LOGGER.error("Diffuse terrain calculation failed", failure.getCause());
-                PUBLICATION.invalidate();
+                PUBLICATION.invalidate(false);
                 solver = null;
                 solverScene = null;
                 solverTicket = null;

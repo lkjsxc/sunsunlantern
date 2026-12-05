@@ -3,6 +3,7 @@ package io.github.lkjsxc.sunsunlantern.core;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.BitSet;
 
 /** Render-side validity and source scheduling for a world-coordinate toroidal radiance atlas. */
 public final class GiPublication {
@@ -16,6 +17,7 @@ public final class GiPublication {
     private static final long SOURCE_RETENTION_NS = 20_000_000_000L;
     private final int size;
     private final Source[] cells;
+    private final BitSet revoked = new BitSet();
     private Domain domain;
     private long visibility;
     private Source latest = new Source(0);
@@ -44,11 +46,20 @@ public final class GiPublication {
     }
 
     /** Revoke the atlas before any draw after a world, quality or visibility change. */
-    public void invalidate() {
+    public void invalidate(boolean geometry) {
         visibility++;
         Arrays.fill(cells, null);
+        revoked.set(0, cells.length, geometry);
         coverage = 0;
         maskDirty = true;
+    }
+
+    /** Primary scanned every receiver in this snapshot. Unrepresented faces may use mesh light. */
+    public void finishPrimary(Ticket result) {
+        if (accepts(result) && !revoked.isEmpty()) {
+            revoked.clear();
+            maskDirty = true;
+        }
     }
 
     public void domain(Domain next) {
@@ -58,7 +69,14 @@ public final class GiPublication {
             for (int y = domain.y(); y < domain.y() + size; y++) {
                 for (int z = domain.z(); z < domain.z() + size; z++) {
                     for (int x = domain.x(); x < domain.x() + size; x++) {
-                        if (next.face(x, y, z, 0) < 0) remove(index(x, y, z));
+                        if (next.face(x, y, z, 0) < 0) {
+                            int slot = index(x, y, z);
+                            remove(slot);
+                            if (revoked.get(slot)) {
+                                revoked.clear(slot);
+                                maskDirty = true;
+                            }
+                        }
                     }
                 }
             }
@@ -116,6 +134,7 @@ public final class GiPublication {
                     maskDirty = true;
                 }
                 cells[i] = solving;
+                revoked.clear(i);
             }
             uploaded += width;
             offset += width;
@@ -125,7 +144,10 @@ public final class GiPublication {
 
     public boolean writeMask(ByteBuffer pixels) {
         if (!maskDirty) return false;
-        for (Source source : cells) pixels.put(source == null ? (byte) 0 : (byte) 255);
+        for (int i = 0; i < cells.length; i++) {
+            if (cells[i] != null) pixels.put((byte) 255);
+            else pixels.put((byte) (revoked.get(i) ? 127 : 0));
+        }
         pixels.flip();
         maskDirty = false;
         return true;

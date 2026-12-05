@@ -350,10 +350,8 @@ final class ShadowVolume {
             sources.stream().anyMatch(source -> source.spill() == Spill.VERTICAL), transport);
     }
 
-    static boolean changesTransport(ClientLevel level, BlockPos pos, BlockState before, BlockState after) {
-        var blocksHorizon = Heightmap.Types.MOTION_BLOCKING.isOpaque();
-        return blocksHorizon.test(before) != blocksHorizon.test(after)
-            || transportMaterial(material(before), before, level, pos) != transportMaterial(material(after), after, level, pos);
+    static int transportMaterial(BlockState state, ClientLevel level, BlockPos pos) {
+        return transportMaterial(material(state), state, level, pos);
     }
 
     private static int transportMaterial(int type, BlockState state, ClientLevel level, BlockPos pos) {
