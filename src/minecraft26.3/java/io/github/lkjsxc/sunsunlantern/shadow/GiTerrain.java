@@ -255,7 +255,10 @@ public final class GiTerrain extends RenderPipeline {
         }
         long now = System.nanoTime();
         history.frame(now);
-        if (trace != null) trace.displayClock = history.shaderClock();
+        if (trace != null) {
+            trace.displayClock = history.shaderClock();
+            trace.displayPhase = history.shaderPhase();
+        }
         boolean reset = world != level || domain == null || nextQuality != quality;
         boolean recenter = !next.equals(domain);
         boolean changedScene = !nextScene.sameCapture(scene);
@@ -426,7 +429,7 @@ public final class GiTerrain extends RenderPipeline {
         try (var stack = MemoryStack.stackPush()) {
             var bytes = stack.malloc(32 + CelestialUniforms.PRIMARY_BYTES);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
-                .putFloat((float) (camera.pos.z - domain.z())).putFloat(0);
+                .putFloat((float) (camera.pos.z - domain.z())).putFloat(history.shaderPhase());
             int atlasOrigin = (domain.x() & 31) | (domain.y() & 31) << 5 | (domain.z() & 31) << 10;
             bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(atlasOrigin).putInt(skylitCamera ? 1 : 0);
             CelestialUniforms.primary(bytes, ViewCelestial.state(), ViewCelestial.gain());

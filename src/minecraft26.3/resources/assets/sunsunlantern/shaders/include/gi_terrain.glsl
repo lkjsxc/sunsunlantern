@@ -29,7 +29,8 @@ bool lanternGiContains(ivec3 cell, int size) {
 // while a revoked receiver was black before any replacement could be drawn.
 #ifndef LANTERN_GI_SETTLED
 float lanternProgress(float validity) {
-    return clamp((validity * 255.0 - 2.0) / 253.0, 0.0, 1.0);
+    float code = round(validity * 255.0);
+    return code <= 2.0 ? 0.0 : (code - 3.0 + GiCameraInDomain.w) / 252.0;
 }
 #endif
 

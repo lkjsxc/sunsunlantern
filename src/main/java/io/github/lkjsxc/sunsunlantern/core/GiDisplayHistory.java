@@ -6,9 +6,9 @@ import java.util.BitSet;
 /** Render-thread endpoints for a linear transition of accepted incident light in world-wrapped slots. */
 public final class GiDisplayHistory {
     public static final int LAYERS = DiffuseField.LAYERS + 1;
-    private static final int FACES = 6, WORDS = DiffuseField.LAYERS * 4;
+    private static final int FACES = 6, WORDS = DiffuseField.LAYERS * 4, STEPS = 252;
     private final short[] target, previous, previousVisibility;
-    private final double[] started;
+    private final long[] started;
     private final BitSet fading = new BitSet(), held = new BitSet(), batch = new BitSet();
     private final byte[] progress;
     private final GiPublication.Source[] previousSources;
@@ -17,10 +17,12 @@ public final class GiDisplayHistory {
     private long lastTime;
     private boolean ticking;
     private double clock;
+    private long tick;
+    private float phase;
 
     public GiDisplayHistory(int size) {
         int slots = Math.multiplyExact(size, Math.multiplyExact(size, size));
-        started = new double[slots];
+        started = new long[slots];
         progress = new byte[slots];
         previousSources = new GiPublication.Source[slots];
         previous = new short[slots * FACES * 4];
@@ -33,9 +35,12 @@ public final class GiDisplayHistory {
         if (ticking) clock += Math.clamp((now - lastTime) * 5.4e-10, 0, 0.09);
         lastTime = now;
         ticking = true;
+        double ticks = clock * STEPS;
+        tick = (long) ticks;
+        phase = (float) (ticks - tick);
         for (int i = fading.nextSetBit(0); i >= 0; i = fading.nextSetBit(i + 1)) {
             if (held.get(i)) continue;
-            int code = 2 + (int) Math.round(253 * Math.clamp(clock - started[i], 0, 1));
+            int code = 3 + Math.clamp(tick - started[i], -1, STEPS);
             setProgress(i, code);
             if (code == 255) {
                 fading.clear(i);
@@ -43,6 +48,16 @@ public final class GiDisplayHistory {
             }
         }
     }
+
+    // A shared fractional tick in the existing camera uniform makes progress continuous between R8 codes.
+    public float shaderPhase() { return phase; }
+
+    public static float weight(int code, float phase) {
+        if (code <= 2) return 0;
+        return code == 255 ? 1 : (code - 3 + phase) / STEPS;
+    }
+
+    private long nextTick() { return tick + (phase > 0 ? 1 : 0); }
 
     public float shaderClock() { return (float) (clock % 1024); }
     public boolean fading(int slot) { return fading.get(slot); }
@@ -88,7 +103,7 @@ public final class GiDisplayHistory {
         if (warm == null || warm != ticket) return;
         for (int slot = batch.nextSetBit(0); slot >= 0; slot = batch.nextSetBit(slot + 1)) {
             held.clear(slot);
-            started[slot] = clock;
+            started[slot] = nextTick();
         }
         batch.clear();
         warm = null;
@@ -120,7 +135,7 @@ public final class GiDisplayHistory {
                 if (warm != null) batch.set(slot);
                 else {
                     held.clear(slot);
-                    started[slot] = clock;
+                    started[slot] = nextTick();
                 }
             }
             for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
@@ -142,8 +157,8 @@ public final class GiDisplayHistory {
 
     private void retarget(int slot, short[] data, int input, int base, int state, GiPublication.Source oldTarget) {
         boolean wasFading = fading.get(slot);
-        // Reconstruct exactly the last quantized blend sent to the shader, including a frozen warm target.
-        float w = (progressCode(slot) - 2) / 253f;
+        // Reconstruct the displayed blend from the exact mask code and uniform, including frozen warm targets.
+        float w = weight(progressCode(slot), phase);
         // A retargeted blend still contains the oldest nonzero-weight source. Staging newer
         // data cannot renew that source's 20-second lifetime while its old appearance is visible.
         var oldest = wasFading && state == 255 ? previousSources[slot] : null;
@@ -175,7 +190,7 @@ public final class GiDisplayHistory {
             if (data[input+3] != 0 && (coverage < 1 || lit && previousVisibility[base/4] != data[input+3])) transition = true;
             target[base+3] = data[input+3];
         }
-        started[slot] = clock;
+        started[slot] = nextTick();
         held.clear(slot);
         batch.clear(slot);
         fading.set(slot, transition);

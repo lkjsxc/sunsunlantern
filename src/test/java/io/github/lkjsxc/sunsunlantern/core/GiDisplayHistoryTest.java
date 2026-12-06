@@ -43,7 +43,7 @@ final class GiDisplayHistoryTest {
 
     private float value(int word) { return Float.float16ToFloat(packed.get(word)); }
     private float weight() {
-        return (history.progressCode(0) - 2) / 253f;
+        return GiDisplayHistory.weight(history.progressCode(0), history.shaderPhase());
     }
 
     @Test void restartFromDisplayedContributionAndPreserveCameraFallbackWeight() {
@@ -58,7 +58,7 @@ final class GiDisplayHistoryTest {
         assertEquals(before, value(23), .001f);
         assertEquals(0, weight(), .001f);
         frame(5_000_000_000L);
-        assertEquals(.09f, weight(), .001f);
+        assertTrue(weight() <= .090001f && weight() >= .09f - 1f/252);
         float current = value(20) * value(23) * (1-weight()) + value(0) * weight();
         publish(1);
         assertEquals(current, value(20)*value(23), .001f);
@@ -204,20 +204,53 @@ final class GiDisplayHistoryTest {
         assertFalse(history.transitioning());
     }
 
-    @Test void quantizedMaskTracksHighRefreshAcrossClockWraps() {
+    @Test void continuousBlendAtSixSixtyOneTwentyAndTwoFortyHertz() {
+        // Start either side of an integral tick and cross the legacy trace clock wrap.
         for (int i = 0; i < 11377; i++) frame(1_000_000_000);
-        publish(1);
-        float last = weight();
-        for (int i = 0; i < 220; i++) {
-            frame(8_000_000);
-            float current = weight();
-            assertTrue(current >= last);
-            assertEquals((i+1) * .54f * .008f, current, 0.5f/253 + .00001f);
-            assertTrue(current - last <= .54f * .008f + 1f/253);
-            last = current;
+        int red = 0;
+        for (int hz : new int[]{6, 60, 120, 240}) {
+            frame(2_312_341);
+            publish(++red);
+            assertEquals(0, weight());
+            long start = time;
+            float last = 0;
+            boolean movedInsideBucket = false;
+            for (int i = 1; i <= 2 * hz && history.fading(0); i++) {
+                long before = time;
+                int oldCode = history.progressCode(0);
+                frame(start + Math.round(i * 1e9 / hz) - time);
+                double max = Math.min(.09, (time - before) * 5.4e-10);
+                float current = weight();
+                assertTrue(current >= last);
+                assertTrue(current - last <= max + 1e-7, "rate limit at " + hz + "Hz");
+                double ideal = Math.min(1, (time - start) * 5.4e-10);
+                assertTrue(current >= ideal - 1d / 252 - 1e-7, "one initial tick of delay at most");
+                if (current > last && oldCode == history.progressCode(0)) movedInsideBucket = true;
+                last = current;
+            }
+            assertEquals(1, last);
+            assertFalse(history.fading(0));
+            if (hz == 240) assertTrue(movedInsideBucket, "uniform alone advances between mask uploads");
         }
-        assertTrue(history.shaderClock() < 1, "crossed 1024-unit wrap");
-        frame(5_000_000_000L);
-        assertEquals(1, weight(), .001f);
+        assertTrue(history.shaderClock() < 5, "crossed 1024-unit wrap during the first transition");
+    }
+
+    @Test void phaseNeverRevealsAStagedEndpointOrAdvancesAnUnstartedTick() {
+        publish(1);
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        publications.sourceChanged(time);
+        var ticket = publications.solve(true);
+        history.begin(ticket, true);
+        publish(ticket, 0, 3);
+        frame(3_000_000);
+        assertTrue(history.shaderPhase() > .1f);
+        assertEquals(0, weight());
+        history.finish(ticket);
+        frame(1);
+        assertEquals(0, weight());
+        assertEquals(2, history.progressCode(0));
+        frame(7_400_000);
+        assertTrue(weight() > 0);
+        assertTrue(weight() <= .54f * .007400001f + 1e-7f);
     }
 }

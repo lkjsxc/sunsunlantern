@@ -26,7 +26,7 @@ final class GiFrameTrace {
         DiffuseTier tier;
         Domain domain;
         double cameraX, cameraY, cameraZ;
-        float displayClock;
+        float displayClock, displayPhase;
         boolean bound, sunChange, geometryChange, recentered, complete;
         ArrayList<Span> spans;
         byte[] mask;
@@ -126,7 +126,7 @@ final class GiFrameTrace {
             try (BufferedWriter out = Files.newBufferedWriter(partial, StandardOpenOption.CREATE_NEW)) {
                 out.write("frame,time_ns,interval_ns,event,quality,domain_x,domain_y,domain_z,bands,sweep,worker_ns,upload_ns,"
                     + "x,y,z,state,center_y,mean_y,coverage,bounce1_y,bounce2_y,center_r,center_g,center_b,"
-                    + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,display_clock,"
+                    + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,display_clock,display_phase,"
                     + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete\n");
                 while (true) {
                     Frame f = queue.take();
@@ -153,12 +153,12 @@ final class GiFrameTrace {
         String origin = f.domain == null ? ",," : f.domain.x() + "," + f.domain.y() + "," + f.domain.z();
         String prefix = f.number + "," + f.time + "," + f.interval + "," + f.event + "," + f.tier + "," + origin
             + "," + f.bands + "," + f.sweep + "," + f.workerNs + "," + f.uploadNs + ",";
-        String suffix = "," + f.displayClock + "," + f.bound + "," + f.sunChange + "," + f.geometryChange + "," + f.emitterChange + ","
+        String suffix = "," + f.displayClock + "," + f.displayPhase + "," + f.bound + "," + f.sunChange + "," + f.geometryChange + "," + f.emitterChange + ","
             + f.recentered + "," + f.visibility + "," + f.source + "," + f.cells + "," + f.workerSweeps + "," + f.complete + "\n";
         for (int dz = 0; dz < depth; dz++) {
             for (int dx = 0; dx < width; dx++) {
                 int x = x0 + dx, z = z0 + dz;
-                var s = plane.sample(f.domain, x, z, f.cameraX, f.cameraY, f.cameraZ);
+                var s = plane.sample(f.domain, x, z, f.cameraX, f.cameraY, f.cameraZ, f.displayPhase);
                 out.write(prefix);
                 out.write(x + "," + y + "," + z + "," + s.state() + ",");
                 if (Float.isNaN(s.centerY())) {

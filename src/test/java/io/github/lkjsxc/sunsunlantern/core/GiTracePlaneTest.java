@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 final class GiTracePlaneTest {
     private static final int SIZE = 4, WORDS = (DiffuseField.LAYERS + 1) * 4;
+    private static final float PHASE = 0.375f;
     private final GiTracePlane plane = new GiTracePlane(SIZE, -1);
     private final byte[] mask = new byte[SIZE * SIZE];
     private Domain domain = new Domain(-2, -2, -2, SIZE);
@@ -46,7 +47,7 @@ final class GiTracePlaneTest {
     }
 
     private GiTracePlane.Sample at(int x, int z) {
-        return plane.sample(domain, x, z, -0.5, 0, -0.5);
+        return plane.sample(domain, x, z, -0.5, 0, -0.5, PHASE);
     }
 
     @Test void onlySubmittedRowsAndValidityAreVisibleAcrossWrappedWorldSlots() {
@@ -73,18 +74,20 @@ final class GiTracePlaneTest {
     @Test void distinguishesStagedTargetFromDisplayedLightThroughSubmittedMaskChanges() {
         upload(-1, -1, 3, 4, 2, 0.5f);
         valid(-1, -1, 128);
-        float w = 126 / 253f;
+        float w = (125 + PHASE) / 252f;
         float coverage = (1 - w) * 0.5f + w;
         float displayed = (1 - w) + 4 * w;
         var midpoint = at(-1, -1);
         assertEquals(w, midpoint.transitionWeight());
+        var nextPhase = plane.sample(domain, -1, -1, -0.5, 0, -0.5, PHASE + 0.25f);
+        assertEquals(0.25f / 252, nextPhase.transitionWeight() - w, 1e-7);
         assertEquals(coverage, midpoint.transitionCoverage());
         assertEquals(4, midpoint.targetCenterY());
         assertEquals(displayed, midpoint.centerY(), 1e-6);
         assertEquals(displayed, midpoint.meanY(), 1e-6);
         assertEquals(displayed / coverage, midpoint.localCenterY(), 1e-5);
         assertEquals(1.5 * w * FarOptics.coverage(SIZE, 1.5, 0), midpoint.displayedTargetIndirectY(), 1e-6);
-        assertEquals(0, plane.sample(domain, -1, -1, 100, 0, -0.5).displayedTargetIndirectY());
+        assertEquals(0, plane.sample(domain, -1, -1, 100, 0, -0.5, PHASE).displayedTargetIndirectY());
 
         upload(-1, -1, 3, 4, 0, 0);
         valid(-1, -1, 2);
@@ -104,7 +107,7 @@ final class GiTracePlaneTest {
         upload(-1, -1, 1.5f, 1, 0, 0);
         valid(-1, -1, 255);
         upload(0, -1, 2, 5, 3, 1, 1.5f);
-        float w = 126 / 253f;
+        float w = (125 + PHASE) / 252f;
         valid(0, -1, 2);
         assertEquals(1.25, at(-1, -1).meanY(), 1e-6);
         valid(0, -1, 128);
@@ -136,7 +139,7 @@ final class GiTracePlaneTest {
         valid(0, -1, 128);
         valid(-1, 0, 128);
         valid(0, 0, 128);
-        float w = 126 / 253f;
+        float w = (125 + PHASE) / 252f;
         float left = 1 + w;
         float right = 3 + 1.5f * w * w;
         float quadrant = left + 0.25f * w * (right - left);
@@ -150,7 +153,7 @@ final class GiTracePlaneTest {
         valid(0, -1, 2);
         assertEquals(1, at(-1, -1).meanY());
         valid(0, -1, 128);
-        float expected = 1 + 0.25f * 126 / 253f;
+        float expected = 1 + 0.25f * (125 + PHASE) / 252f;
         assertEquals(expected, at(-1, -1).meanY(), 1e-6);
         assertEquals(1.25, at(-1, -1).targetMeanY(), 1e-6);
         upload(-1, 0, 2, 8, 0, 0);

@@ -310,7 +310,9 @@ A sixth RGBA16F texel per face stores the previous displayed incident color and
 its local coverage. When a target changes during a transition, the render thread
 takes the current blended color and coverage as the new starting point. The
 render clock advances at 0.54 of the transition per second with a 0.09 per-frame
-limit after a stall. The shader reads the blend weight quantized to 253 intervals. The old and new sky visibility
+limit after a stall. Each transition starts on the next of 252 clock ticks per unit of progress,
+with a start delay below 7.4 ms at the ordinary rate. Between integer R8 codes, a fractional
+tick in the camera uniform keeps the blend continuous even on high-refresh displays. The old and new sky visibility
 determine which neighbor contributions can cross a face edge as the change
 progresses. An unseen receiver can fade from coarse lighting. A revoked receiver
 starts from confirmed black. Removal of the sole emitter or an occluding edit
@@ -324,7 +326,7 @@ rows (55,296 bytes) plus a single 32 KiB validity mask may be submitted per
 frame. Recenter retains overlapping world slots without a radiance texture copy.
 The render thread retains two four-component half-float endpoints, previous
 visibility and a transition clock for each active slot. The R8 mask holds pending
-(0), revoked (1), in-progress (2–254) or settled (255) state. Progress, staging,
+(0), revoked (1), held or waiting for its start tick (2), active (3–254) or settled (255) state. Progress, staging,
 completion and revocation share one mask upload per frame. A settled pipeline
 omits the history texture reads from both the receiver and its neighbors.
 Frame intervals, first visible indirect, completion of worker sweeps, and the

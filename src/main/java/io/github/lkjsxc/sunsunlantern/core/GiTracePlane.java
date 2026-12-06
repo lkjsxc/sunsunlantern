@@ -86,12 +86,7 @@ public final class GiTracePlane {
         return a + w * (b - a);
     }
 
-    /** Decode the actual submitted R8 progress, including a staged but unreleased target. */
-    private static float weight(int maskCode) {
-        return (maskCode - 2) / 253.0f;
-    }
-
-    private Neighbor neighbor(Domain domain, int x, int z, short visibility, boolean target) {
+    private Neighbor neighbor(Domain domain, int x, int z, short visibility, float phase, boolean target) {
         if (domain.face(x, worldY, z, 1) < 0) return Neighbor.NONE;
         int slot = slot(x, z);
         int at = slot * FACE_WORDS;
@@ -101,7 +96,7 @@ public final class GiTracePlane {
         boolean acceptsTarget = faces[at + 3] == visibility && targetY > 0;
         if (target) return acceptsTarget ? new Neighbor(targetY, 1) : Neighbor.NONE;
 
-        float w = weight(code);
+        float w = GiDisplayHistory.weight(code, phase);
         float priorY = luminance(at + HISTORY);
         float a = faces[at + 7] == visibility && priorY > 0 ? (1 - w) * channel(at + HISTORY + 3) : 0;
         float b = acceptsTarget ? w : 0;
@@ -111,17 +106,17 @@ public final class GiTracePlane {
 
     // Neighbor eligibility is constant within each quadrant. The bilinear area's
     // mean equals the four midpoint values, including fractional neighbor weights.
-    private float mean(Domain domain, int x, int z, short visibility, float center, boolean target) {
+    private float mean(Domain domain, int x, int z, short visibility, float center, float phase, boolean target) {
         if (Float.float16ToFloat(visibility) >= 3 || center == 0) return center;
         float total = 0;
         for (int dx = -1; dx <= 1; dx += 2) {
             for (int dz = -1; dz <= 1; dz += 2) {
-                var u = neighbor(domain, x + dx, z, visibility, target);
-                var v = neighbor(domain, x, z + dz, visibility, target);
+                var u = neighbor(domain, x + dx, z, visibility, phase, target);
+                var v = neighbor(domain, x, z + dz, visibility, phase, target);
                 float left = mix(center, v.y, 0.25f * v.weight);
                 float right = u.y;
                 if (u.weight * v.weight > 0) {
-                    var diagonal = neighbor(domain, x + dx, z + dz, visibility, target);
+                    var diagonal = neighbor(domain, x + dx, z + dz, visibility, phase, target);
                     right = mix(right, diagonal.y, 0.25f * v.weight * diagonal.weight);
                 }
                 total += 0.25f * mix(left, right, 0.25f * u.weight);
@@ -130,7 +125,7 @@ public final class GiTracePlane {
         return total;
     }
 
-    public Sample sample(Domain domain, int x, int z, double cameraX, double cameraY, double cameraZ) {
+    public Sample sample(Domain domain, int x, int z, double cameraX, double cameraY, double cameraZ, float phase) {
         if (domain == null) return Sample.empty(State.pending);
         if (domain.face(x, worldY, z, 1) < 0) return Sample.empty(State.outside);
         int slot = slot(x, z);
@@ -140,7 +135,7 @@ public final class GiTracePlane {
         int at = slot * FACE_WORDS;
         if (channel(at + 3) < 1) return Sample.empty(State.absent);
 
-        float w = weight(valid);
+        float w = GiDisplayHistory.weight(valid, phase);
         float oldWeight = (1 - w) * channel(at + HISTORY + 3);
         float k = oldWeight + w;
         float normalization = Math.max(0.000001f, k);
@@ -150,14 +145,14 @@ public final class GiTracePlane {
         float b = (oldLight * channel(at + HISTORY + 2) + w * channel(at + 2)) / normalization;
         float local = luminance(r, g, b);
         float target = luminance(at), prior = luminance(at + HISTORY);
-        float targetMean = mean(domain, x, z, faces[at + 3], target, true);
+        float targetMean = mean(domain, x, z, faces[at + 3], target, phase, true);
         float localMean;
         if (w < 1 && (faces[at + 3] != faces[at + 7] || (prior == 0) != (target == 0))) {
-            float before = oldLight > 0 ? mean(domain, x, z, faces[at + 7], prior, false) : 0;
-            float after = mean(domain, x, z, faces[at + 3], target, false);
+            float before = oldLight > 0 ? mean(domain, x, z, faces[at + 7], prior, phase, false) : 0;
+            float after = mean(domain, x, z, faces[at + 3], target, phase, false);
             localMean = (oldLight * before + w * after) / normalization;
         } else {
-            localMean = mean(domain, x, z, faces[at + 3], local, false);
+            localMean = mean(domain, x, z, faces[at + 3], local, phase, false);
         }
         float bounce1 = luminance(at + 8), bounce2 = luminance(at + 12);
         double lx = x + 0.5 - domain.x(), ly = worldY + 1.0 - domain.y(), lz = z + 0.5 - domain.z();
