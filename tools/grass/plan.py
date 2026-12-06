@@ -98,10 +98,11 @@ def fixture(biome, arm, selected, quad_uv=False, swap=False):
         event("mark", prefix)
         layers = ("color",) if arm == "off" else ("mask", *LAYERS, "mask-repeat")
         if quad_uv and pose.startswith("plane-") and arm != "off":
-            layers = (*layers[:-1], "quad-uv", layers[-1])
+            layers = (*layers[:-1], "quad-uv", "albedo", layers[-1])
         for layer in layers:
             if arm != "off":
-                inspection = "blockers" if layer.startswith("mask") else "sky_visibility" if layer == "quad-uv" else layer
+                overrides = {"mask": "blockers", "mask-repeat": "blockers", "quad-uv": "sky_visibility", "albedo": "bounce2"}
+                inspection = overrides.get(layer, layer)
                 event("layer", inspection, 5)
             event("shot", f"{prefix}-{layer}", 5)
     event("stop")

@@ -9,7 +9,7 @@ from measure import LINEAR, LUMA, captures, image, mask_codes, ratio, write
 from plan import LAYERS
 
 
-def bin_samples(uv, mask, rgb, light):
+def bin_samples(uv, mask, rgb, light, albedo=None):
     if uv.shape != rgb.shape or uv.shape[:2] != mask.shape:
         raise ValueError("UV capture dimensions do not match")
     r, g, b = uv.astype(int).transpose(2, 0, 1)
@@ -19,7 +19,14 @@ def bin_samples(uv, mask, rgb, light):
         raise ValueError("No registered quad-coordinate pixels")
     index = (r[tagged] // 2) + 128 * (g[tagged] // 2)
     n = np.bincount(index, minlength=128 * 128)
-    y = LINEAR[rgb[tagged]] @ LUMA
+    linear = LINEAR[rgb[tagged]]
+    if albedo is not None:
+        reflectance = LINEAR[albedo[tagged]]
+        valid = (reflectance > 0.0).all(axis=1)
+        index = index[valid]
+        n = np.bincount(index, minlength=128 * 128)
+        linear = linear[valid] / reflectance[valid]
+    y = linear @ LUMA
     totals = np.bincount(index, weights=y, minlength=n.size)
     return n, np.divide(totals, n, out=np.zeros_like(totals), where=n > 0)
 
@@ -59,13 +66,18 @@ def pairs(dirs, out):
                 raise ValueError(f"Mask registration changed in {pose}")
             coords = image(uv.path)
             layers = {}
-            for layer in LAYERS:
+            albedo = shots.get((*base, "albedo"))
+            reflectance = image(albedo.path) if albedo else None
+            for layer in (*LAYERS, *(("albedo",) if albedo else ())):
                 shot = shots[*base, layer]
                 if shot.command != uv.command or shot.eye != uv.eye:
                     raise ValueError(f"Camera mismatch in {shot.path}")
-                layers[layer] = bin_samples(coords, mask, image(shot.path), light)
+                pixels = image(shot.path)
+                layers[layer] = bin_samples(coords, mask, pixels, light)
+                if reflectance is not None and layer in ("source", "color"):
+                    layers[layer + "_over_albedo"] = bin_samples(coords, mask, pixels, light, reflectance)
             views.append(layers)
-        for layer in LAYERS:
+        for layer in sorted(views[0].keys() & views[1].keys()):
             for minimum in (1, 4, 8):
                 rows.append((biome, arm, light, layer, minimum,
                              *pair_bins(views[0][layer], views[1][layer], minimum)))

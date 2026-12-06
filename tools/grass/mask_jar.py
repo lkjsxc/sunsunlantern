@@ -62,7 +62,8 @@ def write_test_jar(original, output, proof_class=None):
                 if item.filename == INCLUDE:
                     data = shader.replace(signature, mask + "\n" + signature +
                                           "\n    if (GiOptions.y == 7) return grassMask(coverage, normal);"
-                                          "\n    if (GiOptions.y == 5) return grassMask(coverage, normal);").encode()
+                                          "\n    if (GiOptions.y == 5) return grassMask(coverage, normal);"
+                                          "\n    if (GiOptions.y == 4) return albedo;").encode()
                 if item.filename == "fabric.mod.json" and proof_class is not None:
                     metadata = json.loads(data)
                     metadata["entrypoints"]["client"].append("grassproof.BakedControls")
