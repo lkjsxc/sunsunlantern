@@ -39,7 +39,7 @@ def poses():
             yield f"plane-{light}-{side}", (x + .5 + d, 159.98, z + .5 + d, yaw, 3)
 
 
-def fixture(biome, arm, selected, quad_uv=False, swap=False):
+def fixture(biome, arm, selected, quad_uv=False, swap=False, soil_controls=False):
     offset = BIOMES[biome]
     events = []
     tick = 1
@@ -73,12 +73,13 @@ def fixture(biome, arm, selected, quad_uv=False, swap=False):
     fill(0, 159, 0, 31, 159, 31, "dirt")
     fill(0, 160, 0, 31, 160, 31, "grass_block")
     fill(0, 167, 0, 15, 167, 31, "stone")
+    strips = STRIPS | ({5: "rooted_dirt", 7: "coarse_dirt"} if soil_controls else {})
     for z in range(32):
         strip = z % 16
         if swap and 4 <= strip <= 9:
             strip ^= 1
-        if strip in STRIPS:
-            fill(0, 160, z, 31, 160, z, STRIPS[strip])
+        if strip in strips:
+            fill(0, 160, z, 31, 160, z, strips[strip])
             if strip == 8:
                 fill(0, 161, z, 31, 161, z, "snow[layers=1]")
         else:
@@ -131,7 +132,8 @@ def main():
             raise SystemExit("Unexpected harness bounce configuration")
         if arm == "off":
             config.write_text(settings.replace("bouncedSunlight=true\n", "bouncedSunlight=false\n"))
-    for row in fixture(biome, arm, selected, os.environ.get("GRASS_QUAD_UV") == "1", os.environ.get("GRASS_SWAP") == "1"):
+    for row in fixture(biome, arm, selected, os.environ.get("GRASS_QUAD_UV") == "1", os.environ.get("GRASS_SWAP") == "1",
+                       os.environ.get("GRASS_SOIL_CONTROLS") == "1"):
         print(*row, sep="\t")
 
 

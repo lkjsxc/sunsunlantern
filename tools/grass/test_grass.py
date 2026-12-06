@@ -115,6 +115,12 @@ class GrassFixtureTest(unittest.TestCase):
         uv = fixture("plains", "full", ["plane-shade"], quad_uv=True)
         self.assertIn("grass-plains-plane-shade-b-full-quad-uv", [v for _,a,v in uv if a=="shot"])
 
+    def test_soil_material_controls_keep_the_same_positions(self):
+        plan = fixture("plains", "full", ["down-strips"], soil_controls=True)
+        fills = {v for _, action, v in plan if action == "command"}
+        self.assertIn("fill 0 160 5 31 160 5 minecraft:rooted_dirt", fills)
+        self.assertIn("fill 0 160 7 31 160 7 minecraft:coarse_dirt", fills)
+
     def test_test_jar_preserves_ordinary_body_and_precedes_face_gate(self):
         with tempfile.TemporaryDirectory() as directory:
             source, out = (Path(directory) / f"{name}.jar" for name in ("ordinary", "test"))
@@ -130,7 +136,8 @@ class GrassFixtureTest(unittest.TestCase):
                 self.assertLess(edited.index("if (GiOptions.y == 7)"), edited.index("if (face < 0)"))
                 self.assertNotIn("PLANT_MAP", edited)
                 self.assertEqual(result.read("ordinary.bin"), bytes(range(256)))
-                self.assertIn(b'"minecraft:block/farmland_moist"', result.read("assets/minecraft/models/block/light_gray_terracotta.json"))
+                for block in ("light_gray_terracotta", "coarse_dirt"):
+                    self.assertIn(b'"minecraft:block/farmland_moist"', result.read(f"assets/minecraft/models/block/{block}.json"))
             with self.assertRaises(FileExistsError):
                 write_test_jar(source, out)
 

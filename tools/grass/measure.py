@@ -47,7 +47,12 @@ def captures(directories):
         options = (directory / "options.txt").read_text().splitlines()
         chat_visible = "chatVisibility:2" not in options
         command, commands = None, {}
-        for line in (directory / "proof.tsv").read_text().splitlines():
+        proof = (directory / "proof.tsv").read_text()
+        if "minecraft:rooted_dirt" in proof or "minecraft:coarse_dirt" in proof:
+            soil = re.findall(r"GRASS CONTROL (path|farmland) true [^\n]+ soil=true insetRgb=([0-9a-f]+) fullRgb=([0-9a-f]+)", log)
+            if {name for name, a, b in soil if a == b} != {"path", "farmland"}:
+                raise ValueError(f"Missing matching donor colors for the soil controls in {directory}")
+        for line in proof.splitlines():
             parts = line.split("\t", 2)
             if len(parts) == 3:
                 _, action, value = parts

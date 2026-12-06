@@ -13,6 +13,8 @@ INCLUDE = "assets/sunsunlantern/shaders/include/gi_terrain.glsl"
 MODELS = {
     "brown_terracotta": ("dirt_path_side", "dirt_path_top"),
     "light_gray_terracotta": ("dirt", "farmland_moist"),
+    "rooted_dirt": ("dirt_path_side", "dirt_path_top"),
+    "coarse_dirt": ("dirt", "farmland_moist"),
 }
 
 

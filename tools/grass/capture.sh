@@ -14,5 +14,8 @@ export GRASS_GAME="$(dirname "$harness")/runtime/26.3/$run"
 [[ ! -e $GRASS_GAME ]]
 export SUNSUN_PLAN="$(cd "$(dirname "$0")" && pwd)/plan.py" SUNSUN_TEST_VIGNETTE=false
 export SUNSUN_GI_OPTS="${SUNSUN_GI_OPTS:-} -Dsunsunlantern.giQuality=$([[ $GRASS_ARM == fast ]] && echo fast || echo full)"
+if [[ ${GRASS_SOIL_CONTROLS:-0} == 1 ]]; then
+    export SUNSUN_GI_OPTS="$SUNSUN_GI_OPTS -Dsunsunlantern.grassSoilControls=true"
+fi
 # Use identical direct, sky, water and torch settings across all three arms.
 exec bash "$harness/run.sh" "$run" full vulkan "$jar" dh
