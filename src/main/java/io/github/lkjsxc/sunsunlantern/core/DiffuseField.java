@@ -317,13 +317,18 @@ public final class DiffuseField {
                 blockZ = domain.z() + block / size % size;
                 blockSlot = slot(blockX, blockY, blockZ, 0);
                 surface = scene.cell(blockX, blockY, blockZ);
-                if (!VoxelTransport.diffuse(surface)) {
+                if (!VoxelTransport.diffuse(surface) && surface != VoxelTransport.INSET_TOP) {
                     for (int i = blockSlot; i < blockSlot + 6; i++) remove(i);
                     face += 6;
                     return;
                 }
             }
             int slot = blockSlot + normal;
+            if (surface == VoxelTransport.INSET_TOP && normal != 1) {
+                remove(slot);
+                face++;
+                return;
+            }
             current = states[slot];
             boolean reusable = current != null && current.material == surface
                 && dependencies.valid(current.dependencyBits, blockX, blockY, blockZ, current.validatedVersion);

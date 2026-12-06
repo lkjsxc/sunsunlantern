@@ -10,6 +10,7 @@ import net.minecraft.world.level.material.MapColor;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.IntStream;
@@ -61,6 +62,9 @@ final class ShadowVolume {
         Blocks.POLISHED_BLACKSTONE_BRICKS, Blocks.CRACKED_POLISHED_BLACKSTONE_BRICKS,
         Blocks.NETHER_BRICKS, Blocks.CRACKED_NETHER_BRICKS, Blocks.CHISELED_NETHER_BRICKS, Blocks.RED_NETHER_BRICKS,
         Blocks.END_STONE_BRICKS, Blocks.QUARTZ_BRICKS);
+
+    // Block states own immutable occlusion shapes. Classify a partial state's boxes once on the client thread.
+    private static final IdentityHashMap<BlockState, Boolean> INSET_TOPS = new IdentityHashMap<>();
 
     // Visit the closest sections first and catch up over several ticks after teleports.
     private static final int[] CAPTURE_ORDER = IntStream.range(0, SLOT_COUNT).boxed()
@@ -365,8 +369,17 @@ final class ShadowVolume {
             int rgb = state.getMapColor(level, pos).calculateARGBColor(MapColor.Brightness.HIGH);
             return VoxelTransport.DIFFUSE | (rgb & 0xffffff);
         }
-        return type == LEAVES || state.canOcclude() || !state.getFluidState().isEmpty()
-            ? VoxelTransport.BLOCKER : VoxelTransport.AIR;
+        if (type == LEAVES || !state.getFluidState().isEmpty()) return VoxelTransport.BLOCKER;
+        if (!state.canOcclude()) return VoxelTransport.AIR;
+        return INSET_TOPS.computeIfAbsent(state, ShadowVolume::insetTop) ? VoxelTransport.INSET_TOP : VoxelTransport.BLOCKER;
+    }
+
+    private static boolean insetTop(BlockState state) {
+        var boxes = state.getOcclusionShape().toAabbs();
+        if (boxes.size() != 1) return false;
+        var box = boxes.getFirst();
+        return box.minX == 0 && box.maxX == 1 && box.minZ == 0 && box.maxZ == 1
+            && box.minY == 0 && box.maxY > 0 && box.maxY < 1;
     }
 
     static int material(BlockState state) {

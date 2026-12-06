@@ -435,3 +435,13 @@ receivers carry a state and an empty radiance value. The trace is finalized
 on normal client shutdown; an interrupted or overrun recording retains the
 `.partial` suffix. The recorder allocates no GPU resource. The measurement
 fixtures and frame marker conventions are in `tools/waves`.
+
+Crossed vertical terrain quads take incident light from the upward face directly
+under their column, looking down one extra cell for a two-block plant. Both sides
+of the same quad use the same receiver and the same upward lighting direction.
+An inset horizontal top uses the upward receiver in its own voxel. A dry,
+already-occluding shape consisting of one full-footprint cuboid from the base
+to a fractional height can receive light on that top. It continues to absorb
+incoming rays and contributes no new donor light. The incident field still has
+one sample per exposed face. The texture, tint, distance taper, interpolation,
+inspection layers and immediate revocation use the existing near-terrain path.

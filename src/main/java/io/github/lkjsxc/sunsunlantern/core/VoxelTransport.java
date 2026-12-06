@@ -8,6 +8,8 @@ public final class VoxelTransport {
     public static final int UNKNOWN = -1;
     public static final int AIR = 0;
     public static final int BLOCKER = 1;
+    /** Absorbs incoming rays like BLOCKER; only its upward face samples lighting for display. */
+    public static final int INSET_TOP = 2;
     public static final int DIFFUSE = 1 << 24;
     public static final int[] DX = {0, 0, 0, 0, -1, 1};
     public static final int[] DY = {-1, 1, 0, 0, 0, 0};

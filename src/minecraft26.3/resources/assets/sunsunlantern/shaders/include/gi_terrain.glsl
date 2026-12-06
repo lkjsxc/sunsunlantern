@@ -65,28 +65,45 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 axis = abs(normal);
     int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
         : axis.x > 0.99 ? 4 + int(normal.x > 0.0) : -1;
-    if (face < 0 || dot(axis, abs(world - round(world))) > 0.025) return vec3(0.0);
+    bool fullFace = face >= 0 && dot(axis, abs(world - round(world))) <= 0.025;
+    bool crossed = face < 0 && axis.y < 0.05;
+    if (!fullFace && !crossed && normal.y < 0.99) return vec3(0.0);
 
     int size = GiOptions.x;
-    ivec3 cell = ivec3(floor(world - 0.025 * normal));
-    if (!lanternGiContains(cell, size)) return vec3(0.0);
-    ivec3 slot = lanternGiSlot(cell, size);
-    int row = slot.y * size + slot.z;
-    float validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
-    if (validity < 1.0) {
-        // A recent edit can leave a brightly lit mesh until its light update arrives.
-        coverage = validity > 0.0 ? 1.0 : 0.0;
-        return vec3(0.0);
+    ivec3 cell = fullFace ? ivec3(floor(world - 0.025 * normal)) : ivec3(floor(world));
+    if (!fullFace) {
+        // Inset tops use their own upward receiver. A crossed quad uses the
+        // ground it stands on, including the upper half of a two-block model.
+        face = 1;
+        if (crossed) cell.y--;
     }
-    ivec2 texel = ivec2(5 * (6 * slot.x + face), row);
-    vec4 incident = texelFetch(LanternRadiance, texel, 0);
+    ivec2 texel;
+    vec4 incident;
+    for (int depth = 0; depth < 2; depth++) {
+        if (!lanternGiContains(cell, size)) return vec3(0.0);
+        ivec3 slot = lanternGiSlot(cell, size);
+        int row = slot.y * size + slot.z;
+        float validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
+        if (validity > 0.0 && validity < 1.0) {
+            // An edit can leave a brightly lit mesh until its light update arrives.
+            coverage = 1.0;
+            return vec3(0.0);
+        }
+        texel = ivec2(5 * (6 * slot.x + face), row);
+        incident = validity == 1.0 ? texelFetch(LanternRadiance, texel, 0) : vec4(0.0);
+        if (incident.a >= 1.0) break;
+        if (!crossed || depth == 1) return vec3(0.0);
+        cell.y--;
+    }
+    if (!fullFace) {
+        normal = vec3(0.0, 1.0, 0.0);
+        axis = normal;
+    }
     if (GiOptions.y == 7) {
         // Keep mask air black, and use orientation and distance to expose overlapping blockers.
         vec3 facing = 0.35 + 0.35 * axis + 0.10 * normal;
         return float(incident.a >= 1.0) * facing * (1.0 - smoothstep(0.0, float(size), length(lanternGiPosition)));
     }
-    if (incident.a < 1.0) return vec3(0.0);
-
     vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
     vec3 reflectance = giToLinear(albedo);
     if (GiOptions.y == 1) return giToDisplay(reflectance * texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb + emitted);
