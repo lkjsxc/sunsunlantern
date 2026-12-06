@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Band;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -31,12 +32,14 @@ final class GiSparseTransfersTest {
         final int size;
         final GiPublication pub;
         final short[] pixels;
+        final byte[] visibleMask;
         final ArrayList<int[]> writes = new ArrayList<>();
 
         Atlas(Domain domain) {
             size = domain.size();
             pub = new GiPublication(size);
             pub.domain(domain);
+            visibleMask = new byte[size * size * size];
             pixels = new short[size * size * size * CELL];
             Arrays.fill(pixels, (short) -1); // uninitialized GPU memory must never become sampleable
         }
@@ -54,10 +57,15 @@ final class GiSparseTransfersTest {
             }
         }
 
+        void uploadMask() {
+            var image = ByteBuffer.allocate(visibleMask.length);
+            if (pub.writeMask(image)) image.get(visibleMask);
+        }
+
         int geometry(int slot, int face) {
-            return switch (pub.validity(slot)) {
+            return switch (Byte.toUnsignedInt(visibleMask[slot])) {
                 case 0 -> 0;
-                case 127 -> -1;
+                case 1 -> -1;
                 default -> pixels[slot * CELL + face * FACE + 3];
             };
         }
@@ -148,6 +156,21 @@ final class GiSparseTransfersTest {
         for(int x=0;x<8;x++)assertEquals(0,a.pub.validity(8+x));
     }
 
+    @Test void queuedSuffixOfExpiredSourceCannotEscapeThroughAReleasedMask() {
+        var a = new Atlas(new Domain(0, 0, 0, 8));
+        var first = a.pub.solve(true);
+        var row = band(8, 0, 0, 2, x -> true, x -> true);
+        var tx = new GiSparseTransfers(first, List.of(row));
+        tx.drain(a.pub, 0, 2, 1, a::upload, b -> fail());
+        a.pub.sourceChanged(1);
+        long expires = 20_000_000_001L;
+        a.pub.expire(expires);
+        assertEquals(0, tx.drain(a.pub, expires, a::upload, b -> fail()).writes());
+        assertTrue(tx.complete());
+        a.uploadMask();
+        for (byte status : a.visibleMask) assertEquals(0, status);
+    }
+
     @Test void randomSparsePublicationsMatchTheDenseAtlasForAllCertifiedFaces() {
         var rng=new Random(412568);
         int size=8;
@@ -183,6 +206,8 @@ final class GiSparseTransfersTest {
                     var sent=tx.drain(sparse.pub,cycle,maxCells,maxWrites,sparse::upload,b->{});
                     assertTrue(sent.cells()<=maxCells&&sent.writes()<=maxWrites);
                 }
+                dense.uploadMask();
+                sparse.uploadMask();
                 for(int s=0;s<size*size*size;s++)for(int face=0;face<6;face++){
                     int geometry=dense.geometry(s,face);
                     assertEquals(geometry,sparse.geometry(s,face));

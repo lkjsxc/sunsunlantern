@@ -23,6 +23,11 @@ public final class DiffuseField {
         private final int maxBands;
         PublicationPasses(int maxBands) { this.maxBands = maxBands; }
 
+        /** Warm updates reuse certified visibility and have no intermediate display deadline. */
+        public long sliceBudgetNs(Quality quality) {
+            return this == WARM ? 500_000L : quality.sliceNs;
+        }
+
         private boolean encodes(int sweep, Quality quality) {
             return this == ALL || sweep == quality.sweeps || this == COLD
                 && (sweep <= 1 || quality == Quality.FAST && sweep == 2);
@@ -359,7 +364,9 @@ public final class DiffuseField {
                     int row = rows.nextSetBit(face / facesPerRow);
                     if (row < 0) {
                         finishSweep();
-                        break;
+                        if (passes != PublicationPasses.WARM || complete() || clock.getAsLong() - start >= budgetNs) break;
+                        // This order has no published output. Its Jacobi dependencies are complete.
+                        continue;
                     }
                     face = row * facesPerRow;
                     rowNeedsUpload = !freshColdRows.get(row) || sweep == quality.sweeps || !passes.encodes(sweep, quality);
@@ -392,7 +399,7 @@ public final class DiffuseField {
                         pendingTexels = new short[facesPerRow * LAYERS * 4];
                     } else if (face == faceCount) {
                         finishSweep();
-                        break;
+                        if (passes != PublicationPasses.WARM) break;
                     }
                 }
             }

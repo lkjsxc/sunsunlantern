@@ -25,7 +25,7 @@ final class PublicationPassesTest {
         while (!field.complete()) {
             int before = field.completedSweeps();
             List<Band> bands = passes == ALL ? field.advance(Long.MAX_VALUE) : field.advance(Long.MAX_VALUE, passes);
-            if (field.completedSweeps() > before + 1) {
+            if (passes != WARM && field.completedSweeps() > before + 1) {
                 assertEquals(0, before);
                 // Only a scan with no exposed receiver may skip a gather barrier.
                 for (var band : bands) assertArrayEquals(new short[band.texels().length], band.texels());
@@ -138,6 +138,19 @@ final class PublicationPassesTest {
             var arrived = complete(field, quality, COLD, domain.size());
             assertEquals(Set.of(2 * domain.size() + 2), arrived.last.keySet());
             assertTrue(field.incident(2, -1, -2, 1)[0] > 0);
+        }
+    }
+
+    @Test void warmSolveMayCrossOnlyUnpublishedBarriersWithinItsBudget() {
+        for (var quality : Quality.values()) {
+            var domain = new Domain(0, -3, -4, 5);
+            var field = new DiffuseField(new Single(), domain, VoxelTransportPacing.SUN, quality);
+            var bands = field.advance(Long.MAX_VALUE, WARM);
+            assertTrue(field.complete());
+            assertEquals(1, bands.size());
+            assertEquals(quality.finalSweep(), bands.getFirst().sweep());
+            assertEquals(500_000L, WARM.sliceBudgetNs(quality));
+            assertEquals(quality.sliceNs, COLD.sliceBudgetNs(quality));
         }
     }
 

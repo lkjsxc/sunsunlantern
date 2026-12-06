@@ -300,7 +300,10 @@ A warm source update or overlapping recenter stages final rows while the old
 light remains visible. After the last accepted upload for that solve, all changed
 cells begin their transition together. A superseded batch stays at its old
 appearance until a current result confirms or replaces it. The worker computes
-the nonempty Jacobi orders and skips encoding intermediate warm targets.
+the nonempty Jacobi orders and skips encoding intermediate warm targets. A warm
+worker slice uses a 0.5 ms cooperative deadline. If an unpublished order
+finishes early, the worker starts the next order during the remaining budget.
+Cold solves retain the quality preset's original deadlines and early publication barriers.
 Bit-reversed traversal distributes early cold updates across the domain. After a
 wholly new row publishes primary, an intermediate bounce with identical encoded
 content can skip the upload. Retained rows, first primary and every final row keep

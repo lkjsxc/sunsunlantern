@@ -485,7 +485,7 @@ public final class GiTerrain extends RenderPipeline {
                 }
             }
             long rebuilds = task.visibilityRebuilds();
-            var bands = task.advanceSparse(Math.max(0, preset.sliceNs - (System.nanoTime() - start)), passes);
+            var bands = task.advanceSparse(Math.max(0, passes.sliceBudgetNs(preset) - (System.nanoTime() - start)), passes);
             long elapsed = System.nanoTime() - start;
             return new Update(level, ticket, task, prepared, preset, bands, elapsed,
                 task.visibilityRebuilds() - rebuilds, task.completedSweeps());
