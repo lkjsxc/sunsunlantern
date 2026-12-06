@@ -108,4 +108,3 @@ public final class GiSparseTransfers {
         spans.and(allowed);
     }
 }
-
