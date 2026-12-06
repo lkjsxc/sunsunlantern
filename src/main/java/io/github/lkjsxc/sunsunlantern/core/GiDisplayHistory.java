@@ -13,6 +13,19 @@ public final class GiDisplayHistory {
     private final byte[] progress;
     private final GiPublication.Source[] previousSources;
     private GiPublication.Ticket warm;
+    // A long release is at least one ordinary fade after the preceding release and lasts
+    // at most 3.24 ordinary fades. Four releases therefore cover every possible overlap.
+    public static final int SUN_GROUPS = 4;
+    private static final double KEY_INTERVAL = 6 * .54;
+    private final double[] sunStarts = new double[SUN_GROUPS], sunLengths = new double[SUN_GROUPS];
+    private final float[] sunTags = new float[SUN_GROUPS], sunWeights = new float[SUN_GROUPS];
+    private final BitSet solar = new BitSet(), ordinary = new BitSet();
+    private final short[] tags;
+    private double lastRelease = Double.NaN, stagingStart;
+    private short pendingTag;
+    private int nextTag;
+    private final BitSet occupiedTags = new BitSet();
+    private boolean sunTicket;
     private boolean maskChanged;
     private long lastTime;
     private boolean ticking;
@@ -23,6 +36,7 @@ public final class GiDisplayHistory {
     public GiDisplayHistory(int size) {
         int slots = Math.multiplyExact(size, Math.multiplyExact(size, size));
         started = new long[slots];
+        tags = new short[slots];
         progress = new byte[slots];
         previousSources = new GiPublication.Source[slots];
         previous = new short[slots * FACES * 4];
@@ -38,12 +52,21 @@ public final class GiDisplayHistory {
         double ticks = clock * STEPS;
         tick = (long) ticks;
         phase = (float) (ticks - tick);
+        for (int g = 0; g < SUN_GROUPS; g++) {
+            if (sunTags[g] != 0) sunWeights[g] = (float) Math.clamp((clock - sunStarts[g]) / sunLengths[g], 0, 1);
+        }
         for (int i = fading.nextSetBit(0); i >= 0; i = fading.nextSetBit(i + 1)) {
             if (held.get(i)) continue;
-            int code = 3 + Math.clamp(tick - started[i], -1, STEPS);
+            int code;
+            if (solar.get(i)) {
+                if (sunWeights[(int) started[i]] < 1) continue;
+                code = 255;
+            } else code = 3 + Math.clamp(tick - started[i], -1, STEPS);
             setProgress(i, code);
             if (code == 255) {
                 fading.clear(i);
+                solar.clear(i);
+                ordinary.clear(i);
                 previousSources[i] = null;
             }
         }
@@ -57,6 +80,35 @@ public final class GiDisplayHistory {
         return code == 255 ? 1 : (code - 3 + phase) / STEPS;
     }
 
+    // Time, rain and thunder are read before and after the quantizer update. A wrap
+    // is forward motion; weather changes, backwards time and skipped bins use the ordinary fade.
+    public static boolean singleSunStep(int before, int after, boolean sameWeather) {
+        int bins = CelestialModel.CYCLE_TICKS / CelestialGiKey.TIME_STEP;
+        return before >= 0 && sameWeather && (before + 1) % bins == after;
+    }
+
+    public float sunTag(int group) { return sunTags[group]; }
+    public float sunWeight(int group) { return sunWeights[group]; }
+
+    boolean mayShowLight(int slot) {
+        if (!fading.get(slot)) return false;
+        if (ordinary.get(slot)) return true;
+        // Publication already proved the new endpoint dark. All six older faces must
+        // also have full receiver coverage and zero light before opening from black.
+        for (int i = slot * FACES * 4; i < (slot + 1) * FACES * 4; i += 4) {
+            if (target[i + 3] != 0 && (previous[i + 3] != Float.floatToFloat16(1)
+                || previous[i] != 0 || previous[i + 1] != 0 || previous[i + 2] != 0)) return true;
+        }
+        return false;
+    }
+
+    public boolean ordinaryTransition() { return !ordinary.isEmpty(); }
+
+    float displayedWeight(int slot) {
+        if (solar.get(slot) && !held.get(slot)) return sunWeights[(int) started[slot]];
+        return weight(progressCode(slot), phase);
+    }
+
     private long nextTick() { return tick + (phase > 0 ? 1 : 0); }
 
     public float shaderClock() { return (float) (clock % 1024); }
@@ -66,6 +118,8 @@ public final class GiDisplayHistory {
     void forget(int slot) {
         if (!fading.get(slot)) return;
         fading.clear(slot);
+        ordinary.clear(slot);
+        solar.clear(slot);
         held.clear(slot);
         batch.clear(slot);
         previousSources[slot] = null;
@@ -94,16 +148,72 @@ public final class GiDisplayHistory {
 
     /** A superseded batch stays frozen at its prior appearance until a newer accepted band replaces it. */
     public void begin(GiPublication.Ticket ticket, boolean stageFinal) {
+        begin(ticket, stageFinal, false);
+    }
+
+    public void begin(GiPublication.Ticket ticket, boolean stageFinal, boolean onlySunStep) {
         warm = stageFinal ? ticket : null;
+        sunTicket = stageFinal && onlySunStep;
+        pendingTag = sunTicket ? newTag() : 0;
+        stagingStart = clock;
+        if (!sunTicket) {
+            // An unchanged slot may survive a selective edit. Its old sunlight still animates,
+            // but the two endpoints no longer certify the current emitter/geometry snapshot.
+            ordinary.or(fading);
+        }
         batch.clear();
+    }
+
+    // Negative normal binary16 values and normals above one give 47,103 distinct tags
+    // outside the coverage interval, more than the 32³ slots.
+    // At wrap skip any tag still visible, held, or awaiting its group's deadline.
+    private short newTag() {
+        while (true) {
+            if (nextTag == 0 || nextTag == 47103) {
+                nextTag = 0;
+                occupiedTags.clear();
+                for (int i = fading.nextSetBit(0); i >= 0; i = fading.nextSetBit(i + 1)) {
+                    occupiedTags.set(Short.toUnsignedInt(tags[i]));
+                }
+                for (float tag : sunTags) occupiedTags.set(Short.toUnsignedInt(Float.floatToFloat16(tag)));
+            }
+            int n = nextTag++;
+            short tag = (short) (n < 30720 ? 0x8400 + n : 0x3c01 + (n - 30720));
+            if (!occupiedTags.get(Short.toUnsignedInt(tag))) return tag;
+        }
+    }
+
+    private int releaseSunGroup() {
+        double cadence = Double.isNaN(lastRelease) ? KEY_INTERVAL : Math.min(KEY_INTERVAL, clock - lastRelease);
+        // Reserve this ticket's solve and staging lead plus one bounded draw. The next
+        // ticket can freeze the first row well before releasing its last row.
+        double length = cadence - (clock - stagingStart) - .09;
+        if (!(length > 1)) return -1;
+        for (int g = 0; g < SUN_GROUPS; g++) {
+            if (sunTags[g] == 0 || sunWeights[g] >= 1) {
+                sunTags[g] = Float.float16ToFloat(pendingTag);
+                sunWeights[g] = 0;
+                sunStarts[g] = clock;
+                sunLengths[g] = length;
+                return g;
+            }
+        }
+        throw new IllegalStateException("More overlapping sunlight releases than fit in a key interval");
     }
 
     /** Commit only after the accepted final ranges have been submitted for this exact ticket. */
     public void finish(GiPublication.Ticket ticket) {
         if (warm == null || warm != ticket) return;
+        int group = sunTicket && batch.intersects(solar) ? releaseSunGroup() : -1;
+        if (sunTicket) lastRelease = clock;
         for (int slot = batch.nextSetBit(0); slot >= 0; slot = batch.nextSetBit(slot + 1)) {
             held.clear(slot);
-            started[slot] = nextTick();
+            if (solar.get(slot) && group >= 0 && tags[slot] == pendingTag) started[slot] = group;
+            else {
+                solar.clear(slot);
+                ordinary.set(slot);
+                started[slot] = nextTick();
+            }
         }
         batch.clear();
         warm = null;
@@ -121,6 +231,10 @@ public final class GiDisplayHistory {
 
     private void confirm(int slot, boolean synchronize) {
         if (held.get(slot)) {
+            if (!sunTicket || tags[slot] != pendingTag) {
+                solar.clear(slot);
+                ordinary.set(slot);
+            }
             if (synchronize) batch.set(slot);
             else {
                 held.clear(slot);
@@ -141,7 +255,10 @@ public final class GiDisplayHistory {
             boolean fromBlack = publication.reopeningPass(band.sweep());
             boolean synchronize = warm != null && !fromBlack && !publication.hasEarlyLight(slot);
             if (state != 255 || changed(data, input, base)) {
-                retarget(slot, data, input, base, state, publication.sourceAt(slot), fromBlack);
+                boolean useSun = synchronize && sunTicket && state == 255
+                    && (!fading.get(slot) || solar.get(slot) && !ordinary.get(slot) && !held.get(slot));
+                retarget(slot, data, input, base, state, publication.sourceAt(slot), fromBlack, useSun);
+
                 if (synchronize && fading.get(slot)) {
                     held.set(slot);
                     batch.set(slot);
@@ -153,6 +270,11 @@ public final class GiDisplayHistory {
                 // These debug-layer alpha components are unused by the shader and by emitted light.
                 out.put(pos + 7, previousVisibility[base / 4]);
                 out.put(previous, base, 4);
+                // A sun-only pair has identical receivers and complete prior coverage.
+                // Encode its release in that coverage word; all five target layers stay intact.
+                if (solar.get(slot) && previous[base + 3] == Float.floatToFloat16(1)) {
+                    out.put(pos + WORDS + 3, tags[slot]);
+                }
             }
         }
     }
@@ -165,10 +287,10 @@ public final class GiDisplayHistory {
     }
 
     private void retarget(int slot, short[] data, int input, int base, int state, GiPublication.Source oldTarget,
-                          boolean fromBlack) {
+                          boolean fromBlack, boolean useSun) {
         boolean wasFading = fading.get(slot);
         // Reconstruct the displayed blend from the exact mask code and uniform, including frozen warm targets.
-        float w = weight(progressCode(slot), phase);
+        float w = displayedWeight(slot);
         // A retargeted blend still contains the oldest nonzero-weight source. Staging newer
         // data cannot renew that source's 20-second lifetime while its old appearance is visible.
         var oldest = wasFading && state == 255 ? previousSources[slot] : null;
@@ -207,6 +329,9 @@ public final class GiDisplayHistory {
         held.clear(slot);
         batch.clear(slot);
         fading.set(slot, transition);
+        solar.set(slot, transition && useSun);
+        ordinary.set(slot, transition && !useSun);
+        tags[slot] = useSun && transition ? pendingTag : 0;
         previousSources[slot] = transition ? oldest : null;
         setProgress(slot, transition ? 2 : 255);
     }

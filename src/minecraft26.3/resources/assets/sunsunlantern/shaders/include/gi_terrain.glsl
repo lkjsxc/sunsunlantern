@@ -9,6 +9,8 @@ layout(std140) uniform LanternGi {
     vec4 GiPrimary;
     vec4 GiBeam;
     vec4 GiSkyLight;
+    vec4 GiSunTags;
+    vec4 GiSunWeights;
 };
 uniform sampler2D LanternRadiance;
 uniform sampler2D LanternRadianceValid;
@@ -28,9 +30,13 @@ bool lanternGiContains(ivec3 cell, int size) {
 // carries the previous local contribution. A missing receiver used coarse light,
 // while a revoked receiver was black before any replacement could be drawn.
 #ifndef LANTERN_GI_SETTLED
-float lanternProgress(float validity) {
+float lanternProgress(float validity, inout float priorCoverage) {
     float code = round(validity * 255.0);
-    return code <= 2.0 ? 0.0 : (code - 3.0 + GiCameraInDomain.w) / 252.0;
+    float tag = priorCoverage;
+    bool fullSunFace = tag < 0.0 || tag > 1.0;
+    if (fullSunFace) priorCoverage = 1.0;
+    if (code == 2.0) return fullSunFace ? dot(vec4(equal(GiSunTags, vec4(tag))), GiSunWeights) : 0.0;
+    return (code - 3.0 + GiCameraInDomain.w) / 252.0;
 }
 #endif
 
@@ -55,8 +61,8 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility, bool ma
     return vec4(target.rgb, eligible);
 #else
     if (validity == 1.0) return vec4(target.rgb, eligible);
-    float t = lanternProgress(validity);
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
+    float t = lanternProgress(validity, prior.a);
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
     float a = lanternGiMatches(oldVisibility, visibility, matchBeamOnly) ? (1.0 - t) * prior.a : 0.0;
     float b = t * eligible;
@@ -187,8 +193,8 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     if (validity == 1.0) {
         return reflectance * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + emitted;
     }
-    float t = lanternProgress(validity);
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
+    float t = lanternProgress(validity, prior.a);
     float a = (1.0 - t) * prior.a;
     float k = a + t;
     coverage *= k;

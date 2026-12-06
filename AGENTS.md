@@ -5,3 +5,4 @@
 - Check renderer changes in real Minecraft worlds and record exact versions and backend. Software drivers qualify function. Compare performance on the same leased hardware and scene.
 - Keep the owner's reference image private. Lead reviews screenshot comparisons.
 - The fixture author records camera, exposure and repeated material masks for image comparisons. For an edit, the integration reviewer checks initially lit receivers inside and outside its influence on the first completed post-edit render alongside the atlas trace.
+- For a change to sun-key display timing, the fixture author measures from the previous release to the next receiver staging draw. A staged row freezes its prior display before the full ticket releases.

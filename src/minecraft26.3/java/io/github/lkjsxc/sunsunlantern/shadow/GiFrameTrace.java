@@ -3,6 +3,7 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.core.FarOptics.DiffuseTier;
 import io.github.lkjsxc.sunsunlantern.core.GiTracePlane;
+import io.github.lkjsxc.sunsunlantern.core.GiDisplayHistory;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -27,7 +28,8 @@ final class GiFrameTrace {
         Domain domain;
         double cameraX, cameraY, cameraZ;
         float displayClock, displayPhase;
-        boolean bound, sunChange, geometryChange, recentered, complete;
+        final float[] tags = new float[GiDisplayHistory.SUN_GROUPS], weights = new float[GiDisplayHistory.SUN_GROUPS];
+        boolean changing, bound, sunChange, geometryChange, recentered, complete;
         ArrayList<Span> spans;
         byte[] mask;
     }
@@ -127,7 +129,7 @@ final class GiFrameTrace {
                 out.write("frame,time_ns,interval_ns,event,quality,domain_x,domain_y,domain_z,bands,sweep,worker_ns,upload_ns,"
                     + "x,y,z,state,center_y,mean_y,coverage,bounce1_y,bounce2_y,center_r,center_g,center_b,"
                     + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,display_clock,display_phase,"
-                    + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete,radiance_bytes,radiance_writes,mask_bytes\n");
+                    + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete,radiance_bytes,radiance_writes,mask_bytes,changing_pipeline\n");
                 while (true) {
                     Frame f = queue.take();
                     if (f == STOP) break;
@@ -155,7 +157,8 @@ final class GiFrameTrace {
             + "," + f.bands + "," + f.sweep + "," + f.workerNs + "," + f.uploadNs + ",";
         String suffix = "," + f.displayClock + "," + f.displayPhase + "," + f.bound + "," + f.sunChange + "," + f.geometryChange + "," + f.emitterChange + ","
             + f.recentered + "," + f.visibility + "," + f.source + "," + f.cells + "," + f.workerSweeps + "," + f.complete
-            + "," + f.radianceBytes + "," + f.radianceWrites + "," + f.maskBytes + "\n";
+            + "," + f.radianceBytes + "," + f.radianceWrites + "," + f.maskBytes + "," + f.changing + "\n";
+        plane.sunRelease(f.tags, f.weights);
         for (int dz = 0; dz < depth; dz++) {
             for (int dx = 0; dx < width; dx++) {
                 int x = x0 + dx, z = z0 + dz;

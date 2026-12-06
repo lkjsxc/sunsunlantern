@@ -140,6 +140,12 @@ public final class GiPublication {
         capturePending = true;
     }
 
+    /** A source-only successor must follow exactly one issued source revision without a
+     * pending capture, invalidation, move or edit since the predecessor was issued. */
+    public boolean soleSourceChange(Ticket predecessor) {
+        return predecessor != null && accepts(predecessor) && !capturePending && latest == solving;
+    }
+
     public void sourceChanged(long now) {
         sourceChanged(now, false);
     }
@@ -198,7 +204,7 @@ public final class GiPublication {
         earlyWritten.clear();
         for (int cell = localRegion.nextSetBit(0); cell >= 0; cell = localRegion.nextSetBit(cell + 1)) {
             int slot = worldSlot(result.domain(), cell);
-            if (revoked.get(slot) || cells[slot] != null && dark.get(slot) && !absent.get(slot) && !history.fading(slot)) {
+            if (revoked.get(slot) || cells[slot] != null && dark.get(slot) && !absent.get(slot) && !history.mayShowLight(slot)) {
                 earlySlots.set(slot);
                 selected.set(cell);
             }

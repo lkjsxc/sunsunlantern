@@ -327,8 +327,11 @@ their warm batch. Adding an emitter at a confirmed block position uses the same
 early admission in its connected component. In an unbounded component, eligibility
 can include the whole domain, and only its certified dark receivers can publish an
 early positive estimate. An unproved former closure selects the ordinary final update. A settled,
-fully submitted source snapshot is required for the source-removal proof. A blend or
-unfinished predecessor may still carry light from an older opening. In that case,
+fully submitted source snapshot is required for the source-removal proof. An ordinary blend or
+unfinished predecessor may still carry light from an older opening. A blend confined to
+consecutive sun keys retains the same geometry and emitters. A later non-solar ticket
+drops that proof for any surviving blend. A dark sun target qualifies for reopening
+only when every earlier receiver face also has full coverage and zero radiance. In that case,
 or when a search reaches unknown terrain or its budget, the renderer revokes the
 whole publication. The optional GI timing log records the reason and the number
 of masked cells. Every geometry revision rejects older results and unfinished uploads.
@@ -369,7 +372,24 @@ limit after a stall. Each transition starts on the next of 252 clock ticks per u
 with a start delay below 7.4 ms at the ordinary rate. Between integer R8 codes, a fractional
 tick in the camera uniform keeps the blend continuous even on high-refresh displays. The old and new sky visibility
 determine which neighbor contributions can cross a face edge as the change
-progresses. A published matching face contributes its measured radiance even when
+progresses.
+
+On a fully submitted warm predecessor, a single forward time-bin step with unchanged
+weather, geometry, domain, quality and emitters uses a shared linear sunlight weight.
+Only settled or already sun-blending receivers participate. A newly staged target
+freezes the currently displayed light. At release, the preceding release interval on
+the stall-limited draw clock (initially six seconds) supplies the duration budget.
+The current solve/staging lead and one bounded draw are reserved for the next
+staged row. Durations at or below the ordinary fade use the ordinary clock. The
+weight keeps advancing after daylight stops. An unexpected early reversal starts
+from the displayed endpoint at transfer.
+
+A participating full-coverage face stores its release tag in the history coverage
+word, outside the normal zero-to-one range. While its R8 code is 2, its tagged
+uniform weight is zero until release. The renderer and CPU trace decode each
+neighbor independently. Four tag/weight pairs (32 bytes in the existing per-draw
+uniform) cover overlapping releases. No texture update is needed between their
+first and last draws. At completion the validity mask returns to 255. A published matching face contributes its measured radiance even when
 that value is exactly zero. An individual sample becoming lit therefore cannot
 change the filter's geometric weights. An absent face cannot contribute, a
 revoked receiver returns black before filtering, and the diagonal requires both

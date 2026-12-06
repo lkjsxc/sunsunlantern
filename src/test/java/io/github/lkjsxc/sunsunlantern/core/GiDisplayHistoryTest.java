@@ -395,4 +395,254 @@ final class GiDisplayHistoryTest {
         assertTrue(weight() > 0);
         assertTrue(weight() <= .54f * .007400001f + 1e-7f);
     }
+
+    private void drawFor(long durationNs) {
+        while (durationNs > 0) {
+            long step = Math.min(durationNs, 100_000_000L);
+            frame(step);
+            durationNs -= step;
+        }
+    }
+
+    private GiPublication.Ticket beginSun() {
+        publications.sourceChanged(time);
+        var ticket = publications.solve(true);
+        history.begin(ticket, true, true);
+        return ticket;
+    }
+
+    // Decode the submitted mask and the previous coverage as the changing shader does.
+    private float shaderWeight(int slot, float packedTag) {
+        int code = history.progressCode(slot);
+        if (code == 2 && (packedTag < 0 || packedTag > 1)) {
+            for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) {
+                if (history.sunTag(g) == packedTag) return history.sunWeight(g);
+            }
+        }
+        return GiDisplayHistory.weight(code, history.shaderPhase());
+    }
+
+    @Test void daylightNeedsOneForwardBinUnchangedWeatherAndAnUnmixedPredecessor() {
+        int bins = CelestialModel.CYCLE_TICKS / CelestialGiKey.TIME_STEP;
+        assertTrue(GiDisplayHistory.singleSunStep(19, 20, true));
+        assertTrue(GiDisplayHistory.singleSunStep(bins - 1, 0, true));
+        assertFalse(GiDisplayHistory.singleSunStep(-1, 0, true), "first sample");
+        assertFalse(GiDisplayHistory.singleSunStep(19, 19, false), "weather-only change");
+        assertFalse(GiDisplayHistory.singleSunStep(19, 20, false), "weather and time together");
+        assertFalse(GiDisplayHistory.singleSunStep(19, 21, true), "skipped bin");
+        assertFalse(GiDisplayHistory.singleSunStep(20, 19, true), "backwards time");
+
+        var original = publications.solve(false);
+        assertTrue(publications.soleSourceChange(original));
+        publications.sourceChanged(time);
+        assertFalse(publications.soleSourceChange(original), "two source changes can coalesce into one solve");
+        var next = publications.solve(true);
+        publications.captureChanged();
+        assertFalse(publications.soleSourceChange(next), "a queued geometry capture survives to scheduling");
+        next = publications.solve(true);
+        publications.sourceAdded(time);
+        assertFalse(publications.soleSourceChange(next));
+        next = publications.solve(false);
+        publications.geometryEdited(next.domain(), new java.util.BitSet());
+        assertFalse(publications.soleSourceChange(next));
+        next = publications.solve(false);
+        publications.domain(new VoxelTransport.Domain(8, 0, 0, SIZE));
+        assertFalse(publications.soleSourceChange(next), "teleport or recenter");
+        next = publications.solve(false);
+        publications.invalidate(false);
+        assertFalse(publications.soleSourceChange(next), "world, dimension or quality reset");
+    }
+
+    @Test void mixedSunAndFirstPublicationUseIndependentContinuousDrawWeights() {
+        publish(1);
+        drawFor(2_000_000_000L);
+        var ticket = beginSun();
+        publish(ticket, 0, 2);
+        float sunTag = value(23);
+        assertTrue(sunTag < 0 || sunTag > 1);
+        publish(ticket, 1, 3);
+        float ordinaryTag = value(23);
+        assertEquals(0f, ordinaryTag, "a previously unpublished slot in a warm sun ticket uses the ordinary fade");
+        frame(112_345_678L);
+        assertEquals(0f, shaderWeight(0, sunTag));
+        history.finish(ticket);
+        double startTicks = history.shaderClock() * 252d;
+        long start = time;
+        float lastSun = 0, lastOrdinary = 0;
+        for (int i = 1; i <= 360; i++) {
+            frame(start + Math.round(i * 1e9 / 240) - time);
+            float solar = shaderWeight(0, sunTag);
+            float ordinary = shaderWeight(SIZE, ordinaryTag);
+            assertEquals(history.displayedWeight(0), solar);
+            assertEquals(history.displayedWeight(SIZE), ordinary);
+            double legacy = Math.max(0, (startTicks + (time - start) * 5.4e-10 * 252 - Math.ceil(startTicks)) / 252);
+            assertEquals(legacy, ordinary, 0.000001, "ordinary sub-tick fraction at 240 Hz");
+            assertTrue(solar > lastSun && ordinary >= lastOrdinary, "the faster fraction cannot move sunlight backwards");
+            lastSun = solar;
+            lastOrdinary = ordinary;
+        }
+        assertTrue(lastOrdinary > .80f && lastSun < .35f);
+
+        frame(10_000_000_000L);
+        float afterStall = shaderWeight(0, sunTag);
+        assertTrue(afterStall > lastSun && afterStall - lastSun <= .09f);
+        frame(0);
+        assertEquals(afterStall, shaderWeight(0, sunTag));
+        drawFor(4_500_000_000L); // no game time, weather, key or solver changes
+        assertEquals(255, history.progressCode(0));
+        assertEquals(1f, shaderWeight(0, sunTag));
+    }
+
+    @Test void regularSixSecondKeysFinishBeforeTheirFollowingRowsAreStaged() {
+        publish(1);
+        drawFor(2_000_000_000L);
+        for (int key = 1; key <= 8; key++) {
+            var ticket = beginSun();
+            drawFor(1_000_000_000L);
+            assertEquals(255, history.progressCode(0), "last release reached the exact endpoint before a new upload");
+            publish(ticket, 0, 1 + key);
+            assertEquals((float) key, value(20));
+            assertTrue(value(23) < 0 || value(23) > 1);
+            assertEquals(0f, shaderWeight(0, value(23)));
+            drawFor(900_000_000L);
+            assertEquals(0f, shaderWeight(0, value(23)), "staged target stays frozen");
+            history.finish(ticket);
+            drawFor(2_000_000_000L);
+            assertTrue(history.fading(0), "a regular sun step outlasts the ordinary fade");
+            drawFor(2_100_000_000L);
+            publications.expire(time, history);
+            assertEquals(255, publications.validity(0), "retiring old origins cannot create a pending cell");
+        }
+    }
+
+    @Test void reverseSunStepRestartsFromDisplayedLightWithoutOvershoot() {
+        publish(1);
+        drawFor(2_000_000_000L);
+        var outward = beginSun();
+        publish(outward, 0, 5);
+        float tag = value(23);
+        history.finish(outward);
+        drawFor(2_500_000_000L);
+        float displayed = 1 + 4 * shaderWeight(0, tag);
+        assertTrue(displayed > 1 && displayed < 5);
+        var inward = beginSun();
+        publish(inward, 0, 1);
+        float start = value(20), reversedTag = value(23);
+        assertEquals(Float.float16ToFloat(Float.floatToFloat16(displayed)), start);
+        assertNotEquals(tag, reversedTag);
+        assertEquals(0f, shaderWeight(0, reversedTag));
+        history.finish(inward);
+        float previous = start;
+        for (int i = 0; i < 70; i++) {
+            frame(100_000_000L);
+            float w = shaderWeight(0, reversedTag);
+            float shown = (1 - w) * start + w;
+            assertTrue(shown >= 1 && shown <= previous);
+            previous = shown;
+        }
+        assertEquals(1f, previous);
+        assertEquals(255, history.progressCode(0));
+    }
+
+    @Test void removalMasksBothSunEndpointsAndReopeningRequiresAnActuallyBlackReceiver() {
+        publish(3);
+        drawFor(2_000_000_000L);
+        var falling = beginSun();
+        publish(falling, 0, 0);
+        history.finish(falling);
+        drawFor(1_000_000_000L);
+        assertFalse(history.ordinaryTransition(), "both sun endpoints use the same geometry and emitters");
+        assertTrue(history.mayShowLight(0), "a black target still has a bright previous endpoint");
+        var region = new java.util.BitSet();
+        region.set(0);
+        publications.geometryEdited(falling.domain(), new java.util.BitSet());
+        var edit = publications.solve(false);
+        assertTrue(publications.beginReopening(edit, region, 6, history).isEmpty());
+        history.begin(edit, true);
+        history.confirm(0);
+        history.finish(edit);
+        assertTrue(history.ordinaryTransition(), "an intervening selective edit invalidates the old sun proof");
+
+        publications.sourceRemoved(time, edit.domain(), region);
+        var mask = ByteBuffer.allocate(SIZE * SIZE * SIZE);
+        assertTrue(publications.writeMask(mask, history));
+        assertEquals(1, mask.get(0));
+        assertFalse(history.fading(0));
+        assertTrue(history.fading(1), "neighbor outside the source flood keeps its visible light");
+        publications.invalidate(false);
+        assertTrue(publications.writeMask(mask.clear(), history));
+        assertEquals(0, mask.get(1));
+        assertFalse(history.transitioning());
+    }
+
+    @Test void twoBlackSunEndpointsPermitEarlyReopeningEvenWhileTheVisibilityClassChanges() {
+        publish(0);
+        drawFor(2_000_000_000L);
+        var sun = beginSun();
+        var data = new short[SIZE * 6 * DiffuseField.LAYERS * 4];
+        for (int x = 0; x < SIZE; x++) data[x * 6 * DiffuseField.LAYERS * 4 + 3] = Float.floatToFloat16(3);
+        var band = new DiffuseField.Band(0, 0, 6, data);
+        publications.publish(sun, 0, 0, 6, time, band::lit, (offset, x, y, width) ->
+            history.pack(band, offset, y * SIZE + x, width, publications,
+                ShortBuffer.allocate(width * 6 * GiDisplayHistory.LAYERS * 4)));
+        history.finish(sun);
+        drawFor(500_000_000L);
+        assertTrue(history.fading(0));
+        assertFalse(history.mayShowLight(0));
+        var region = new java.util.BitSet();
+        region.set(0);
+        publications.geometryEdited(sun.domain(), new java.util.BitSet());
+        var open = publications.solve(false);
+        assertEquals(region, publications.beginReopening(open, region, 6, history));
+    }
+
+    @Test void aColdPassAndAnUnsettledOrdinaryReceiverKeepTheOrdinaryClock() {
+        var cold = publications.solve(false);
+        history.begin(cold, false, true);
+        publish(cold, 0, 1);
+        frame(300_000_000L);
+        assertEquals(0f, value(23), "cold history retains its coarse endpoint");
+        assertTrue(weight() > 0 && weight() <= .09f);
+        var sun = beginSun();
+        publish(sun, 0, 2);
+        float previousCoverage = value(23);
+        assertTrue(previousCoverage > 0 && previousCoverage <= 1f);
+        history.finish(sun);
+        drawFor(1_500_000_000L);
+        assertEquals(weight(), shaderWeight(0, previousCoverage));
+        assertEquals(.81f, weight(), 1f / 252);
+        drawFor(400_000_000L);
+        assertEquals(255, history.progressCode(0));
+    }
+
+    @Test void anAbandonedSunTargetCanResumeAnOrdinaryFadeWithoutAnotherUpload() {
+        publish(1);
+        drawFor(2_000_000_000L);
+        var abandoned = beginSun();
+        publish(abandoned, 0, 4);
+        float tag = value(23);
+        assertTrue(tag < 0 || tag > 1);
+        publications.geometryEdited(abandoned.domain(), new java.util.BitSet());
+        var edit = publications.solve(false);
+        history.begin(edit, true);
+        var values = new short[SIZE * 6 * DiffuseField.LAYERS * 4];
+        for (int x = 0; x < SIZE; x++) {
+            int base = x * 6 * DiffuseField.LAYERS * 4;
+            values[base] = Float.floatToFloat16(4);
+            values[base + 3] = Float.floatToFloat16(1);
+        }
+        var row = new DiffuseField.Band(0, 0, 6, values, new java.util.BitSet());
+        var submission = new GiSparseTransfers(edit, java.util.List.of(row)).drain(publications, time, history,
+            (b, offset, x, y, width) -> fail("certified endpoints require no upload"), b -> {});
+        assertEquals(0, submission.writes());
+        history.finish(abandoned);
+        frame(111_111_111L);
+        assertEquals(0, shaderWeight(0, tag));
+        history.finish(edit);
+        drawFor(900_000_000L);
+        assertEquals(weight(), shaderWeight(0, tag));
+        assertEquals(.486f, shaderWeight(0, tag), 1f / 252);
+        drawFor(1_000_000_000L);
+        assertEquals(255, history.progressCode(0));
+    }
 }

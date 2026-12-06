@@ -103,7 +103,7 @@ public final class GiTerrain extends RenderPipeline {
     private static final Map<BlockPos, GiScene.Edit> EDITS = new HashMap<>();
     private static final Set<Long> EDIT_HEIGHTS = new HashSet<>();
     private static boolean chunkLost;
-    private static Ticket fullySubmitted;
+    private static Ticket fullySubmitted, sunPredecessor;
     private static BitSet lastEditMask, lastReopening;
     private static CompletableFuture<Update> pending;
     private static Update submitting;
@@ -118,6 +118,7 @@ public final class GiTerrain extends RenderPipeline {
     private static boolean loggedPipeline;
     private static boolean complete, prepared;
     private static CelestialGiKey celestialKey = new CelestialGiKey();
+    private static int sourceTime = -1, sourceRain, sourceThunder;
     private static final VisibleFaceMeter METER = new VisibleFaceMeter();
     private static final Matrix4f CLIP_TO_WORLD = new Matrix4f();
     private static final Vector4f RAY = new Vector4f();
@@ -372,8 +373,15 @@ public final class GiTerrain extends RenderPipeline {
         // Check the original ticket while it still addresses its previous domain.
         // The source flood uses that geometry and intersects the receivers with the new domain.
         boolean settledSource = removal && fullySubmitted != null && PUBLICATION.fresh(fullySubmitted, now)
-            && !history.transitioning() && solverScene != null && solverScene.sameCapture(scene)
+            && !history.ordinaryTransition() && solverScene != null && solverScene.sameCapture(scene)
             && solverScene.heldLights().equals(scene.heldLights());
+        if (changedSun || reset || recenter || changedScene || changedEmitters || visibilityChanged || removal) {
+            boolean pure = changedSun && !reset && !recenter && !changedScene && !changedEmitters
+                && !visibilityChanged && !removal
+                && GiDisplayHistory.singleSunStep(sourceTime, celestialKey.timeBin(),
+                    sourceRain == celestialKey.rainBin() && sourceThunder == celestialKey.thunderBin());
+            sunPredecessor = pure && PUBLICATION.soleSourceChange(solverTicket) ? solverTicket : null;
+        }
         if (recenter) {
             revokeMeter();
             PUBLICATION.domain(next);
@@ -429,6 +437,11 @@ public final class GiTerrain extends RenderPipeline {
         world = level;
         domain = next;
         sun = nextSun;
+        if (changedSun || reset) {
+            sourceTime = celestialKey.timeBin();
+            sourceRain = celestialKey.rainBin();
+            sourceThunder = celestialKey.thunderBin();
+        }
         quality = nextQuality;
         scene = nextScene;
         chunkLost = false;
@@ -557,7 +570,14 @@ public final class GiTerrain extends RenderPipeline {
             }
         }
 
-        if (trace != null) trace.complete = complete;
+        if (trace != null) {
+            trace.complete = complete;
+            trace.changing = history.transitioning();
+            for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) {
+                trace.tags[g] = history.sunTag(g);
+                trace.weights[g] = history.sunWeight(g);
+            }
+        }
         prepared = true;
     }
 
@@ -569,12 +589,14 @@ public final class GiTerrain extends RenderPipeline {
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(32 + CelestialUniforms.PRIMARY_BYTES);
+            var bytes = stack.malloc(64 + CelestialUniforms.PRIMARY_BYTES);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
                 .putFloat((float) (camera.pos.z - domain.z())).putFloat(history.shaderPhase());
             int atlasOrigin = (domain.x() & 31) | (domain.y() & 31) << 5 | (domain.z() & 31) << 10;
             bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(atlasOrigin).putInt(skylitCamera ? 1 : 0);
             CelestialUniforms.primary(bytes, ViewCelestial.state(), ViewCelestial.gain());
+            for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) bytes.putFloat(history.sunTag(g));
+            for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) bytes.putFloat(history.sunWeight(g));
             bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
                 GpuBuffer.USAGE_UNIFORM);
@@ -602,7 +624,11 @@ public final class GiTerrain extends RenderPipeline {
                         ticket.visibility(), early.cardinality());
                 }
             }
-            history.begin(ticket, workerPasses == PublicationPasses.WARM || workerPasses == PublicationPasses.REOPEN);
+            boolean solar = workerPasses == PublicationPasses.WARM && priorTicket != null
+                && priorTicket == sunPredecessor && priorTicket == fullySubmitted && !ticket.selective()
+                && priorTicket.visibility() == ticket.visibility() && priorTicket.source() + 1 == ticket.source()
+                && priorTicket.domain().equals(ticket.domain());
+            history.begin(ticket, workerPasses != PublicationPasses.COLD, solar);
             complete = false;
             revokeMeter();
             captured.rememberColumns(CAPTURED_COLUMNS);

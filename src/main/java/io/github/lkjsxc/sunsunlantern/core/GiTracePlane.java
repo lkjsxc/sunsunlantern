@@ -26,7 +26,23 @@ public final class GiTracePlane {
 
     private static final int HISTORY = 4 * DiffuseField.LAYERS;
     private static final int FACE_WORDS = HISTORY + 4;
+    private final float[] sunTags = new float[GiDisplayHistory.SUN_GROUPS], sunWeights = sunTags.clone();
     private final int size, worldY;
+
+    public void sunRelease(float[] tags, float[] weights) {
+        System.arraycopy(tags, 0, sunTags, 0, sunTags.length);
+        System.arraycopy(weights, 0, sunWeights, 0, sunWeights.length);
+    }
+
+    private float weight(int at, int code, float phase) {
+        if (code == 2) {
+            float tag = channel(at + HISTORY + 3);
+            if (tag < 0 || tag > 1) for (int g = 0; g < sunTags.length; g++) {
+                if (tag == sunTags[g]) return sunWeights[g];
+            }
+        }
+        return GiDisplayHistory.weight(code, phase);
+    }
     private final byte[] validity;
     private final short[] faces;
 
@@ -74,6 +90,11 @@ public final class GiTracePlane {
         return Float.float16ToFloat(faces[at]);
     }
 
+    private float priorCoverage(int at) {
+        float encoded = channel(at + HISTORY + 3);
+        return encoded < 0 || encoded > 1 ? 1 : encoded;
+    }
+
     private float luminance(int at) {
         return luminance(channel(at), channel(at + 1), channel(at + 2));
     }
@@ -96,9 +117,9 @@ public final class GiTracePlane {
         boolean acceptsTarget = faces[at + 3] == visibility;
         if (target) return acceptsTarget ? new Neighbor(targetY, 1) : Neighbor.NONE;
 
-        float w = GiDisplayHistory.weight(code, phase);
+        float w = weight(at, code, phase);
         float priorY = luminance(at + HISTORY);
-        float a = faces[at + 7] == visibility ? (1 - w) * channel(at + HISTORY + 3) : 0;
+        float a = faces[at + 7] == visibility ? (1 - w) * priorCoverage(at) : 0;
         float b = acceptsTarget ? w : 0;
         float eligible = a + b;
         return eligible > 0 ? new Neighbor((a * priorY + b * targetY) / eligible, eligible) : Neighbor.NONE;
@@ -135,8 +156,8 @@ public final class GiTracePlane {
         int at = slot * FACE_WORDS;
         if (channel(at + 3) < 1) return Sample.empty(State.absent);
 
-        float w = GiDisplayHistory.weight(valid, phase);
-        float oldWeight = (1 - w) * channel(at + HISTORY + 3);
+        float w = weight(at, valid, phase);
+        float oldWeight = (1 - w) * priorCoverage(at);
         float k = oldWeight + w;
         float normalization = Math.max(0.000001f, k);
         float oldLight = channel(at + 7) > 0 ? oldWeight : 0;
