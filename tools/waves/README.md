@@ -23,3 +23,20 @@ The first and last changes can occur in the same row or frame. Treat tied ranks 
 `PublicationProbe.java` optionally isolates worker publication in a loader-independent, two-material half-roof scene. Compile it on JDK 25 with the production core package. It records half-float top-face center luminance at accepted upload spans on cold join and a single source bin change. One unit in its CSV is a deterministic bounded worker advance. The Fast and Full clocks count 2,000 and 4,000 units of work respectively per advance; the production eight-band cap still applies. This test has no renderer, real-time frame clock, coarse lighting, texture albedo, or exposure. Use the Minecraft runs above for frame budgets, movement and visual conclusions.
 
 The sealed room also contains short grass at (6,161,6), one block away from a bare grass witness. The unchanged camera sees both. The early and settled screenshots after lamp removal and closure support independent pixel checks on plants and floor; atlas zeros alone only certify the transferred light. Use a matching registered material mask if reporting a plant-only crop.
+
+## Directional subcell worker control
+
+Compile `SunDetailProbe.java` with the loader-independent core from each revision
+on JDK 25. Run the unchanged baseline with argument `center` and the candidate
+with `detail`. It uses the same half-roof geometry as `PublicationProbe`, fixes
+the detail camera at (8,164,8), and advances 36 source bins from tick 4800 through
+9120. It runs two warmups and two measured takes in each tier. The baseline does
+not need to implement the new detail API.
+
+Compare `transport_sha256` by tier, take and key. It covers the entire final
+five-layer endpoint, replacing only the new +11 alpha with zero; all other bytes
+must agree. `encoded_bytes` counts worker bands, not renderer uploads. The
+worker timing excludes digesting and cache-memory accounting. Edge columns count
+lit subcells at (6,160,7) and (12,160,7), so they distinguish thirds from the old
+whole-face step without claiming a rendered appearance. Run the registered game
+plans for displayed transitions, actual upload writes, frame times and seams.

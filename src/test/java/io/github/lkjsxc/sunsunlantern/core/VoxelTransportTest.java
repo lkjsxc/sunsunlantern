@@ -3,6 +3,8 @@ package io.github.lkjsxc.sunsunlantern.core;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.VoxelReference.Face;
@@ -184,6 +186,208 @@ final class VoxelTransportTest {
         };
         assertEquals(VoxelTransport.OCCLUDED, ray.cast(scene, 0.5, 0.5, 0.5, 1, 0, 1, 2, false));
         assertEquals(VoxelTransport.OCCLUDED, ray.cast(scene, 0.5, 0.5, 1.5, 1, 0, 0, 4, true));
+    }
+
+    private static final Domain DETAIL_DOMAIN = new Domain(-2, -1, -2, 6);
+
+    private static Scene roof(int blocker, int top, int receiver) {
+        return new Scene() {
+            public int cell(int x, int y, int z) {
+                return y == 0 ? receiver : y == top && x < 1 ? blocker : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return y > (x < 1 ? top : 0); }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+    }
+
+    private static Sun detailBeam(double slope) {
+        double y = 1 / Math.sqrt(1 + slope * slope);
+        return new Sun(slope * y, y, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+    }
+
+    private static short[] finishImage(DiffuseField field, Domain bounds, boolean oneQuantum) {
+        int stride = 6 * DiffuseField.LAYERS * 4;
+        short[] image = new short[bounds.size() * bounds.size() * bounds.size() * stride];
+        while (!field.complete()) {
+            long rays = field.visibilityRays() + field.primaryRays();
+            var bands = field.advance(oneQuantum ? 0 : 10_000_000);
+            if (oneQuantum) assertTrue(field.visibilityRays() + field.primaryRays() - rays <= 1,
+                "a subcell keeps the one-ray cooperative deadline");
+            for (var band : bands) {
+                int row = (band.y() * bounds.size() + band.z()) * bounds.size() * stride;
+                System.arraycopy(band.texels(), 0, image, row, band.texels().length);
+            }
+        }
+        return image;
+    }
+
+    private static int imageFace(Domain bounds, int x, int y, int z, int normal) {
+        return bounds.face(x, y, z, normal) * DiffuseField.LAYERS * 4;
+    }
+
+    private static int detailWord(short[] image, Domain bounds, int x, int y, int z, int normal) {
+        return (int) Float.float16ToFloat(image[imageFace(bounds, x, y, z, normal) + 11]);
+    }
+
+    private static void sameTransport(short[] center, short[] detail) {
+        assertEquals(center.length, detail.length);
+        for (int word = 0; word < center.length; word++) {
+            if (word % (DiffuseField.LAYERS * 4) != 11) assertEquals(center[word], detail[word], "worker word " + word);
+        }
+    }
+
+    @Test void thirdsOfABlockHaveBinaryEndpointsAndPreserveEveryTransportChannel() {
+        Scene scene = roof(VoxelTransport.DIFFUSE | 0xffffff, 3, VoxelTransport.DIFFUSE | 0x808080);
+        for (Quality quality : Quality.values()) {
+            int lastCount = 0, changes = 0;
+            for (int step = 0; step <= 18; step++) {
+                Sun light = detailBeam(step * .03);
+                var center = new DiffuseField(scene, DETAIL_DOMAIN, light, quality);
+                var detailed = new DiffuseField(scene, DETAIL_DOMAIN, light, quality);
+                detailed.sunDetail(0, 1, 0, step % SunDetail.KEYS);
+                short[] before = finishImage(center, DETAIL_DOMAIN, false);
+                short[] after = finishImage(detailed, DETAIL_DOMAIN, false);
+                sameTransport(before, after);
+                for (int y = -1; y < 5; y++) for (int z = -2; z < 4; z++) for (int x = -2; x < 4; x++) {
+                    for (int face = 0; face < 6; face++) assertArrayEquals(center.incident(x, y, z, face), detailed.incident(x, y, z, face));
+                }
+                int at = imageFace(DETAIL_DOMAIN, 0, 0, 0, 1);
+                boolean centerLit = Float.float16ToFloat(after[at + 3]) >= 3;
+                int word = detailWord(after, DETAIL_DOMAIN, 0, 0, 0, 1);
+                int mask = word == 0 ? (centerLit ? SunDetail.MASK : 0) : word & SunDetail.MASK;
+                assertEquals(centerLit ? 1 : 0, mask >> SunDetail.CENTER & 1);
+                int count = Integer.bitCount(mask);
+                assertTrue(count == lastCount || count == lastCount + 3, "a straight edge advances one third at a time");
+                if (count != lastCount) changes++;
+                lastCount = count;
+                double exactEdge = Math.clamp(1 - (3 - VoxelTransport.point(0, 1)) * step * .03, 0, 1);
+                assertTrue(Math.abs(exactEdge - (1 - count / 9.0)) <= 1.0 / 6 + 1e-6);
+                float beam = SunDetail.beam(light, 1, 0);
+                for (int sample = 0; sample < 9; sample++) {
+                    float shown = Float.float16ToFloat(after[at + 4]) + SunDetail.difference(word, sample) * beam;
+                    assertEquals((mask >> sample & 1) * beam, shown, .0005f, "settled subcells are lit or shaded");
+                }
+            }
+            assertEquals(9, lastCount);
+            assertEquals(3, changes, "edge crossing spans multiple keys");
+        }
+    }
+
+    @Test void detailWordsAndNearestSamplesAreExactInHalfFloat() {
+        for (int key = 0; key < SunDetail.KEYS; key++) for (int mask = 1; mask < 511; mask++) {
+            int word = SunDetail.word(mask, key);
+            assertTrue(word > 0 && word < 2048);
+            assertEquals(word, Float.float16ToFloat(Float.floatToFloat16(word)));
+            assertEquals(key, SunDetail.key(word));
+            assertEquals(0, SunDetail.difference(word, SunDetail.CENTER));
+        }
+        assertEquals(0, SunDetail.word(0, 3));
+        assertEquals(0, SunDetail.word(511, 3));
+        for (int v = 0; v < 3; v++) for (int u = 0; u < 3; u++) {
+            assertEquals(v * 3 + u, SunDetail.sample((u + .5) / 3, (v + .5) / 3));
+        }
+    }
+
+    @Test void partialMediumInsetAndUnknownBlockersCannotCreateDetailStrips() {
+        for (Quality quality : Quality.values()) for (int blocker : new int[]{VoxelTransport.BLOCKER, VoxelTransport.INSET_TOP, VoxelTransport.UNKNOWN}) {
+            for (double slope : new double[]{.2, .3}) {
+                Scene scene = roof(blocker, 3, VoxelTransport.DIFFUSE | 0xffffff);
+                var field = new DiffuseField(scene, DETAIL_DOMAIN, detailBeam(slope), quality);
+                field.sunDetail(0, 1, 0, 3);
+                short[] image = finishImage(field, DETAIL_DOMAIN, false);
+                assertEquals(0, detailWord(image, DETAIL_DOMAIN, 0, 0, 0, 1), "partial-only edges copy the center bit");
+            }
+        }
+        Scene inset = roof(VoxelTransport.DIFFUSE | 0xffffff, 3, VoxelTransport.INSET_TOP);
+        var field = new DiffuseField(inset, DETAIL_DOMAIN, detailBeam(.3), Quality.FULL);
+        field.sunDetail(0, 1, 0, 2);
+        short[] image = finishImage(field, DETAIL_DOMAIN, false);
+        assertEquals(0, detailWord(image, DETAIL_DOMAIN, 0, 0, 0, 1));
+        assertEquals(Float.floatToFloat16(1), image[imageFace(DETAIL_DOMAIN, 0, 0, 0, 1) + 19]);
+    }
+
+    @Test void detailCubeIsInclusiveClippedAndFrozenUntilANewTicket() {
+        Scene scene = roof(VoxelTransport.DIFFUSE | 0xffffff, 3, VoxelTransport.DIFFUSE | 0xffffff);
+        for (Quality quality : Quality.values()) {
+            var field = new DiffuseField(scene, DETAIL_DOMAIN, detailBeam(.3), quality);
+            int radius = quality == Quality.FAST ? 8 : 12;
+            field.sunDetail(-radius, -radius, -radius, 0);
+            short[] image = finishImage(field, DETAIL_DOMAIN, false);
+            assertTrue(detailWord(image, DETAIL_DOMAIN, 0, 0, 0, 1) != 0, "three-axis Chebyshev boundary is included");
+            assertEquals(0, detailWord(image, DETAIL_DOMAIN, 0, 0, 1, 1), "outside in one tangent");
+            assertThrows(IllegalStateException.class, () -> field.sunDetail(0, 0, 0, 0));
+            field.restart(scene, detailBeam(.3), DirtyRegions.empty());
+            field.sunDetail(-radius - 1, 0, 0, 1);
+            image = finishImage(field, DETAIL_DOMAIN, false);
+            assertEquals(0, detailWord(image, DETAIL_DOMAIN, 0, 0, 0, 1), "next ticket clears departing detail");
+            var fresh = new DiffuseField(scene, DETAIL_DOMAIN, detailBeam(.3), quality);
+            sameTransport(finishImage(fresh, DETAIL_DOMAIN, false), image);
+        }
+    }
+
+    @Test void unchangedMixedMaskIsRepublishedWithEachNewSunIndex() {
+        Scene scene = roof(VoxelTransport.DIFFUSE | 0xffffff, 3, VoxelTransport.DIFFUSE | 0xffffff);
+        for (Quality quality : Quality.values()) {
+            var field = new DiffuseField(scene, DETAIL_DOMAIN, detailBeam(.3), quality);
+            field.sunDetail(0, 1, 0, 0);
+            short[] before = finishImage(field, DETAIL_DOMAIN, false);
+            long gathers = field.gatheredFaces();
+            field.restart(scene, detailBeam(.3), DirtyRegions.empty());
+            field.sunDetail(0, 1, 0, 3);
+            field.restrictEditOutput(new java.util.BitSet());
+            boolean received = false;
+            while (!field.complete()) for (var band : field.advanceSparse(10_000_000, DiffuseField.PublicationPasses.WARM)) {
+                if (band.y() != 1 || band.z() != 2) continue;
+                assertTrue(band.requiresUpload(2));
+                int offset = (2 * 6 + 1) * DiffuseField.LAYERS * 4;
+                int word = (int) Float.float16ToFloat(band.texels()[offset + 11]);
+                assertEquals(3, SunDetail.key(word));
+                assertEquals(detailWord(before, DETAIL_DOMAIN, 0, 0, 0, 1) & 511, word & 511);
+                received = true;
+            }
+            assertTrue(received);
+            assertEquals(gathers, field.gatheredFaces(), "mask/index changes do not invalidate any bounce");
+        }
+    }
+
+    @Test void footprintShortcutsUniformFacesAndResumesMixedRaysOneAtATime() {
+        Scene open = new Scene() {
+            public int cell(int x, int y, int z) { return y == 0 ? VoxelTransport.DIFFUSE | 0xffffff : VoxelTransport.AIR; }
+            public boolean openSky(int x, int y, int z) { return y > 0; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        for (Quality quality : Quality.values()) {
+            var field = new DiffuseField(open, DETAIL_DOMAIN, detailBeam(0), quality);
+            field.sunDetail(0, 0, 0, 0);
+            finishImage(field, DETAIL_DOMAIN, false);
+            assertTrue(field.sunDetailCertified() > 0);
+            assertEquals(0, field.sunDetailRays());
+            Scene distant = roof(VoxelTransport.DIFFUSE | 0xffffff, 30, VoxelTransport.DIFFUSE | 0xffffff);
+            field = new DiffuseField(distant, DETAIL_DOMAIN, detailBeam(.02), quality);
+            field.sunDetail(0, 0, 0, 1);
+            short[] image = finishImage(field, DETAIL_DOMAIN, true);
+            assertTrue(detailWord(image, DETAIL_DOMAIN, 0, 0, 0, 1) != 0, "sun detail can reach beyond donor dependency bounds");
+            assertTrue(field.sunDetailRays() > 0);
+            field = new DiffuseField(distant, DETAIL_DOMAIN, DARK, quality);
+            field.sunDetail(0, 0, 0, 2);
+            finishImage(field, DETAIL_DOMAIN, false);
+            assertEquals(0, field.sunDetailRays());
+        }
+    }
+
+    @Test void rayClassifiesFullCubeSideContactsWithoutChangingTransport() {
+        var ray = new VoxelTransport.Ray();
+        for (int material : new int[]{VoxelTransport.DIFFUSE | 0xffffff, VoxelTransport.BLOCKER, VoxelTransport.INSET_TOP, VoxelTransport.UNKNOWN}) {
+            Scene scene = new Scene() {
+                public int cell(int x, int y, int z) { return x == 1 && z == 0 ? material : VoxelTransport.AIR; }
+                public boolean openSky(int x, int y, int z) { return false; }
+                public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+            };
+            assertEquals(VoxelTransport.OCCLUDED, ray.cast(scene, .5, .5, .5, 1, 0, 1, 2, true));
+            assertEquals(VoxelTransport.diffuse(material), ray.fullCubeHit);
+            ray.cast(scene, .5, .5, 1.5, 0, 1, 0, 2, true);
+            assertFalse(ray.fullCubeHit, "per-ray classification resets on the next exit");
+        }
     }
 
     private static DiffuseField solve(Rooms room, Sun sun) {
@@ -380,4 +584,80 @@ final class VoxelTransportTest {
             return volume;
         }
     }
+    @Test void directionalDetailKeepsTheRangeCutoffContactGuard() {
+        Scene wall = new Scene() {
+            public int cell(int x, int y, int z) {
+                return x >= 2 || x == 0 && y == 0 && z == 0 ? VoxelTransport.DIFFUSE | 0xffffff : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return true; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        double dx = .9999 / (56 + 2e-11), dy = 55.5 / (56 - 2e-11);
+        Sun light = new Sun(dx, dy, Math.sqrt(1 - dx * dx - dy * dy), 1, 1, 1, 1, 0, 0, 0, 0);
+        var domain = new Domain(0, 0, 0, 1);
+        for (Quality quality : Quality.values()) {
+            var field = new DiffuseField(wall, domain, light, quality);
+            field.sunDetail(0, 0, 0, 0);
+            short[] image = finishImage(field, domain, true);
+            int word = detailWord(image, domain, 0, 0, 0, 5);
+            assertEquals(365, word, "the two off-center Y rows clear the conservative center contact");
+            assertEquals(0, field.incident(0, 0, 0, 5)[0]);
+            var center = new DiffuseField(wall, domain, light, quality);
+            sameTransport(finishImage(center, domain, false), image);
+        }
+    }
+
+    @Test void detailUsesTheSameTangentOrderOnWallsAndNegativeWorldCoordinates() {
+        var domain = new Domain(-5, -5, -5, 9);
+        for (int normal = 1; normal < 6; normal++) {
+            final int face = normal;
+            int axis = face < 2 ? 1 : face < 4 ? 2 : 0;
+            int sign = (face & 1) == 0 ? -1 : 1;
+            Scene rotated = new Scene() {
+                public int cell(int x, int y, int z) {
+                    int h = sign * ((axis == 0 ? x : axis == 1 ? y : z) + 1);
+                    int u = (axis == 0 ? y : x) + 1;
+                    return h == 0 || h == 3 && u < 1 ? VoxelTransport.DIFFUSE | 0xffffff : VoxelTransport.AIR;
+                }
+                public boolean openSky(int x, int y, int z) { return cell(x, y, z) == VoxelTransport.AIR; }
+                public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+            };
+            double length = Math.sqrt(1.1), u = .3 / length, v = .1 / length, h = sign / length;
+            Sun light = axis == 0 ? new Sun(h, u, v, 1) : axis == 1 ? new Sun(u, h, v, 1) : new Sun(u, v, h, 1);
+            for (Quality quality : Quality.values()) {
+                var field = new DiffuseField(rotated, domain, light, quality);
+                field.sunDetail(-1, -1, -1, 2);
+                short[] image = finishImage(field, domain, false);
+                assertEquals(438, detailWord(image, domain, -1, -1, -1, face) & 511, "face " + face);
+                assertEquals(0, detailWord(image, domain, -1, -1, -1, face ^ 1), "away-facing normal");
+            }
+        }
+    }
+
+    @Test void certifiedSkyExitsStayClearAndDirtyGeometryResetsTheFootprintCache() {
+        int[] cutoff = {99};
+        Scene scene = new Scene() {
+            public int cell(int x, int y, int z) {
+                if (y >= 4) return VoxelTransport.UNKNOWN;
+                return y == 0 || y == 3 && x < cutoff[0] ? VoxelTransport.DIFFUSE | 0xffffff : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return y > (x < cutoff[0] ? 3 : 0); }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        for (Quality quality : Quality.values()) {
+            cutoff[0] = 99;
+            var field = new DiffuseField(scene, DETAIL_DOMAIN, detailBeam(.2), quality);
+            field.sunDetail(0, 0, 0, 0);
+            assertEquals(0, detailWord(finishImage(field, DETAIL_DOMAIN, false), DETAIL_DOMAIN, 0, 0, 0, 1));
+            cutoff[0] = 1;
+            field.restart(scene, detailBeam(.2), DirtyRegions.all());
+            field.sunDetail(0, 0, 0, 1);
+            short[] image = finishImage(field, DETAIL_DOMAIN, false);
+            assertEquals(292, detailWord(image, DETAIL_DOMAIN, 0, 0, 0, 1) & 511,
+                "the clear offset lanes exit UNKNOWN only through certified open sky");
+            var fresh = new DiffuseField(scene, DETAIL_DOMAIN, detailBeam(.2), quality);
+            sameTransport(finishImage(fresh, DETAIL_DOMAIN, false), image);
+        }
+    }
+
 }

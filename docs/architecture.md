@@ -438,6 +438,60 @@ parameters and independently samples whole diffuse paths. Its command-line
 entry point emits component RGB, convergence and the alpha.24 skylight and
 chroma encodings for the fixture.
 
+### Near-field directional visibility detail
+
+The transport center remains one sample per face. Full diffuse receivers facing the
+primary beam also carry a shading-only 3 × 3 binary visibility mask within a
+Chebyshev cube around the camera block captured at ticket issue: radius 8 in Fast,
+12 in Full, clipped to the domain. Each additional lane starts at a subcell center
+(one third of a block from the center along either tangent), uses the same
+56-block conservative ray, and yields before another ray. The old center ray is
+bit 4. A cached footprint certificate skips the other eight rays when translating
+the center cannot change visibility. Geometry changes invalidate that certificate;
+a range-limit tie on the normal slab cannot use it. Partial, inset, medium and
+uncertified unknown blockers copy the center result. An unsupported blocked center
+has no detail. Certified exits to open sky retain the existing ray's sky result.
+
+These directional rays retrace on every ticket, like the original primary ray.
+They do not attach the shorter 12/18-block donor dependency recorder. Neither
+mask bits nor their Sun index affect primary RGB, visibility class, donor links,
+first bounce, or higher bounce. The first-bounce texel's unused alpha holds nine
+bits and a two-bit Sun index; only mixed masks are stored, and zero means no detail.
+All words are integers below 2048, exactly representable in RGBA16F. The atlas
+keeps its six texels per face and its existing dimensions.
+
+The renderer retains four immutable transport Suns in 128 uniform bytes, separate
+from the four release-clock groups. A fragment selects its nearest subcell using
+world Y/Z for X faces, X/Z for Y faces, and X/Y for Z faces. After baseline spatial
+filtering it adds (selected bit minus center bit) times that retained Sun's
+unshadowed face beam. Crossed plants use the supporting upward face and world X/Z;
+inset tops use the same indexing, with no detail word on an inset-only receiver.
+Direct and source inspections include this correction; bounce inspections do not.
+Pending, absent, revoked, coarse and far-LOD routes keep their existing early exits.
+
+The previous mask occupies the higher-bounce texel's spare alpha in the packed
+display history. Mask-only changes join the existing staging/release clock. Each
+endpoint receives its own correction before temporal blending. An interrupted
+transition retains the nearer endpoint's binary word while the center RGB follows
+the existing displayed-light reconstruction. The cube changes only with a new
+ticket and its ordinary release; there is no extra spatial blend around the cube.
+
+A Sun index stays reserved while either drawable endpoint references it. If all
+four indices are occupied, the renderer clears the retiring words with two-texel
+patches before replacing the uniform, preserving both bounce RGB texels. Only
+mixed faces retain these small CPU patch copies. Reuses and cleared faces/words
+are counted. Expiring a previous source preserves a released current target's Sun
+reference; discarding the receiver releases both. A mixed face with a black center
+still counts as potentially lit for reopening admission.
+
+`GiTracePlane` adds the exact nine-subcell area correction to each endpoint mean;
+center and bounce samples remain unchanged. The trace captures each draw's four
+Suns and retirement patches, and records current/previous words, extra ray counts,
+core/history storage, and key-retirement counts. Final cache-memory accounting has
+its own duration column and is excluded from worker solve time. The matched game
+replay, registered stills and mid-motion frames decide appearance and release cost;
+loader-independent tests alone do not establish those outcomes.
+
 ### Far terrain stages and diffuse detail
 
 With experimental transport enabled, stock, Sodium and DH 3.3.4 shade opaque
@@ -573,5 +627,5 @@ up to 1 − h of the incident light to the average of connected cardinal up-faci
 receivers one voxel lower, matching the directional-beam class. If none are available
 the top uses its own field. In displayed colour, retained and incoming references use
 their admitted phase weights. The source/direct/bounce inspection layers apply the same
-spatial rule to their target components. The incident field still has one sample per exposed face. The texture, tint, distance taper, interpolation,
+spatial rule to their target components. The transport field still has one center sample per exposed face; the near-field sun mask refines only directional visibility. The texture, tint, distance taper, interpolation,
 inspection layers and immediate revocation use the existing near-terrain path.

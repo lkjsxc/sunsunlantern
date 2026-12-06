@@ -6,3 +6,4 @@
 - Keep the owner's reference image private. Lead reviews screenshot comparisons.
 - The fixture author records camera, exposure and repeated material masks for image comparisons. For an edit, the integration reviewer checks initially lit receivers inside and outside its influence on the first completed post-edit render alongside the atlas trace.
 - For a change to sun-key display timing, the fixture author measures from the previous release to the next receiver staging draw. A staged row freezes its prior display before the full ticket releases.
+- History lesson (2026-12-07, owner: Sunsun Lantern integration): expiring a previous source keeps a released target's Sun reference. Reuse tests must check resident GPU mask words, including frozen and selectively confirmed endpoints.

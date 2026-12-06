@@ -274,4 +274,69 @@ final class GiTracePlaneTest {
         // The intervening cardinal faces are revoked or unknown.
         assertEquals(0, at(-1, -1).meanY());
     }
+
+    private void setDetail(int x, int z, int targetWord, int oldWord, float center) {
+        short[] layers = new short[8];
+        for (int c = 0; c < 3; c++) {
+            layers[c] = Float.floatToFloat16(.25f * center);
+            layers[4 + c] = Float.floatToFloat16(.125f * center);
+        }
+        layers[3] = Float.floatToFloat16(targetWord);
+        layers[7] = Float.floatToFloat16(oldWord);
+        int cell = ((SIZE - 1) * SIZE + Math.floorMod(z, SIZE)) * SIZE + Math.floorMod(x, SIZE);
+        plane.detailPatch(cell * 6 + 1, layers);
+    }
+
+    @Test void nearestSubcellAreaMeanUsesEachRetainedSunAndNeverChangesCenterOrBounce() {
+        var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+        suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
+        suns[1] = new VoxelTransport.Sun(0, 1, 0, 1, 2, 2, 2);
+        plane.detailSuns(suns);
+        suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 100, 100, 100);
+        upload(-1, -1, 3, 3, 3, 1, 1);
+        valid(-1, -1, 255);
+        var baseline = at(-1, -1);
+        setDetail(-1, -1, SunDetail.word(438, 0), SunDetail.word(292, 1), 3);
+        var settled = at(-1, -1);
+        assertEquals(3 - 1f / 3, settled.targetMeanY(), 1e-6);
+        assertEquals(settled.targetMeanY(), settled.localMeanY(), 1e-6);
+        assertEquals(baseline.centerY(), settled.centerY());
+        assertEquals(baseline.red(), settled.red());
+        assertEquals(baseline.bounce1Y(), settled.bounce1Y());
+        assertEquals(baseline.bounce2Y(), settled.bounce2Y());
+        valid(-1, -1, 129);
+        var blended = at(-1, -1);
+        float w = blended.transitionWeight();
+        assertEquals(3 + (1 - w) * 2f / 3 - w / 3, blended.localMeanY(), 1e-6);
+        assertEquals(3f, blended.localCenterY());
+        valid(-1, -1, 1);
+        assertEquals(State.revoked, at(-1, -1).state());
+        assertEquals(0, at(-1, -1).meanY());
+        valid(-1, -1, 0);
+        assertEquals(State.pending, at(-1, -1).state());
+        assertTrue(Float.isNaN(at(-1, -1).meanY()));
+        upload(-1, -1, 0, 3, 3, 1);
+        setDetail(-1, -1, SunDetail.word(438, 0), SunDetail.word(292, 1), 3);
+        valid(-1, -1, 255);
+        assertEquals(State.absent, at(-1, -1).state());
+    }
+
+    @Test void physicalMaskRetirementPatchesPreserveTraceBounceAndDropOnlyTheCorrection() {
+        var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+        suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
+        plane.detailSuns(suns);
+        upload(-1, -1, 1, 2, 2, 1);
+        valid(-1, -1, 255);
+        setDetail(-1, -1, SunDetail.word(292, 0), 0, 2);
+        var before = at(-1, -1);
+        assertEquals(2 + 1f / 3, before.meanY(), 1e-6);
+        setDetail(-1, -1, 0, 0, 2);
+        var after = at(-1, -1);
+        assertEquals(2f, after.meanY());
+        assertEquals(before.centerY(), after.centerY());
+        assertEquals(before.bounce1Y(), after.bounce1Y());
+        assertEquals(before.bounce2Y(), after.bounce2Y());
+        assertEquals(0, plane.detailWord(-1, -1, false));
+    }
+
 }

@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
 
@@ -28,6 +29,9 @@ public final class GiTracePlane {
     private static final int FACE_WORDS = HISTORY + 4;
     private final float[] sunTags = new float[GiDisplayHistory.SUN_GROUPS], sunWeights = sunTags.clone();
     private final int size, worldY;
+    private final Sun[] detailSuns = new Sun[SunDetail.KEYS];
+
+    public void detailSuns(Sun[] suns) { System.arraycopy(suns, 0, detailSuns, 0, detailSuns.length); }
 
     public void sunRelease(float[] tags, float[] weights) {
         System.arraycopy(tags, 0, sunTags, 0, sunTags.length);
@@ -71,6 +75,25 @@ public final class GiTracePlane {
     public void radiance(short[] upward, int atlasX, int atlasRow) {
         int offset = (atlasRow % size * size + atlasX) * FACE_WORDS;
         System.arraycopy(upward, 0, faces, offset, upward.length);
+    }
+
+    /** Two-texel retirement patch, submitted before replacing a retained Sun uniform. */
+    public void detailPatch(int face, short[] layers) {
+        if (face % 6 != 1) return;
+        int slot = face / 6, row = slot / size;
+        if (includesRow(row)) System.arraycopy(layers, 0, faces, (row % size * size + slot % size) * FACE_WORDS + 8, 8);
+    }
+
+    public int detailWord(int x, int z, boolean previous) {
+        return (int) channel(slot(x, z) * FACE_WORDS + (previous ? 15 : 11));
+    }
+
+    private float detailMean(int at) {
+        int word = (int) channel(at);
+        if (word == 0) return 0;
+        Sun source = detailSuns[SunDetail.key(word)];
+        return SunDetail.meanDifference(word) * luminance(SunDetail.beam(source, 1, 0),
+            SunDetail.beam(source, 1, 1), SunDetail.beam(source, 1, 2));
     }
 
     public void mask(ByteBuffer fullMask) {
@@ -175,6 +198,11 @@ public final class GiTracePlane {
         } else {
             localMean = mean(domain, x, z, faces[at + 3], local, phase, false);
         }
+        // The center sample and both bounce layers remain exactly the transport values.
+        // Each of nine nearest subcells has area 1/9, independently of base-field filtering.
+        float afterDetail = detailMean(at + 11);
+        targetMean += afterDetail;
+        localMean += (oldLight * detailMean(at + 15) + w * afterDetail) / normalization;
         float bounce1 = luminance(at + 8), bounce2 = luminance(at + 12);
         double lx = x + 0.5 - domain.x(), ly = worldY + 1.0 - domain.y(), lz = z + 0.5 - domain.z();
         double edge = Math.min(Math.min(lx, size - lx), Math.min(Math.min(ly, size - ly), Math.min(lz, size - lz)));

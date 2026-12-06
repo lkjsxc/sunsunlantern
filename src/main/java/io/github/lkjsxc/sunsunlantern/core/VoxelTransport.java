@@ -127,6 +127,8 @@ public final class VoxelTransport {
     static final class Ray {
         int x, y, z, normal;
         long casts;
+        // Classification only: the transport return values and DDA hit order stay unchanged.
+        boolean fullCubeHit;
         SectionDependencies.Recorder dependencies;
         final Primary primary = new Primary();
 
@@ -143,6 +145,7 @@ public final class VoxelTransport {
         int cast(Scene scene, double ox, double oy, double oz,
                  double dx, double dy, double dz, double end, boolean sky) {
             casts++;
+            fullCubeHit = false;
             int cx = (int) Math.floor(ox), cy = (int) Math.floor(oy), cz = (int) Math.floor(oz);
             int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1, sz = dz < 0 ? -1 : 1;
             double tx = dx == 0 ? Double.POSITIVE_INFINITY : (cx + (sx > 0 ? 1 : 0) - ox) / dx;
@@ -150,7 +153,10 @@ public final class VoxelTransport {
             double tz = dz == 0 ? Double.POSITIVE_INFINITY : (cz + (sz > 0 ? 1 : 0) - oz) / dz;
             double ix = 1 / Math.abs(dx), iy = 1 / Math.abs(dy), iz = 1 / Math.abs(dz);
             int material = cell(scene, cx, cy, cz);
-            if (material != AIR) return OCCLUDED;
+            if (material != AIR) {
+                fullCubeHit = diffuse(material);
+                return OCCLUDED;
+            }
             while (true) {
                 double t = Math.min(tx, Math.min(ty, tz));
                 if (t >= end) {
@@ -159,9 +165,12 @@ public final class VoxelTransport {
                 boolean crossX = tx <= t + 1e-10, crossY = ty <= t + 1e-10, crossZ = tz <= t + 1e-10;
                 int mask = (crossX ? 1 : 0) | (crossY ? 2 : 0) | (crossZ ? 4 : 0);
                 for (int side = (mask - 1) & mask; side > 0; side = (side - 1) & mask) {
-                    if (cell(scene, cx + ((side & 1) != 0 ? sx : 0),
-                                   cy + ((side & 2) != 0 ? sy : 0),
-                                   cz + ((side & 4) != 0 ? sz : 0)) != AIR) return OCCLUDED;
+                    int contact = cell(scene, cx + ((side & 1) != 0 ? sx : 0),
+                        cy + ((side & 2) != 0 ? sy : 0), cz + ((side & 4) != 0 ? sz : 0));
+                    if (contact != AIR) {
+                        fullCubeHit = diffuse(contact);
+                        return OCCLUDED;
+                    }
                 }
                 int previousX = cx, previousY = cy, previousZ = cz;
                 if (crossX) { cx += sx; tx += ix; }
@@ -176,6 +185,7 @@ public final class VoxelTransport {
                 y = cy;
                 z = cz;
                 normal = crossX ? (sx > 0 ? 4 : 5) : crossY ? (sy > 0 ? 0 : 1) : (sz > 0 ? 2 : 3);
+                fullCubeHit = diffuse(material);
                 return diffuse(material) ? material : OCCLUDED;
             }
         }

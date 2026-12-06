@@ -3,6 +3,8 @@ layout(location = 6) in vec2 lanternBlockSky;
 layout(location = 7) in vec3 lanternMaterialTint;
 layout(location = 8) in float lanternAuthoredPeak;
 
+struct LanternDetailSun { vec4 direction; vec4 beam; };
+
 layout(std140) uniform LanternGi {
     vec4 GiCameraInDomain;
     ivec4 GiOptions; // domain size, inspection layer, atlas origin, camera skylight flag
@@ -11,6 +13,7 @@ layout(std140) uniform LanternGi {
     vec4 GiSkyLight;
     vec4 GiSunTags;
     vec4 GiSunWeights;
+    LanternDetailSun GiDetailSun[4];
 };
 uniform sampler2D LanternRadiance;
 uniform sampler2D LanternRadianceValid;
@@ -39,6 +42,20 @@ float lanternProgress(float validity, inout float priorCoverage) {
     return (code - 3.0 + GiCameraInDomain.w) / 252.0;
 }
 #endif
+
+// This correction is local and nearest, independent of the center-field spatial filter.
+vec3 lanternSunDetail(float encoded, vec3 world, int face) {
+    int word = int(round(encoded));
+    if (word == 0) return vec3(0.0);
+    vec2 plane = face >= 4 ? world.yz : face >= 2 ? world.xy : world.xz;
+    ivec2 subcell = clamp(ivec2(floor(fract(plane) * 3.0)), ivec2(0), ivec2(2));
+    int bit = subcell.x + 3 * subcell.y;
+    int difference = ((word >> bit) & 1) - ((word >> 4) & 1);
+    LanternDetailSun source = GiDetailSun[word >> 9];
+    float cosine = face < 2 ? source.direction.y : face < 4 ? source.direction.z : source.direction.x;
+    cosine *= (face & 1) == 0 ? -1.0 : 1.0;
+    return float(difference) * max(0.0, cosine) * source.direction.w * source.beam.rgb;
+}
 
 bool lanternGiMatches(float candidate, float owner, bool matchBeamOnly) {
     return matchBeamOnly ? candidate >= 1.0 && (candidate >= 3.0) == (owner >= 3.0) : candidate == owner;
@@ -165,10 +182,12 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     if (!fullFace && !crossed && texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).a > 0.5) {
         lowerWeight = 1.0 - fract(world.y);
     }
+    vec3 detail = lanternSunDetail(texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a, world, face);
     if (GiOptions.y >= 1 && GiOptions.y <= 4) {
         int layer = max(1, GiOptions.y - 1);
         vec3 component = texelFetch(LanternRadiance, texel + ivec2(layer, 0), 0).rgb;
         if (lowerWeight > 0.0) component = lanternInsetHeight(component, incident.a, cell, size, lowerWeight, layer);
+        if (layer == 1) component += detail;
         if (GiOptions.y == 1) component = giToLinear(albedo) * component
             + texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
         return giToDisplay(component);
@@ -188,10 +207,10 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
     vec3 reflectance = giToLinear(albedo);
 #ifdef LANTERN_GI_SETTLED
-    return reflectance * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + emitted;
+    return reflectance * (lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + detail) + emitted;
 #else
     if (validity == 1.0) {
-        return reflectance * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + emitted;
+        return reflectance * (lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + detail) + emitted;
     }
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
     float t = lanternProgress(validity, prior.a);
@@ -209,6 +228,9 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         vec3 after = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
         result = (a * before + t * after) / max(k, 0.000001);
     }
+    vec3 oldDetail = a > 0.0 && oldVisibility > 0.0
+        ? lanternSunDetail(texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a, world, face) : vec3(0.0);
+    result += (a * oldDetail + t * detail) / max(k, 0.000001);
     return reflectance * result + emitted;
 #endif
 }

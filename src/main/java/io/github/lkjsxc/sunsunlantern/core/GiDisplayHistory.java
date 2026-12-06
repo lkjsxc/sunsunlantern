@@ -2,12 +2,22 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 import java.nio.ShortBuffer;
 import java.util.BitSet;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.BiConsumer;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 
 /** Render-thread endpoints for a linear transition of accepted incident light in world-wrapped slots. */
 public final class GiDisplayHistory {
     public static final int LAYERS = DiffuseField.LAYERS + 1;
     private static final int FACES = 6, WORDS = DiffuseField.LAYERS * 4, STEPS = 252;
-    private final short[] target, previous, previousVisibility;
+    private final short[] target, previous, previousVisibility, targetDetail, previousDetail;
+    private final Sun[] detailSuns = new Sun[SunDetail.KEYS];
+    // Only mixed faces retain the two RGB texels needed to clear a retired index on the GPU.
+    private final Map<Integer, short[]> detailTexels = new HashMap<>();
+    private final BitSet detailCells = new BitSet();
+    private int nextSun;
+    private long sunReuses, clearedSunFaces, clearedSunWords;
     private final long[] started;
     private final BitSet fading = new BitSet(), held = new BitSet(), batch = new BitSet();
     private final byte[] progress;
@@ -42,6 +52,72 @@ public final class GiDisplayHistory {
         previous = new short[slots * FACES * 4];
         target = new short[previous.length];
         previousVisibility = new short[slots * FACES];
+        targetDetail = new short[previousVisibility.length];
+        previousDetail = new short[previousVisibility.length];
+    }
+
+    /** Reserve once at ticket issue, after the preceding worker slice has been collected.
+     * Clearing a live reference must reach the GPU before its Sun uniform can change. */
+    public int sunKey(Sun sun, GiPublication publication, BiConsumer<Integer, short[]> clear) {
+        for (int key = 0; key < detailSuns.length; key++) if (sun.equals(detailSuns[key])) return key;
+        int referenced = 0;
+        for (int face : detailTexels.keySet()) {
+            int slot = face / FACES;
+            if (publication.validity(slot) != 255 || target[face * 4 + 3] == 0) continue;
+            if (targetDetail[face] != 0) referenced |= 1 << detailKey(targetDetail[face]);
+            if (previousDetailLive(face)) referenced |= 1 << detailKey(previousDetail[face]);
+        }
+        int key = nextSun;
+        for (int offset = 0; offset < detailSuns.length; offset++) {
+            int candidate = (nextSun + offset) % detailSuns.length;
+            if ((referenced & (1 << candidate)) == 0) { key = candidate; break; }
+        }
+        if (detailSuns[key] != null) {
+            clearSunKey(key, publication, clear);
+            sunReuses++;
+        }
+        detailSuns[key] = sun;
+        nextSun = (key + 1) % detailSuns.length;
+        return key;
+    }
+
+    private static int detailKey(short word) { return SunDetail.key((int) Float.float16ToFloat(word)); }
+
+    private boolean previousDetailLive(int face) {
+        return previousDetail[face] != 0 && fading.get(face / FACES)
+            && previousVisibility[face] != 0 && previous[face * 4 + 3] != 0;
+    }
+
+    private void clearSunKey(int key, GiPublication publication, BiConsumer<Integer, short[]> clear) {
+        for (var it = detailTexels.entrySet().iterator(); it.hasNext();) {
+            var entry = it.next();
+            int face = entry.getKey();
+            boolean targetMatch = targetDetail[face] != 0 && detailKey(targetDetail[face]) == key;
+            boolean previousMatch = previousDetail[face] != 0 && detailKey(previousDetail[face]) == key;
+            if (!targetMatch && !previousMatch) continue;
+            boolean drawable = publication.validity(face / FACES) == 255 && target[face * 4 + 3] != 0;
+            int live = drawable ? (targetMatch ? 1 : 0) + (previousMatch && previousDetailLive(face) ? 1 : 0) : 0;
+            short[] layers = entry.getValue().clone();
+            if (targetMatch) layers[3] = 0;
+            if (previousMatch) layers[7] = 0;
+            if (live != 0) {
+                clear.accept(face, layers);
+                clearedSunFaces++;
+                clearedSunWords += live;
+            }
+            if (targetMatch) targetDetail[face] = 0;
+            if (previousMatch) previousDetail[face] = 0;
+            if (layers[3] == 0 && layers[7] == 0) it.remove();
+            else entry.setValue(layers);
+        }
+    }
+
+    public Sun detailSun(int key) { return detailSuns[key]; }
+    public long sunKeyReuses() { return sunReuses; }
+    public long clearedSunFaces() { return clearedSunFaces; }
+    public long clearedSunWords() { return clearedSunWords; }
+    public long detailBufferBytes() {
+        return 512L + 4L * targetDetail.length + detailCells.size() / 8L + 96L * detailTexels.size();
     }
 
     /** Absolute time sets the ordinary rate. A stalled frame may advance at most 9% on resumption. */
@@ -97,7 +173,8 @@ public final class GiDisplayHistory {
         // also have full receiver coverage and zero light before opening from black.
         for (int i = slot * FACES * 4; i < (slot + 1) * FACES * 4; i += 4) {
             if (target[i + 3] != 0 && (previous[i + 3] != Float.floatToFloat16(1)
-                || previous[i] != 0 || previous[i + 1] != 0 || previous[i + 2] != 0)) return true;
+                || previous[i] != 0 || previous[i + 1] != 0 || previous[i + 2] != 0
+                || previousDetail[i / 4] != 0 || targetDetail[i / 4] != 0)) return true;
         }
         return false;
     }
@@ -116,6 +193,17 @@ public final class GiDisplayHistory {
     public boolean transitioning() { return !fading.isEmpty(); }
 
     void forget(int slot) {
+        if (detailCells.get(slot)) {
+            for (int face = slot * FACES; face < (slot + 1) * FACES; face++) {
+                targetDetail[face] = previousDetail[face] = 0;
+                detailTexels.remove(face);
+            }
+            detailCells.clear(slot);
+        }
+        forgetFade(slot);
+    }
+
+    private void forgetFade(int slot) {
         if (!fading.get(slot)) return;
         fading.clear(slot);
         ordinary.clear(slot);
@@ -131,7 +219,9 @@ public final class GiDisplayHistory {
         var origin = previousSources[slot];
         if (origin == null || !origin.expired(now)) return false;
         boolean frozen = held.get(slot);
-        forget(slot);
+        // A released target remains drawable after its previous source expires.
+        // Retain its Sun reference and retirement texels until publication discards the cell.
+        forgetFade(slot);
         setProgress(slot, 255);
         return frozen;
     }
@@ -264,11 +354,20 @@ public final class GiDisplayHistory {
                     batch.set(slot);
                 }
             } else confirm(slot, synchronize);
+            boolean hasDetail = false;
             for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
                 int pos = out.position();
                 out.put(data, input, WORDS);
-                // These debug-layer alpha components are unused by the shader and by emitted light.
-                out.put(pos + 7, previousVisibility[base / 4]);
+                // RGB inspection components stay intact; spare alphas carry prior metadata.
+                int faceIndex = base / 4;
+                out.put(pos + 7, previousVisibility[faceIndex]);
+                out.put(pos + 15, previousDetail[faceIndex]);
+                if (targetDetail[faceIndex] != 0 || previousDetail[faceIndex] != 0) {
+                    hasDetail = true;
+                    short[] layers = detailTexels.computeIfAbsent(faceIndex, ignored -> new short[8]);
+                    System.arraycopy(data, input + 8, layers, 0, 8);
+                    layers[7] = previousDetail[faceIndex];
+                } else detailTexels.remove(faceIndex);
                 out.put(previous, base, 4);
                 // A sun-only pair has identical receivers and complete prior coverage.
                 // Encode its release in that coverage word; all five target layers stay intact.
@@ -276,12 +375,14 @@ public final class GiDisplayHistory {
                     out.put(pos + WORDS + 3, tags[slot]);
                 }
             }
+            detailCells.set(slot, hasDetail);
         }
     }
 
     private boolean changed(short[] data, int input, int base) {
         for (int f = 0; f < FACES; f++, input += WORDS, base += 4) {
             for (int c = 0; c < 4; c++) if (target[base + c] != data[input + c]) return true;
+            if (targetDetail[base / 4] != data[input + 11]) return true;
         }
         return false;
     }
@@ -320,6 +421,12 @@ public final class GiDisplayHistory {
             else if (!wasFading || w >= 0.5f || (w > 0 && previousVisibility[base/4] == 0)) {
                 previousVisibility[base/4] = target[base+3];
             }
+            // A binary spatial endpoint cannot encode an unfinished per-subcell blend.
+            // Keep the nearer mask, independently of the blended center RGB.
+            if (!known || fromBlack) previousDetail[base / 4] = 0;
+            else if (!wasFading || w >= 0.5f) previousDetail[base / 4] = targetDetail[base / 4];
+            if (data[input + 3] != 0 && previousDetail[base / 4] != data[input + 11]) transition = true;
+            targetDetail[base / 4] = data[input + 3] == 0 ? 0 : data[input + 11];
             previous[base+3] = Float.floatToFloat16(coverage);
             // A matching black receiver still contributes geometric support to its neighbors.
             if (data[input+3] != 0 && (coverage < 1 || previousVisibility[base/4] != data[input+3])) transition = true;
