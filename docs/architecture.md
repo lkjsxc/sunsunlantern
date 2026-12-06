@@ -293,11 +293,15 @@ A primary scan that finds no receivers finishes after any retained rows have bee
 Use `-Dsunsunlantern.giQuality=fast` or `full` to measure the GI tiers with
 other settings held fixed.
 
-A world or quality change starts with an empty publication. Geometry edits in
-captured columns revoke their potentially dependent indirect light before the
-next terrain draw. A revoked local receiver stays dark until it gets fresh
-visibility, because the mesh sky light can lag behind a closed shutter. The
-worker uses section changes to rebuild affected links. A camera recenter keeps the overlapping world cells in a wrapped texture and
+A world or quality change starts with an empty publication. A confirmed block edit
+patches the captured voxel, source list and the edited heightmap column before the
+next draw. Changed sections are immutable once the render thread hands them to the
+worker. Independently replaced geometry and chunk loss discard uncertified light.
+A break or a placement whose neighboring air components each reach sky or a source
+keeps the last accepted radiance. A potentially sealed component or source removal
+revokes the publication immediately, because mesh sky light can lag behind a closed
+shutter. Every geometry revision rejects older worker results and unfinished uploads.
+The worker uses section changes to rebuild affected links. A camera recenter keeps the overlapping world cells in a wrapped texture and
 invalidates new cells through a separate validity texture. It needs no radiance
 copy. After a completed solve, a shift along X clears the departing spans in
 previously encoded rows, while an interrupted scan still checks every row.
@@ -308,6 +312,11 @@ added emitter or a publication with no certified receiver can show primary and
 early indirect results. This includes a recenter whose overlap contains only
 empty cells. A recenter that retains even one certified face, including an
 exactly black face, stages final rows while the old light remains visible.
+After a fully submitted solve, a same-domain geometry edit encodes final rows only
+where a face, direct term, first bounce, final bounce or inspection channel may have
+changed. The render thread includes selected exposure samples and certifies unchanged cells
+against their accepted predecessor. An interrupted transfer uses complete final rows
+to re-establish staged cells. Both paths use the ordinary per-draw transfer budget.
 Warm source updates use the same final-row staging. After the last accepted upload for that solve, all changed
 cells begin their transition together. A superseded batch stays at its old
 appearance until a current result confirms or replaces it. The worker computes

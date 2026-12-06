@@ -14,12 +14,14 @@ public final class GiPublication {
         void write(int rowOffset, int x, int y, int width);
     }
 
-    public record Ticket(Domain domain, long visibility, long source) {}
+    public record Ticket(Domain domain, long visibility, long source, boolean selective) {}
 
     private static final long SOURCE_RETENTION_NS = 20_000_000_000L;
     private final int size;
     private final Source[] cells;
     private final BitSet revoked = new BitSet(), dark = new BitSet(), absent = new BitSet();
+    private final BitSet localRevocations = new BitSet();
+    private boolean selectivePending;
     private Domain domain;
     private long visibility;
     private Source latest = new Source(0, false);
@@ -33,17 +35,26 @@ public final class GiPublication {
     static final class Source {
         final long revision;
         final boolean addedEmitter;
-        long supersededAt;
-        boolean superseded;
+        final Lifetime lifetime;
 
         Source(long revision, boolean addedEmitter) {
+            this(revision, addedEmitter, new Lifetime());
+        }
+
+        Source(long revision, boolean addedEmitter, Lifetime lifetime) {
             this.revision = revision;
+            this.lifetime = lifetime;
             this.addedEmitter = addedEmitter;
         }
 
         boolean expired(long now) {
-            return superseded && now - supersededAt >= SOURCE_RETENTION_NS;
+            return lifetime.superseded && now - lifetime.supersededAt >= SOURCE_RETENTION_NS;
         }
+    }
+
+    private static final class Lifetime {
+        long supersededAt;
+        boolean superseded;
     }
 
     public GiPublication(int size) {
@@ -54,6 +65,8 @@ public final class GiPublication {
     /** Revoke the atlas before any draw after a world, quality or visibility change. */
     public void invalidate(boolean geometry) {
         visibility++;
+        selectivePending = false;
+        localRevocations.clear();
         Arrays.fill(cells, null);
         dark.clear();
         absent.clear();
@@ -62,10 +75,39 @@ public final class GiPublication {
         maskDirty = true;
     }
 
-    /** Primary scanned every receiver in this snapshot. Unrepresented faces may use mesh light. */
+    /** Reject prior geometry results, including their unsubmitted suffixes, and mask only the
+     * specified cells before the next draw. Indices are relative to bounds in y,z,x order. */
+    public void geometryEdited(Domain bounds, BitSet localCells) {
+        if (!bounds.equals(domain) || localCells.length() > cells.length) {
+            throw new IllegalArgumentException("edit mask does not match the publication domain");
+        }
+        visibility++;
+        selectivePending = true;
+        for (int cell = localCells.nextSetBit(0); cell >= 0; cell = localCells.nextSetBit(cell + 1)) {
+            int slot = index(bounds.x() + cell % size, bounds.y() + cell / (size * size),
+                bounds.z() + cell / size % size);
+            remove(slot);
+            revoked.set(slot);
+            localRevocations.set(slot);
+            maskDirty = true;
+        }
+    }
+
+    /** Primary scanned every receiver in this snapshot. Warm edits have no primary upload;
+     * their restricted revocations must survive until a current face or final scan confirms them. */
     public void finishPrimary(Ticket result, long now) {
         if (fresh(result, now) && !revoked.isEmpty()) {
-            revoked.clear();
+            if (!revoked.equals(localRevocations)) {
+                revoked.and(localRevocations);
+                maskDirty = true;
+            }
+        }
+    }
+
+    public void finishFinal(Ticket result, long now) {
+        if (fresh(result, now) && !localRevocations.isEmpty()) {
+            revoked.andNot(localRevocations);
+            localRevocations.clear();
             maskDirty = true;
         }
     }
@@ -82,6 +124,7 @@ public final class GiPublication {
                             remove(slot);
                             if (revoked.get(slot)) {
                                 revoked.clear(slot);
+                                localRevocations.clear(slot);
                                 maskDirty = true;
                             }
                         }
@@ -101,8 +144,8 @@ public final class GiPublication {
     }
 
     private void sourceChanged(long now, boolean addedEmitter) {
-        latest.supersededAt = now;
-        latest.superseded = true;
+        latest.lifetime.supersededAt = now;
+        latest.lifetime.superseded = true;
         retiring.addLast(latest);
         latest = new Source(latest.revision + 1, addedEmitter);
     }
@@ -110,6 +153,7 @@ public final class GiPublication {
     /** A new emitter can light dark cells with primary estimates while bounce catches up. */
     public void sourceAdded(long now) {
         sourceChanged(now, true);
+        selectivePending = false;
         ticket = null;
     }
 
@@ -119,13 +163,21 @@ public final class GiPublication {
         invalidate(true);
     }
 
+    /** Outside the removed emitter's influence the previous source is still valid. Its expiry
+     * follows the next incompatible source change, even while the restricted solve is pending. */
+    public void sourceRemoved(long now, Domain bounds, BitSet localCells) {
+        geometryEdited(bounds, localCells);
+        latest = new Source(latest.revision + 1, false, latest.lifetime);
+    }
+
     /** A compatible source update waits for the current solve to finish. */
     public Ticket solve(boolean complete) {
         if (ticket == null || ticket.visibility != visibility || !ticket.domain.equals(domain)
             || complete && (solving != latest || capturePending)) {
             capturePending = false;
             solving = latest;
-            ticket = new Ticket(domain, visibility, latest.revision);
+            ticket = new Ticket(domain, visibility, latest.revision, selectivePending);
+            selectivePending = false;
         }
         return ticket;
     }
@@ -201,6 +253,7 @@ public final class GiPublication {
     void absent(int slot) { record(slot, false, true); }
 
     private void record(int slot, boolean lit, boolean noFaces) {
+        if (noFaces && localRevocations.get(slot)) return;
         boolean wasVisible = cells[slot] != null && !absent.get(slot);
         boolean visible = !noFaces;
         if (wasVisible != visible || revoked.get(slot)) maskDirty = true;
@@ -209,6 +262,7 @@ public final class GiPublication {
         dark.set(slot, !lit);
         absent.set(slot, noFaces);
         revoked.clear(slot);
+        localRevocations.clear(slot);
     }
 
     private boolean acceptsPrimary(int slot) {
@@ -217,7 +271,7 @@ public final class GiPublication {
 
     public boolean needsEarlyLight() {
         // Accepted empty slots retain a source stamp, but have no drawable face to preserve.
-        return coverage == absent.cardinality() || solving.addedEmitter;
+        return coverage == absent.cardinality() || solving.addedEmitter && !ticket.selective();
     }
 
     public int validity(int slot) {

@@ -65,6 +65,13 @@ public final class VisibleFaceMeter {
         count++;
     }
 
+    /** Preserve enough final-row evidence to meter the selected faces on a sparse edit. */
+    public java.util.BitSet selectedRows() {
+        var selected = new java.util.BitSet();
+        for (int i = 0; i < count; i++) selected.set(rows[i]);
+        return selected;
+    }
+
     public void endSelection() {
         Arrays.fill(oldBands, null);
         oldCount = 0;

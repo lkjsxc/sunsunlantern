@@ -115,6 +115,18 @@ public final class GiDisplayHistory {
         return changed;
     }
 
+    /** A producer proof covers the complete resident five-layer endpoint. A target frozen by a
+     * prior ticket still needs the new ticket's release, even without a physical upload. */
+    void confirm(int slot) {
+        if (held.get(slot)) {
+            if (warm != null) batch.set(slot);
+            else {
+                held.clear(slot);
+                started[slot] = nextTick();
+            }
+        }
+    }
+
     /** Pack one accepted span, leaving the worker's immutable five-layer bands available to the meter. */
     public void pack(DiffuseField.Band band, int offset, int firstSlot, int width, GiPublication publication,
                      ShortBuffer out) {
@@ -130,14 +142,7 @@ public final class GiDisplayHistory {
                     held.set(slot);
                     batch.set(slot);
                 }
-            } else if (held.get(slot)) {
-                // The new solve confirms the same target as a canceled earlier submission.
-                if (warm != null) batch.set(slot);
-                else {
-                    held.clear(slot);
-                    started[slot] = nextTick();
-                }
-            }
+            } else confirm(slot);
             for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
                 int pos = out.position();
                 out.put(data, input, WORDS);

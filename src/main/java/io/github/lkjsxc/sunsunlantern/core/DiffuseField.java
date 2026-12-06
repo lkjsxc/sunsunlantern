@@ -114,6 +114,9 @@ public final class DiffuseField {
     // Local output-order rows that had no potentially published predecessor on this ticket.
     private final BitSet freshColdRows = new BitSet();
     private boolean rowNeedsUpload;
+    // Domain-local cells whose complete previous ticket is already displayed. A bit
+    // records any channel that could differ, including face presence and inspection layers.
+    private BitSet editedCells, evidenceRows;
     private PublicationPasses passes;
     private int[] rowOrder;
     private BitSet previousChanges, nextChanges;
@@ -132,7 +135,13 @@ public final class DiffuseField {
     private int pendingRow, pendingFace;
     private long visibilityRebuilds, visibilityRays, gatheredFaces, reusedBounceFaces;
 
-    public record Band(int y, int z, int sweep, short[] texels) {
+    public record Band(int y, int z, int sweep, short[] texels, BitSet changedCells) {
+        public Band(int y, int z, int sweep, short[] texels) {
+            this(y, z, sweep, texels, null);
+        }
+
+        public boolean requiresUpload(int x) { return changedCells == null || changedCells.get(x); }
+
         public boolean present(int x) {
             int first = x * 6 * LAYERS * 4;
             for (int face = 0; face < 6; face++) {
@@ -214,6 +223,7 @@ public final class DiffuseField {
         current = null;
         pendingTexels = null;
         passes = null;
+        editedCells = evidenceRows = null;
         activeRows.clear();
         finalRows.clear();
         freshColdRows.clear();
@@ -222,6 +232,24 @@ public final class DiffuseField {
         previousChanges.clear();
         nextChanges.clear();
         sweep = face = phase = 0;
+    }
+
+    /** Called after recenter only for a warm, same-domain edit against its fully submitted
+     * predecessor. The caller includes receivers whose publication must be refreshed even
+     * when their transport is identical. Interrupted solves use ordinary complete final rows. */
+    public void restrictEditOutput(BitSet refresh) { restrictEditOutput(refresh, new BitSet()); }
+
+    public void restrictEditOutput(BitSet refresh, BitSet rowsForMeter) {
+        if (!reuseRadiance || passes != null) throw new IllegalStateException("edit output requires a completed predecessor");
+        editedCells = (BitSet) refresh.clone();
+        evidenceRows = (BitSet) rowsForMeter.clone();
+    }
+
+    private void changedOutput(int ordinal) {
+        if (editedCells != null) {
+            int row = localRow(ordinal / facesPerRow);
+            editedCells.set(row * size + ordinal % facesPerRow / 6);
+        }
     }
 
     private void retainPublishedRows(Domain bounds) {
@@ -358,7 +386,8 @@ public final class DiffuseField {
                 }
                 if (pendingFace < 0 || pendingFace >= rowEnd) {
                     int row = localRow(pendingRow);
-                    bands.add(new Band(row / size, row % size, sweep, pendingTexels));
+                    var changed = editedCells == null ? null : editedCells.get(row * size, (row + 1) * size);
+                    bands.add(new Band(row / size, row % size, sweep, pendingTexels, changed));
                     // A later ticket can supersede even a returned clear band before the render thread accepts it.
                     // Remember the potentially published receiver row until it leaves the world overlap.
                     if (passes == PublicationPasses.ALL) publishedRows.set(atlasRow(row), activeRows.get(pendingRow));
@@ -392,7 +421,7 @@ public final class DiffuseField {
                         face = rowEnd;
                     } else {
                         int slot = localSlot(nextFace);
-                        gather(slot);
+                        gather(slot, nextFace);
                         if (!rowNeedsUpload && addedIndirect(states[slot])) rowNeedsUpload = true;
                         face = nextFace + 1;
                     }
@@ -403,7 +432,11 @@ public final class DiffuseField {
                     boolean clear = sweep == 0 && publishedRows.get(atlasRow(localRow(row)));
                     if (passes != PublicationPasses.ALL && sweep == 0 && (active || clear)) finalRows.set(row);
                     if (passes == PublicationPasses.COLD && sweep == 0 && active && !clear) freshColdRows.set(row);
-                    if (passes.encodes(sweep, quality) && (sweep == 0 || rowNeedsUpload)
+                    int firstCell = localRow(row) * size;
+                    int nextEdit = editedCells == null ? -1 : editedCells.nextSetBit(firstCell);
+                    boolean needsBand = editedCells == null || evidenceRows.get(firstCell / size)
+                        || nextEdit >= firstCell && nextEdit < firstCell + size;
+                    if (needsBand && passes.encodes(sweep, quality) && (sweep == 0 || rowNeedsUpload)
                         && (active || clear || sweep == quality.sweeps && finalRows.get(row))) {
                         pendingRow = row;
                         pendingFace = activeFaces.nextSetBit(row * facesPerRow);
@@ -505,8 +538,11 @@ public final class DiffuseField {
             int slot = blockSlot + normal;
             boolean changed = ray.primary.write(current.light, 0);
             if (!reuseRadiance || changedMaterial || changed) primaryChanges.set(slot);
+            byte emission = (byte) scene.emission(blockX, blockY, blockZ);
+            if (changed || changedMaterial || current.topologyChanged || current.sunlit != ray.primary.sunlit()
+                || current.emission != emission) changedOutput(face);
             current.sunlit = ray.primary.sunlit();
-            current.emission = (byte) scene.emission(blockX, blockY, blockZ);
+            current.emission = emission;
             current.primaryVersion = epoch;
             current.computedLevel = 0;
             activeRows.set(face / facesPerRow);
@@ -521,6 +557,7 @@ public final class DiffuseField {
         if (states[slot] != null) {
             states[slot] = null;
             primaryChanges.set(slot);
+            changedOutput(face);
         }
     }
 
@@ -624,7 +661,7 @@ public final class DiffuseField {
         current.resolvedDomain = domain;
     }
 
-    private void gather(int slot) {
+    private void gather(int slot, int ordinal) {
         var state = states[slot];
         boolean changed = !reuseRadiance || state.topologyChanged;
         if (!changed) {
@@ -651,7 +688,10 @@ public final class DiffuseField {
             red /= state.hits.length;
             green /= state.hits.length;
             blue /= state.hits.length;
-            if (red != state.light[to] || green != state.light[to + 1] || blue != state.light[to + 2]) nextChanges.set(slot);
+            if (red != state.light[to] || green != state.light[to + 1] || blue != state.light[to + 2]) {
+                nextChanges.set(slot);
+                if (sweep == 1 || sweep == quality.sweeps) changedOutput(ordinal);
+            }
             state.light[to] = red;
             state.light[to + 1] = green;
             state.light[to + 2] = blue;

@@ -11,6 +11,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
 
 /** Immutable references to staged client captures. The worker never reads Minecraft state. */
 final class GiScene implements VoxelTransport.Scene {
@@ -35,6 +37,7 @@ final class GiScene implements VoxelTransport.Scene {
     }
 
     static GiScene capture(ShadowVolume volume, int x, int y, int z, GiScene prior, List<HeldLight> held) {
+        volume.sealTransportEdits();
         for (int dz = 0; dz < WIDTH; dz++) {
             for (int dx = 0; dx < WIDTH; dx++) {
                 volume.copyTransportColumn(x + dx, y, z + dz, HEIGHT, STAGING, dx + WIDTH * dz, WIDTH * WIDTH);
@@ -97,25 +100,40 @@ final class GiScene implements VoxelTransport.Scene {
             && Arrays.equals(sections, other.sections);
     }
 
-    boolean changedKnownGeometry(GiScene other) {
+    record Edit(int before, int after, boolean oldHorizon, boolean raised, Source oldSource, Source source) {
+        Edit then(Edit next) { return new Edit(before, next.after, oldHorizon, next.raised, oldSource, next.source); }
+        boolean height() { return oldHorizon != raised; }
+        boolean removedSource() { return oldSource != null && !oldSource.equals(source); }
+        boolean geometry() { return before != after || height(); }
+    }
+
+    /** Treat streamed or independently changed geometry conservatively. A reported block
+     * edit explains only its exact new voxel and its own heightmap column. */
+    boolean unexplainedGeometry(GiScene other, Map<BlockPos, Edit> edits, Set<Long> heights) {
         if (other == null) return false;
         for (int i = 0; i < sections.length; i++) {
             var a = sections[i];
             if (a == null) continue;
             int sy = y + i / (WIDTH * WIDTH);
-            var b = other.section(x + i % WIDTH, sy, z + i / WIDTH % WIDTH);
-            if (b != null && (a.cells() != b.cells() && !Arrays.equals(a.cells(), b.cells())
-                || skyVisibilityChanged(a.tops(), b.tops(), sy))) return true;
-        }
-        return false;
-    }
-
-    private static boolean skyVisibilityChanged(int[] a, int[] b, int sectionY) {
-        if (a == b) return false;
-        int floor = (sectionY << 4) - 1;
-        int ceiling = floor + 16;
-        for (int i = 0; i < a.length; i++) {
-            if (Math.clamp(a[i], floor, ceiling) != Math.clamp(b[i], floor, ceiling)) return true;
+            int sx = x + i % WIDTH, sz = z + i / WIDTH % WIDTH;
+            var b = other.section(sx, sy, sz);
+            if (b == null || a == b) continue;
+            if (a.cells() != b.cells() && !Arrays.equals(a.cells(), b.cells())) {
+                if (edits.isEmpty()) return true;
+                for (int at = 0; at < a.cells().length; at++) {
+                    if (a.cells()[at] == b.cells()[at]) continue;
+                    var edit = edits.get(new BlockPos((sx << 4) + (at & 15), (sy << 4) + (at >> 8),
+                        (sz << 4) + ((at >> 4) & 15)));
+                    if (edit == null || edit.after() != a.cells()[at] || edit.before() != b.cells()[at]) return true;
+                }
+            }
+            if (a.tops() != b.tops()) {
+                int floor = (sy << 4) - 1, ceiling = floor + 16;
+                for (int at = 0; at < a.tops().length; at++) {
+                    if (Math.clamp(a.tops()[at], floor, ceiling) != Math.clamp(b.tops()[at], floor, ceiling)
+                        && !heights.contains(columnKey((sx << 4) + (at & 15), (sz << 4) + (at >> 4)))) return true;
+                }
+            }
         }
         return false;
     }

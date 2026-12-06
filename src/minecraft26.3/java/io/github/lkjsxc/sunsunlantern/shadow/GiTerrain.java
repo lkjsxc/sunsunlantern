@@ -36,6 +36,12 @@ import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.BitSet;
+import java.util.HashSet;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import io.github.lkjsxc.sunsunlantern.core.EditLightRegions;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -94,7 +100,10 @@ public final class GiTerrain extends RenderPipeline {
     private static Domain domain;
     private static Sun sun;
     private static Quality quality;
-    private static boolean geometryDirty;
+    private static final Map<BlockPos, GiScene.Edit> EDITS = new HashMap<>();
+    private static final Set<Long> EDIT_HEIGHTS = new HashSet<>();
+    private static boolean chunkLost;
+    private static Ticket fullySubmitted;
     private static CompletableFuture<Update> pending;
     private static Update submitting;
     private static GiSparseTransfers transfers;
@@ -172,14 +181,35 @@ public final class GiTerrain extends RenderPipeline {
         return bound;
     }
 
-    static void geometryChanged(ClientLevel level, int sx, int sy, int sz, boolean blocksSky) {
+    static void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
         if (level != world) return;
-        var height = CAPTURED_COLUMNS.get(GiScene.columnKey(sx, sz));
-        if (height != null && sy >= height.min() && (blocksSky || sy <= height.max())) geometryDirty = true;
+        var height = CAPTURED_COLUMNS.get(GiScene.columnKey(pos.getX() >> 4, pos.getZ() >> 4));
+        int sy = pos.getY() >> 4;
+        if (height == null || sy < height.min() || !edit.height() && sy > height.max()) return;
+        EDITS.merge(pos.immutable(), edit, GiScene.Edit::then);
+        if (edit.height()) EDIT_HEIGHTS.add(GiScene.columnKey(pos.getX(), pos.getZ()));
+    }
+
+    private static boolean requiresRevoke(GiScene captured, Domain next) {
+        for (var entry : EDITS.entrySet()) {
+            var pos = entry.getKey();
+            var edit = entry.getValue();
+            if (edit.removedSource()) return true;
+            if (!edit.geometry()) continue;
+            int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+            if (captured.cell(x, y, z) != edit.after()) return true;
+            if (edit.before() == VoxelTransport.AIR && edit.after() != VoxelTransport.AIR) {
+                if (!EditLightRegions.afterPlacement(captured, next, x, y, z).cells().isEmpty()) return true;
+            } else if (edit.height() && edit.raised()) {
+                // A changed height oracle without a new transport blocker can cut sky from a remote face.
+                return true;
+            }
+        }
+        return false;
     }
 
     static void chunkUnloaded(ClientLevel level, int sx, int sz) {
-        if (level == world && CAPTURED_COLUMNS.containsKey(GiScene.columnKey(sx, sz))) geometryDirty = true;
+        if (level == world && CAPTURED_COLUMNS.containsKey(GiScene.columnKey(sx, sz))) chunkLost = true;
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original, Identifier shader) {
@@ -269,7 +299,9 @@ public final class GiTerrain extends RenderPipeline {
         var emitterChange = nextScene == scene ? GiScene.SourceChange.NONE : nextScene.sourceChangeSince(scene);
         boolean changedEmitters = emitterChange != GiScene.SourceChange.NONE;
         boolean removedEmitter = emitterChange == GiScene.SourceChange.REMOVED;
-        boolean visibilityChanged = geometryDirty || changedScene && nextScene.changedKnownGeometry(scene);
+        boolean unlocated = chunkLost || changedScene && nextScene.unexplainedGeometry(scene, EDITS, EDIT_HEIGHTS);
+        boolean edited = !EDITS.isEmpty() && EDITS.values().stream().anyMatch(GiScene.Edit::geometry);
+        boolean visibilityChanged = unlocated || edited;
         if (trace != null) {
             trace.domain = next;
             trace.geometryChange = visibilityChanged;
@@ -286,18 +318,18 @@ public final class GiTerrain extends RenderPipeline {
             int sx = next.x() >> 4, sz = next.z() >> 4;
             CAPTURED_COLUMNS.keySet().removeIf(key -> Math.abs((int) (key >> 32) - sx) > 6 || Math.abs(key.intValue() - sz) > 6);
         }
-        if (reset || visibilityChanged) {
-            // Higher bounces can depend on donors throughout the domain. Revoke the
-            // publication when a captured column changed, including rows in other rooms.
-            PUBLICATION.invalidate(visibilityChanged && !reset);
+        boolean revokeAll = unlocated || !reset && (removedEmitter || requiresRevoke(nextScene, next));
+        if (reset || revokeAll) {
+            PUBLICATION.invalidate(!reset);
             revokeMeter();
             CAPTURED_COLUMNS.clear();
+            fullySubmitted = null;
+        } else if (edited) {
+            PUBLICATION.geometryEdited(next, new BitSet());
+            revokeMeter();
         }
         if (changedScene) PUBLICATION.captureChanged();
-        if (removedEmitter && !reset && !visibilityChanged) {
-            PUBLICATION.sourceRemoved(now);
-            revokeMeter();
-        } else if (emitterChange == GiScene.SourceChange.ADDED) {
+        if (emitterChange == GiScene.SourceChange.ADDED) {
             PUBLICATION.sourceAdded(now);
             revokeMeter();
         } else if (changedSun || changedEmitters) {
@@ -314,7 +346,9 @@ public final class GiTerrain extends RenderPipeline {
         sun = nextSun;
         quality = nextQuality;
         scene = nextScene;
-        geometryDirty = false;
+        chunkLost = false;
+        EDITS.clear();
+        EDIT_HEIGHTS.clear();
 
         boolean meter = InspectionLayer.current() == InspectionLayer.COLOR;
         long meterStart = TIMING ? System.nanoTime() : 0;
@@ -353,7 +387,7 @@ public final class GiTerrain extends RenderPipeline {
                 var update = submitting;
                 if (PUBLICATION.accepts(update.ticket)) {
                     long uploadStart = System.nanoTime();
-                    var sent = transfers.drain(PUBLICATION, now, (band, offset, x, y, width) -> {
+                    var sent = transfers.drain(PUBLICATION, now, history, (band, offset, x, y, width) -> {
                         int texels = width * TEXELS_PER_CELL;
                         staging.clear();
                         var packed = staging.asShortBuffer();
@@ -371,7 +405,11 @@ public final class GiTerrain extends RenderPipeline {
                         PUBLICATION.finishPrimary(update.ticket, now);
                     }
                     complete = transfers.complete() && solver.complete();
-                    if (complete && PUBLICATION.fresh(update.ticket, now)) history.finish(update.ticket);
+                    if (complete && PUBLICATION.fresh(update.ticket, now)) {
+                        if (update.snapshot.sameCapture(scene)) PUBLICATION.finishFinal(update.ticket, now);
+                        history.finish(update.ticket);
+                        fullySubmitted = update.ticket;
+                    }
                     if (trace != null) {
                         trace.bands = sent.rows();
                         trace.sweep = sent.lastSweep();
@@ -462,8 +500,14 @@ public final class GiTerrain extends RenderPipeline {
         var previous = solverWorld == level && preset == solverQuality ? solver : null;
         var priorScene = solverScene;
         var priorTicket = solverTicket;
+        BitSet evidenceRows = null;
         if (priorTicket != ticket) {
             workerPasses = PUBLICATION.needsEarlyLight() ? PublicationPasses.COLD : PublicationPasses.WARM;
+            if (workerPasses == PublicationPasses.WARM && ticket.selective() && priorTicket != null
+                && priorTicket == fullySubmitted && priorTicket.source() == ticket.source()
+                && priorTicket.visibility() + 1 == ticket.visibility() && priorTicket.domain().equals(ticket.domain())) {
+                evidenceRows = METER.selectedRows();
+            }
             history.begin(ticket, workerPasses == PublicationPasses.WARM);
             complete = false;
             revokeMeter();
@@ -472,6 +516,7 @@ public final class GiTerrain extends RenderPipeline {
                 System.nanoTime(), ticket.visibility(), ticket.source());
         }
         var passes = workerPasses;
+        var editEvidence = evidenceRows;
         pending = CompletableFuture.supplyAsync(() -> {
             long start = System.nanoTime();
             var task = previous;
@@ -482,6 +527,7 @@ public final class GiTerrain extends RenderPipeline {
                     task = new DiffuseField(prepared, ticket.domain(), lighting, preset);
                 } else {
                     task.recenter(prepared, ticket.domain(), lighting, captured.dirtySince(priorScene));
+                    if (editEvidence != null) task.restrictEditOutput(new BitSet(), editEvidence);
                 }
             }
             long rebuilds = task.visibilityRebuilds();
@@ -514,7 +560,10 @@ public final class GiTerrain extends RenderPipeline {
         domain = null;
         scene = null;
         sun = null;
-        geometryDirty = false;
+        chunkLost = false;
+        EDITS.clear();
+        EDIT_HEIGHTS.clear();
+        fullySubmitted = null;
         complete = false;
         solver = null;
         solverScene = null;

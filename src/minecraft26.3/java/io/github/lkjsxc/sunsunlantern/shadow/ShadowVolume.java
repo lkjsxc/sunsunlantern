@@ -75,6 +75,15 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
     private final Section[] sections = new Section[SLOT_COUNT];
     private final boolean[] captureDirty = new boolean[SLOT_COUNT];
     private final boolean[] transportDirty = new boolean[SLOT_COUNT];
+    private final java.util.BitSet editableCells = new java.util.BitSet(SLOT_COUNT);
+    private final java.util.BitSet editableTops = new java.util.BitSet(SLOT_COUNT);
+
+    // A packet can change thousands of blocks in one section between renders.
+    // Once the capture hands references to a worker, its arrays become immutable.
+    void sealTransportEdits() {
+        editableCells.clear();
+        editableTops.clear();
+    }
     private final boolean[] uploadDirty = new boolean[SLOT_COUNT];
     private final LightEnclosure enclosure = new LightEnclosure();
     private ClientLevel level;
@@ -137,6 +146,76 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
             dirty(changed, x, y, z);
         }
     }
+
+    /** Update the immutable transport image before the next draw. Occupancy, material and
+     * source edits touch one voxel. Only its X/Z height can change in the other sections.
+     * Regular capture still refreshes the unrelated shadow/lightmap channels on their tick. */
+    void blockEdited(ClientLevel changed, BlockPos pos, GiScene.Edit edit) {
+        int before = edit.before(), after = edit.after();
+        boolean height = edit.height();
+        if (changed != level || origin == null || !trackTransport) return;
+        int sx = pos.getX() >> 4, sz = pos.getZ() >> 4, editedY = pos.getY() >> 4;
+        if (!contains(origin, sx, origin.y(), sz)) return;
+        var chunk = level.getChunkSource().getChunk(sx, sz, ChunkStatus.FULL, false);
+        if (chunk == null) {
+            transportColumnChanged(level, sx, sz);
+            return;
+        }
+        int column = (pos.getX() & 15) + 16 * (pos.getZ() & 15);
+        int cell = column + 256 * (pos.getY() & 15);
+        int top = height ? chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, pos.getX() & 15, pos.getZ() & 15) : 0;
+        for (int sy = origin.y(); sy < origin.y() + HEIGHT; sy++) {
+            if (sy != editedY && !height) continue;
+            int slot = slot(sx, sy, sz);
+            var section = sections[slot];
+            if (section == null || section.transport() == null || transportDirty[slot]) {
+                transportChanged(level, sx, sy, sz);
+                continue;
+            }
+            var old = section.transport();
+            int[] cells = old.cells(), tops = old.tops();
+            var sources = old.sources();
+            if (sy == editedY) {
+                if (cells[cell] != before && cells[cell] != after) {
+                    // A previously unobserved change needs a complete new capture.
+                    transportChanged(level, sx, sy, sz);
+                    continue;
+                }
+                if (cells[cell] != after) {
+                    if (!editableCells.get(slot)) cells = cells.clone();
+                    editableCells.set(slot);
+                    cells[cell] = after;
+                }
+                var source = edit.source();
+                if (source != null || !sources.isEmpty()) {
+                    var updated = new ArrayList<>(sources);
+                    updated.removeIf(s -> s.x() == pos.getX() && s.y() == pos.getY() && s.z() == pos.getZ());
+                    if (source != null) {
+                        // capture() enumerates z, then x, then y. Keep the solver's
+                        // floating-point source accumulation deterministic on recapture.
+                        int at = 0;
+                        while (at < updated.size() && sourceOrder(updated.get(at)) < sourceOrder(source)) at++;
+                        updated.add(at, source);
+                    }
+                    if (!updated.equals(sources)) sources = List.copyOf(updated);
+                }
+            }
+            int floor = (sy << 4) - 1;
+            if (height && Math.clamp(tops[column], floor, floor + 16) != Math.clamp(top, floor, floor + 16)) {
+                if (!editableTops.get(slot)) tops = tops.clone();
+                editableTops.set(slot);
+                tops[column] = top;
+            }
+            if (old.cells() != cells || old.tops() != tops || old.sources() != sources) {
+                var patched = new TransportSection(cells, tops, sources);
+                // The shadow grid owns its source list and consumes it when capture() runs.
+                sections[slot] = new Section(section.blocks(), section.columnMasks(), section.sources(), section.hasLantern(), patched);
+            }
+            if (sy == editedY || editableTops.get(slot)) dirty(level, sx, sy, sz);
+        }
+    }
+
+    private static int sourceOrder(Source s) { return (s.z() & 15) * 256 + (s.x() & 15) * 16 + (s.y() & 15); }
 
     void transportColumnChanged(ClientLevel changed, int x, int z) {
         if (changed != level || origin == null) return;
@@ -286,6 +365,8 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
     }
 
     private void setSection(int slot, Section next) {
+        editableCells.clear(slot);
+        editableTops.clear(slot);
         var previous = sections[slot];
         var before = previous == null ? List.<Source>of() : previous.sources();
         var after = next == null ? List.<Source>of() : next.sources();

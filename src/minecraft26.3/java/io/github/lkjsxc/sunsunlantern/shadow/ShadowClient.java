@@ -122,12 +122,18 @@ public final class ShadowClient implements ClientModInitializer {
             int y = pos.getY() >> 4;
             var blocksHorizon = Heightmap.Types.MOTION_BLOCKING.isOpaque();
             boolean heightChanged = blocksHorizon.test(before) != blocksHorizon.test(after);
-            if (heightChanged) {
-                instance.volume.transportColumnChanged(level, x, z);
-                GiTerrain.geometryChanged(level, x, y, z, true);
-            } else if (ShadowVolume.transportMaterial(before, level, pos) != ShadowVolume.transportMaterial(after, level, pos)) {
-                instance.volume.transportChanged(level, x, y, z);
-                GiTerrain.geometryChanged(level, x, y, z, false);
+            int oldMaterial = ShadowVolume.transportMaterial(before, level, pos);
+            int material = ShadowVolume.transportMaterial(after, level, pos);
+            boolean source = before.getLightEmission() > 0 || after.getLightEmission() > 0;
+            if (heightChanged || oldMaterial != material || source) {
+                var previous = before.getLightEmission() == 0 ? null
+                    : TorchSources.from(before, pos.getX(), pos.getY(), pos.getZ(), before.getLightEmission());
+                var current = after.getLightEmission() == 0 ? null
+                    : TorchSources.from(after, pos.getX(), pos.getY(), pos.getZ(), after.getLightEmission());
+                var edit = new GiScene.Edit(oldMaterial, material, blocksHorizon.test(before), blocksHorizon.test(after),
+                    previous, current);
+                instance.volume.blockEdited(level, pos, edit);
+                GiTerrain.blockEdited(level, pos, edit);
             } else {
                 instance.volume.dirty(level, x, y, z);
             }

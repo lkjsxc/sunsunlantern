@@ -3,6 +3,7 @@ package io.github.lkjsxc.sunsunlantern.core;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -183,6 +184,84 @@ final class GiPublicationTest {
         assertEquals(255, Byte.toUnsignedInt(bytes(publication).get(row)));
         publication.finishPrimary(closed, 3L);
         assertEquals(0, bytes(publication).get(0));
+    }
+
+    @Test
+    void editOnAWrappedDomainKeepsOtherCellsAndRejectsTheOldSolve() {
+        Domain bounds = new Domain(-3, 3, -2, SIZE);
+        var pub = new GiPublication(SIZE);
+        pub.domain(bounds);
+        var old = pub.solve(false);
+        pub.publish(old, 0, 0, 1, 1, NO_UPLOAD);
+        int first = (3 * SIZE + 6) * SIZE;
+        var revoke = new BitSet();
+        revoke.set(2); // world x=-1, wrapped x=7
+        revoke.set(3); // world x= 0, wrapped x=0
+        pub.geometryEdited(bounds, revoke);
+        assertEquals(6, pub.coverage());
+        assertFalse(pub.fresh(old, 1));
+        var edited = pub.solve(false);
+        assertTrue(edited.selective());
+        assertFalse(pub.needsEarlyLight());
+        assertEquals(127, pub.validity(first));
+        assertEquals(127, pub.validity(first + 7));
+        assertEquals(255, pub.validity(first + 5));
+        pub.finishPrimary(edited, 2);
+        // Warm primary has not sent any worker bands.
+        assertEquals(127, pub.validity(first));
+        pub.absent(first + 7);
+        assertEquals(127, pub.validity(first + 7));
+        pub.finishFinal(old, 2);
+        assertEquals(127, pub.validity(first + 7));
+        pub.admit(first, false);
+        assertEquals(255, pub.validity(first));
+        pub.finishFinal(edited, 3);
+        assertEquals(0, pub.validity(first + 7));
+
+        pub.geometryEdited(bounds, new BitSet());
+        assertFalse(pub.accepts(edited));
+        assertEquals(7, pub.coverage());
+        assertThrows(IllegalArgumentException.class, () -> pub.geometryEdited(new Domain(0,0,0,SIZE), revoke));
+    }
+
+    @Test
+    void movingImmediatelyAfterAnEditCannotDarkenAWrappedReplacement() {
+        var from = new Domain(-1, -1, -1, SIZE);
+        var pub = new GiPublication(SIZE);
+        pub.domain(from);
+        var initial = pub.solve(false);
+        pub.publish(initial, 0, 0, 1, 0, NO_UPLOAD);
+        var revoke = new BitSet();
+        revoke.set(0, 2);
+        pub.geometryEdited(from, revoke);
+        var edited = pub.solve(false);
+        pub.domain(new Domain(0, -1, -1, SIZE));
+        int row = (7 * SIZE + 7) * SIZE;
+        assertEquals(0, pub.validity(row + 7), "entering world x=7 must not inherit x=-1");
+        assertEquals(127, pub.validity(row), "overlapping world x=0 stays revoked");
+        assertEquals(255, pub.validity(row + 1));
+        assertFalse(pub.fresh(edited, 0));
+    }
+
+    @Test
+    void aLocalRemovalRetainsItsExteriorThroughTheSourceDeadlineAndALaterSunChangeExpiresIt() {
+        var bounds = new Domain(0, 0, 0, SIZE);
+        var pub = new GiPublication(SIZE);
+        pub.domain(bounds);
+        var old = pub.solve(false);
+        pub.publish(old, 0, 0, 1, 0, NO_UPLOAD);
+        var revoke = new BitSet();
+        revoke.set(0, 2);
+        pub.sourceRemoved(1L, bounds, revoke);
+        var after = pub.solve(false);
+        assertTrue(after.source() > old.source());
+        assertFalse(pub.accepts(old));
+        pub.expire(21_000_000_001L);
+        assertEquals(127, pub.validity(0));
+        assertEquals(255, pub.validity(2));
+        pub.sourceChanged(22_000_000_000L);
+        pub.expire(42_000_000_000L);
+        assertEquals(0, pub.validity(2));
     }
 
     private static void assertOverlap(Domain from, Domain to) {

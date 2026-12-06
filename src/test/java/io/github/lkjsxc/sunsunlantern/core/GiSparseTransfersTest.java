@@ -6,6 +6,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Random;
 import java.util.function.IntPredicate;
@@ -154,6 +155,53 @@ final class GiSparseTransfersTest {
         var empty=new GiSparseTransfers(current,List.of(band(8,0,1,3,x->false,x->false)));
         assertEquals(0,empty.drain(a.pub,2,a::upload,b->{}).writes());
         for(int x=0;x<8;x++)assertEquals(0,a.pub.validity(8+x));
+    }
+
+    @Test void onlyChangedOrRevokedCellsInACertifiedFinalBandUseTheRadianceBudget() {
+        var domain = new Domain(-2, 0, 0, 8);
+        var a = new Atlas(domain);
+        var old = a.pub.solve(false);
+        var prior = band(8, 0, 0, 6, x -> true, x -> true);
+        a.dense(old, List.of(prior), 0);
+        var revoke = new BitSet();
+        revoke.set(2);
+        a.pub.geometryEdited(domain, revoke);
+        var current = a.pub.solve(false);
+        var changed = new BitSet();
+        changed.set(5);
+        var next = new Band(0, 0, 6, prior.texels().clone(), changed);
+        next.texels()[5 * CELL + 5 * FACE + 16] = Float.floatToFloat16(0.5f); // emission-only change
+        var tx = new GiSparseTransfers(current, List.of(next));
+        a.writes.clear();
+        var sent = tx.drain(a.pub, 2, a::upload, b -> {});
+        assertEquals(2, sent.cells());
+        assertEquals(2, sent.writes());
+        assertArrayEquals(new int[]{2,0,0,1}, a.writes.get(0));
+        assertArrayEquals(new int[]{5,3,0,1}, a.writes.get(1));
+        assertEquals(8, a.pub.coverage());
+        assertEquals(Float.floatToFloat16(0.5f), a.pixels[3 * CELL + 5 * FACE + 16]);
+    }
+
+    @Test void localEditInterruptsAPartialTransferWithoutChangingRetainedTexels() {
+        var domain = new Domain(0, 0, 0, 8);
+        var a = new Atlas(domain);
+        var first = a.pub.solve(false);
+        a.dense(first, List.of(band(8, 0, 0, 6, x -> true, x -> true)), 0);
+        a.pub.captureChanged();
+        var replacement = a.pub.solve(true);
+        var partial = new GiSparseTransfers(replacement,
+            List.of(band(8, 0, 0, 6, x -> true, x -> false)));
+        assertEquals(2, partial.drain(a.pub, 1, 2, 1, a::upload, b -> fail()).cells());
+        short[] before = a.pixels.clone();
+        var revoke = new BitSet();
+        revoke.set(0);
+        revoke.set(4);
+        a.pub.geometryEdited(domain, revoke);
+        assertEquals(0, partial.drain(a.pub, 2, a::upload, b -> fail()).writes());
+        assertTrue(partial.complete());
+        assertArrayEquals(before, a.pixels);
+        assertEquals(6, a.pub.coverage());
+        for (int i = 0; i < 8; i++) assertEquals(revoke.get(i) ? 127 : 255, a.pub.validity(i));
     }
 
     @Test void queuedSuffixOfExpiredSourceCannotEscapeThroughAReleasedMask() {

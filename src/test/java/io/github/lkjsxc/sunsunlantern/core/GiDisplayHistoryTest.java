@@ -130,6 +130,35 @@ final class GiDisplayHistoryTest {
         assertFalse(publications.writeMask(mask.clear(), history));
     }
 
+    @Test void aFrozenMatchingTargetJoinsTheNewEditBatchWithoutAnotherRadianceWrite() {
+        publish(1);
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        publications.sourceChanged(time);
+        var interrupted = publications.solve(true);
+        history.begin(interrupted, true);
+        publish(interrupted, 0, 4);
+        publications.geometryEdited(interrupted.domain(), new java.util.BitSet());
+        var edit = publications.solve(false);
+        history.begin(edit, true);
+        var words = new short[SIZE * 6 * DiffuseField.LAYERS * 4];
+        for (int x = 0; x < SIZE; x++) {
+            int p = x * 6 * DiffuseField.LAYERS * 4;
+            words[p] = Float.floatToFloat16(4);
+            words[p + 3] = Float.floatToFloat16(1);
+        }
+        var row = new DiffuseField.Band(0, 0, 6, words, new java.util.BitSet());
+        var tx = new GiSparseTransfers(edit, java.util.List.of(row));
+        assertEquals(0, tx.drain(publications, time, history,
+            (b, offset, x, y, width) -> fail("matching target already resident"), b -> {}).writes());
+        history.finish(interrupted);
+        frame(200_000_000);
+        assertEquals(2, history.progressCode(0));
+        history.finish(edit);
+        frame(200_000_000);
+        assertTrue(history.progressCode(0) > 2);
+        assertEquals(history.progressCode(0), history.progressCode(1));
+    }
+
     @Test void aRecenterDropsUncoveredSlotsAndRevocationMasksStagedTargets() {
         publish(2);
         for (int i = 0; i < 14; i++) frame(200_000_000);
