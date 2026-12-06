@@ -1,6 +1,7 @@
 """Emit the progressive 26.3 capture mod's proof.tsv on stdout."""
 import math
 import os
+import re
 from pathlib import Path
 
 REQUIRED_BIOMES = ("plains", "swamp", "badlands")
@@ -113,6 +114,11 @@ def main():
     # The shared runner writes its settings before it asks for proof.tsv. Only
     # the wrapper supplies this explicit, newly created private game directory.
     if copied_game := os.environ.get("GRASS_GAME"):
+        options = Path(copied_game) / "options.txt"
+        opt, count = re.subn(r"(?m)^chatVisibility:[012]$", "chatVisibility:2", options.read_text())
+        if count != 1:
+            raise SystemExit("Missing or ambiguous chatVisibility in the copied game")
+        options.write_text(opt)
         config = Path(copied_game) / "config/sunsunlantern.properties"
         settings = config.read_text()
         if settings.count("bouncedSunlight=true\n") != 1:

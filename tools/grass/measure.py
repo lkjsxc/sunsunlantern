@@ -32,6 +32,7 @@ class Capture:
     eye: tuple
     command: str
     verified_controls: frozenset
+    chat_visible: bool
 
 
 def captures(directories):
@@ -43,6 +44,8 @@ def captures(directories):
         biome_proof = dict(BIOME.findall(log))
         verified = frozenset(re.findall(r"GRASS CONTROL (path|farmland) true ", log))
         settings = (directory / "sunsunlantern.properties").read_text().splitlines()
+        options = (directory / "options.txt").read_text().splitlines()
+        chat_visible = "chatVisibility:2" not in options
         command, commands = None, {}
         for line in (directory / "proof.tsv").read_text().splitlines():
             parts = line.split("\t", 2)
@@ -66,7 +69,7 @@ def captures(directories):
                 raise ValueError(f"Expected converged {arm}, saw {complete}/{quality} at {file}")
             if f"bouncedSunlight={'false' if arm == 'off' else 'true'}" not in settings:
                 raise ValueError(f"Unexpected bounce setting in {directory}")
-            found[key] = Capture(file, eye, commands[file.stem], verified)
+            found[key] = Capture(file, eye, commands[file.stem], verified, chat_visible)
     if not found:
         raise ValueError("No grass captures in the supplied directories")
     return found
@@ -77,7 +80,7 @@ def image(path):
         return np.asarray(im.convert("RGB"))
 
 
-def mask_codes(rgb):
+def mask_codes(rgb, chat_visible=False):
     rgb = rgb.astype(np.int16)
     red, green, blue = rgb.transpose(2, 0, 1)
     # Require the entire exact byte triplet. Ordinary sky, chat and antialiased
@@ -90,6 +93,12 @@ def mask_codes(rgb):
     h, w = codes.shape
     codes[:int(h * .08), :] = codes[int(h * .9):, :] = 0
     codes[h // 2 - 12:h // 2 + 13, w // 2 - 12:w // 2 + 13] = 0
+    if chat_visible:
+        # A legacy 960x540, GUI-scale 2 smoke had fading command feedback
+        # inside x=0..663, y=352..461. Exclude the entire unfocused chat area.
+        if (w, h) != (960, 540):
+            raise ValueError("Visible-chat exclusion is calibrated only for 960x540")
+        codes[300:, :700] = 0
     return codes
 
 
@@ -116,8 +125,9 @@ def reduce(captures_by_key):
         for ref in (reference, final_mask):
             if shot.eye != ref.eye or shot.command != ref.command:
                 raise ValueError(f"Camera mismatch at {shot.path}: {shot.eye}, {shot.command}")
-        mask = mask_codes(image(reference.path))
-        if not np.array_equal(mask, mask_codes(image(final_mask.path))):
+        chat_visible = shot.chat_visible or reference.chat_visible or final_mask.chat_visible
+        mask = mask_codes(image(reference.path), chat_visible)
+        if not np.array_equal(mask, mask_codes(image(final_mask.path), chat_visible)):
             raise ValueError(f"Visible geometry moved between mask shots at {shot.path}")
         if np.count_nonzero(mask) < 256:
             raise ValueError(f"Fewer than 256 material-ID pixels at {reference.path}")

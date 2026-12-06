@@ -41,6 +41,15 @@ class GrassFixtureTest(unittest.TestCase):
         self.assertEqual(measured["sun", "grass_side"][0], 1)
         self.assertEqual(measured["sun", "side_upper"][0], 1)
 
+    def test_visible_chat_smoke_excludes_fading_feedback_only_in_its_corner(self):
+        before = np.zeros((540, 960, 3), dtype=np.uint8)
+        after = before.copy()
+        after[352:462, :664] = [21, 199, 241]
+        after[340, 720] = [43, 69, 211]
+        mask = mask_codes(after, chat_visible=True)
+        self.assertEqual(np.count_nonzero(mask), 1)
+        self.assertEqual(mask[340, 720] & 31, 3)
+
     def test_registered_captures_reduce_linear_ratios_and_reject_shift(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -64,6 +73,7 @@ class GrassFixtureTest(unittest.TestCase):
                     log.append(f"FIELD PROOF {name} eye=(16.0, 165.62, 12.0) domain=X complete=true quality=FULL")
                     log.append(f"WATER PROOF {name} BlockPos minecraft:plains NONE tick=15")
                     Image.fromarray(ids if "mask" in layer else colors).save(game / (name + ".png"))
+                (game / "options.txt").write_text("chatVisibility:2")
                 (game / "proof.tsv").write_text("\n".join(proof))
                 (game / "client.log").write_text("\n".join(log))
                 (game / "sunsunlantern.properties").write_text("bouncedSunlight=" + ("false" if arm == "off" else "true"))

@@ -2,7 +2,7 @@ package grassproof;
 
 import java.util.ArrayList;
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
@@ -14,8 +14,13 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 
 /** Record the actually baked top sprite and height, including resource pack precedence. */
 public final class BakedControls implements ClientModInitializer {
+    private boolean recorded;
+
     public void onInitializeClient() {
-        ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            // CLIENT_STARTED precedes the initial model bake on this version.
+            if (recorded || client.level == null || client.player == null) return;
+            recorded = true;
             compare(client, "path", Blocks.DIRT_PATH.defaultBlockState(),
                 Blocks.DYED_TERRACOTTA.brown().defaultBlockState(), "minecraft:block/dirt_path_top");
             compare(client, "farmland", Blocks.FARMLAND.defaultBlockState().setValue(BlockStateProperties.MOISTURE, 7),
