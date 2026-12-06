@@ -301,7 +301,10 @@ light remains visible. After the last accepted upload for that solve, all change
 cells begin their transition together. A superseded batch stays at its old
 appearance until a current result confirms or replaces it. The worker computes
 the nonempty Jacobi orders and skips encoding intermediate warm targets.
-Bit-reversed traversal distributes early cold updates across the domain.
+Bit-reversed traversal distributes early cold updates across the domain. After a
+wholly new row publishes primary, an intermediate bounce with identical encoded
+content can skip the upload. Retained rows, first primary and every final row keep
+their ordinary publication and stale-clear checks.
 
 A sixth RGBA16F texel per face stores the previous displayed incident color and
 its local coverage. When a target changes during a transition, the render thread

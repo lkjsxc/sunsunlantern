@@ -106,6 +106,9 @@ public final class DiffuseField {
     private final SectionDependencies.Recorder recorder;
     private final FaceState[] states;
     private final BitSet activeRows, activeFaces, publishedRows, finalRows, primaryChanges;
+    // Local output-order rows that had no potentially published predecessor on this ticket.
+    private final BitSet freshColdRows = new BitSet();
+    private boolean rowNeedsUpload;
     private PublicationPasses passes;
     private int[] rowOrder;
     private BitSet previousChanges, nextChanges;
@@ -200,6 +203,7 @@ public final class DiffuseField {
         passes = null;
         activeRows.clear();
         finalRows.clear();
+        freshColdRows.clear();
         activeFaces.clear();
         primaryChanges.clear();
         previousChanges.clear();
@@ -340,6 +344,7 @@ public final class DiffuseField {
                         break;
                     }
                     face = row * facesPerRow;
+                    rowNeedsUpload = !freshColdRows.get(row) || sweep == quality.sweeps || !passes.encodes(sweep, quality);
                 }
                 int before = face;
                 if (sweep == 0) {
@@ -350,7 +355,9 @@ public final class DiffuseField {
                     if (nextFace < 0 || nextFace >= rowEnd) {
                         face = rowEnd;
                     } else {
-                        gather(localSlot(nextFace));
+                        int slot = localSlot(nextFace);
+                        gather(slot);
+                        if (!rowNeedsUpload && addedIndirect(states[slot])) rowNeedsUpload = true;
                         face = nextFace + 1;
                     }
                 }
@@ -359,7 +366,9 @@ public final class DiffuseField {
                     boolean active = activeRows.get(row);
                     boolean clear = sweep == 0 && publishedRows.get(atlasRow(localRow(row)));
                     if (passes != PublicationPasses.ALL && sweep == 0 && (active || clear)) finalRows.set(row);
-                    if (passes.encodes(sweep, quality) && (active || clear || sweep == quality.sweeps && finalRows.get(row))) {
+                    if (passes == PublicationPasses.COLD && sweep == 0 && active && !clear) freshColdRows.set(row);
+                    if (passes.encodes(sweep, quality) && (sweep == 0 || rowNeedsUpload)
+                        && (active || clear || sweep == quality.sweeps && finalRows.get(row))) {
                         pendingRow = row;
                         pendingFace = activeFaces.nextSetBit(row * facesPerRow);
                         pendingTexels = new short[facesPerRow * LAYERS * 4];
@@ -615,6 +624,15 @@ public final class DiffuseField {
             reusedBounceFaces++;
         }
         state.computedLevel = sweep;
+    }
+
+    /** For a fresh row the primary has already been sent. Only Full/Fast bounce one and Fast
+     * bounce two can be intermediate outputs. Their other encoded channels remain identical. */
+    private boolean addedIndirect(FaceState state) {
+        float[] light = state.light;
+        if (sweep == 1) return light[3] > 0 || light[4] > 0 || light[5] > 0;
+        // encodeFace clamps the higher-bounce contribution to zero when it is below the first.
+        return light[6] > light[3] || light[7] > light[4] || light[8] > light[5];
     }
 
     private void encodeFace(int i) {

@@ -81,6 +81,26 @@ final class PublicationPassesTest {
         public List<VoxelTransport.Emitter> emitters(int x, int y, int z) { return List.of(); }
     }
 
+    @Test void zeroBounceCanBeOmittedOnlyAfterAWhollyFreshRowsPrimary() {
+        // An isolated shaded cube has no diffuse donor. Its upward face still receives direct light.
+        var domain = new Domain(0, -3, -4, 5);
+        for (var quality : Quality.values()) {
+            var scene = new Single();
+            var field = new DiffuseField(scene, domain, VoxelTransportPacing.SUN, quality);
+            var first = complete(field, quality, COLD, domain.size());
+            assertEquals(List.of(12), first.primaryOrder);
+            assertEquals(Set.of(0, quality.finalSweep()), first.sweeps);
+            assertTrue(field.incident(2, -1, -2, 1)[0] > 0);
+
+            // Render-side admission is independent, so a later cold ticket must assume this row may
+            // retain a previous light value even when the worker's current physical bounce is zero.
+            field.restart(scene, VoxelTransportPacing.SUN, true);
+            var retained = complete(field, quality, COLD, domain.size());
+            assertEquals(quality == Quality.FAST ? Set.of(0, 1, 2, 4) : Set.of(0, 1, 6), retained.sweeps);
+            sameEndpoints(first, retained);
+        }
+    }
+
     @Test void supersededClearBandsCanBeReissuedAfterRecenter() {
         var scene = new Single();
         // Odd size and negative world coordinates also require a bijective wrapped row mapping.
