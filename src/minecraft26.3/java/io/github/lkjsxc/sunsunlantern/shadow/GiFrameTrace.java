@@ -21,7 +21,7 @@ final class GiFrameTrace {
 
     static final class Frame {
         long number, time, interval, workerNs = -1, uploadNs = -1, visibility = -1, source = -1;
-        int bands, cells, sweep = -1, workerSweeps = -1;
+        int bands, cells, radianceBytes, radianceWrites, maskBytes, sweep = -1, workerSweeps = -1;
         String event, emitterChange = "NONE";
         DiffuseTier tier;
         Domain domain;
@@ -127,7 +127,7 @@ final class GiFrameTrace {
                 out.write("frame,time_ns,interval_ns,event,quality,domain_x,domain_y,domain_z,bands,sweep,worker_ns,upload_ns,"
                     + "x,y,z,state,center_y,mean_y,coverage,bounce1_y,bounce2_y,center_r,center_g,center_b,"
                     + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,display_clock,display_phase,"
-                    + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete\n");
+                    + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete,radiance_bytes,radiance_writes,mask_bytes\n");
                 while (true) {
                     Frame f = queue.take();
                     if (f == STOP) break;
@@ -154,7 +154,8 @@ final class GiFrameTrace {
         String prefix = f.number + "," + f.time + "," + f.interval + "," + f.event + "," + f.tier + "," + origin
             + "," + f.bands + "," + f.sweep + "," + f.workerNs + "," + f.uploadNs + ",";
         String suffix = "," + f.displayClock + "," + f.displayPhase + "," + f.bound + "," + f.sunChange + "," + f.geometryChange + "," + f.emitterChange + ","
-            + f.recentered + "," + f.visibility + "," + f.source + "," + f.cells + "," + f.workerSweeps + "," + f.complete + "\n";
+            + f.recentered + "," + f.visibility + "," + f.source + "," + f.cells + "," + f.workerSweeps + "," + f.complete
+            + "," + f.radianceBytes + "," + f.radianceWrites + "," + f.maskBytes + "\n";
         for (int dz = 0; dz < depth; dz++) {
             for (int dx = 0; dx < width; dx++) {
                 int x = x0 + dx, z = z0 + dz;

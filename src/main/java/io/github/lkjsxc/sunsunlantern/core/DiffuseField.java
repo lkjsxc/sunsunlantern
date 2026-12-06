@@ -16,7 +16,7 @@ import java.util.function.LongSupplier;
 public final class DiffuseField {
     public static final int LAYERS = 5;
 
-    /** Renderer submissions carry six texels per face. Six 32-cell bands fit in the 60 KiB upload cap. */
+    /** Fixed-row callers cap output here. The sparse renderer caps physical spans at submission. */
     public enum PublicationPasses {
         ALL(8), COLD(6), WARM(6);
 
@@ -128,6 +128,14 @@ public final class DiffuseField {
     private long visibilityRebuilds, visibilityRays, gatheredFaces, reusedBounceFaces;
 
     public record Band(int y, int z, int sweep, short[] texels) {
+        public boolean present(int x) {
+            int first = x * 6 * LAYERS * 4;
+            for (int face = 0; face < 6; face++) {
+                if (texels[first + face * LAYERS * 4 + 3] != 0) return true;
+            }
+            return false;
+        }
+
         public boolean lit(int x) {
             int start = x * 6 * LAYERS * 4;
             for (int at = start; at < start + 6 * LAYERS * 4; at += LAYERS * 4) {
@@ -296,7 +304,17 @@ public final class DiffuseField {
         return advance(budgetNs, PublicationPasses.ALL, clock);
     }
 
+    /** Sparse renderer batches may span several draws. The render thread independently caps physical copies. */
+    public List<Band> advanceSparse(long budgetNs, PublicationPasses output) {
+        if (output == PublicationPasses.ALL) throw new IllegalArgumentException("Sparse output requires a renderer pass");
+        return advance(budgetNs, output, System::nanoTime, GiSparseTransfers.MAX_WRITES);
+    }
+
     List<Band> advance(long budgetNs, PublicationPasses output, LongSupplier clock) {
+        return advance(budgetNs, output, clock, output.maxBands);
+    }
+
+    private List<Band> advance(long budgetNs, PublicationPasses output, LongSupplier clock, int maxBands) {
         long start = clock.getAsLong();
         if (passes == null) {
             passes = java.util.Objects.requireNonNull(output);
@@ -313,8 +331,8 @@ public final class DiffuseField {
         } else if (passes != output) {
             throw new IllegalArgumentException("Cannot change publication passes during a solve");
         }
-        List<Band> bands = new ArrayList<>(passes.maxBands);
-        while (!complete() && bands.size() < passes.maxBands) {
+        List<Band> bands = new ArrayList<>(maxBands);
+        while (!complete() && bands.size() < maxBands) {
             if (pendingTexels != null) {
                 int rowStart = pendingRow * facesPerRow;
                 int rowEnd = rowStart + facesPerRow;

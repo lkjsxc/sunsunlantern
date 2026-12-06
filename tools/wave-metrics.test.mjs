@@ -41,6 +41,18 @@ test("tied ranks, flat coordinates, exact frame spread and step size in a 16x16 
   close(costs.workerP95ms,.5);
   close(costs.frameP95ms,200);
   assert.equal(spearman([2,2,2],[1,2,3]),null);
+  assert.equal(costs.radianceBytesMax, undefined); // Old recordings lack these counters.
+  for (const f of run.frames) {
+    f.radianceBytes = f.id === 5 ? 61441 : 0;
+    f.radianceWrites = f.id === 5 ? 12 : 0;
+    f.maskBytes = f.id === 5 ? 32768 : 0;
+  }
+  const measured = analyze(run,[{name:"sun_step",time:.2}])[1].costs;
+  assert.equal(measured.radianceBytesMax,61441);
+  assert.equal(measured.radianceBytesTotal,61441);
+  assert.equal(measured.radianceWritesMax,12);
+  assert.equal(measured.maskBytesMax,32768);
+  assert.equal(measured.overCapFrames,1);
 });
 
 test("reversal episodes, zero-net transients, neighbors changing without a center change", () => {

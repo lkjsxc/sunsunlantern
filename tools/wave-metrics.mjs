@@ -89,6 +89,11 @@ export async function readTrace(path) {
         emitterChange: val("emitter_change"),
         samples: frames.length ? new Float64Array(coords.length * CHANNELS) : [],
       };
+      if ("radiance_bytes" in col) {
+        frame.radianceBytes = num("radiance_bytes");
+        frame.radianceWrites = num("radiance_writes");
+        frame.maskBytes = num("mask_bytes");
+      }
       if (frame.quality === "FAST" || frame.quality === "FULL") qualities.add(frame.quality);
       frames.push(frame);
       seen = new Set();
@@ -402,6 +407,13 @@ export function analyze(run, marks, groups = [], plateau = 0.5) {
       costs: { frameP50ms: quantile(intervals, .5), frameP95ms: quantile(intervals, .95), frameP99ms: quantile(intervals, .99),
         workerSlices: work.length, workerP95ms: quantile(work, .95), uploads: uploads.length,
         uploadP95ms: quantile(uploads, .95), bandsMax: Math.max(...frames.map(f => f.bands)),
+        ...(frames[0].radianceBytes === undefined ? {} : {
+          radianceBytesMax: Math.max(...frames.map(f => f.radianceBytes)),
+          radianceBytesTotal: frames.reduce((sum, f) => sum + f.radianceBytes, 0),
+          radianceWritesMax: Math.max(...frames.map(f => f.radianceWrites)),
+          maskBytesMax: Math.max(...frames.map(f => f.maskBytes)),
+          overCapFrames: frames.filter(f => f.radianceBytes > 60 * 1024 || f.maskBytes > 32 * 1024).length,
+        }),
         sweeps: [...new Set(frames.filter(f => f.bands).map(f => f.sweep))].sort((a,b) => a-b) },
       cohorts: cohorts.map(group => summarize(w, group, run.coords, plateau)) };
   });
@@ -428,6 +440,12 @@ function markdown(result) {
     [e.costs.frameP50ms,e.costs.frameP95ms,e.costs.frameP99ms].map(format).join("/"),
     format(e.costs.workerP95ms)+" ("+e.costs.workerSlices+")",format(e.costs.uploadP95ms)+" ("+e.costs.uploads+")",
     e.costs.bandsMax,e.costs.sweeps.join(",") || "—"])));
+  if (result.events.some(e => e.costs.radianceBytesMax !== undefined)) {
+    tables.push(table("## Texture transfers", ["Event","Peak radiance B/frame","Total radiance B",
+      "Peak radiance calls/frame","Peak mask B/frame","Frames exceeding byte limits"],
+      result.events.map(e => [e.event,e.costs.radianceBytesMax,e.costs.radianceBytesTotal,
+        e.costs.radianceWritesMax,e.costs.maskBytesMax,e.costs.overCapFrames])));
+  }
   tables.push(table("## Source and worker events", ["Event","First upload s","First complete after upload s","Sun key changes",
     "Median sun key interval s","Geometry changes","Recenters","Emitter changes"],
     result.events.map(e => [e.event,e.solver.firstUploadSec,e.solver.firstCompleteAfterUploadSec,e.solver.sunChanges,

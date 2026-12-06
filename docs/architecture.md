@@ -325,9 +325,14 @@ time of its oldest contributing source. At 20 seconds a released replacement tak
 over immediately, while a still-staged receiver returns to pending until refreshed.
 The render thread scans the atlas for expired sources only when a supersession reaches its deadline.
 
-The toroidal atlas grows from 7.5 to 9 MiB. A row is 9,216 bytes and at most six
-rows (55,296 bytes) plus a single 32 KiB validity mask may be submitted per
-frame. Recenter retains overlapping world slots without a radiance texture copy.
+The toroidal atlas grows from 7.5 to 9 MiB. Each displayed cell takes 288 bytes.
+A draw can submit 213 radiance cells (61,344 bytes) in at most 16 texture writes
+plus one 32 KiB validity mask. The renderer trims empty row ends and skips the
+largest interior gap of at least four cells. Toroidal wrap and primary admission
+can split those spans further. A partial row resumes on a later draw only while
+its ticket remains fresh. An accepted cell with no receiver is masked until a
+subsequent radiance write establishes new geometry. Recenter retains overlapping
+world slots without a radiance texture copy.
 The render thread retains two four-component half-float endpoints, previous
 visibility and a transition clock for each active slot. The R8 mask holds pending
 (0), revoked (1), held or waiting for its start tick (2), active (3–254) or settled (255) state. Progress, staging,

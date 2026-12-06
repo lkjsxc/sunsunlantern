@@ -19,7 +19,7 @@ public final class GiPublication {
     private static final long SOURCE_RETENTION_NS = 20_000_000_000L;
     private final int size;
     private final Source[] cells;
-    private final BitSet revoked = new BitSet(), dark = new BitSet();
+    private final BitSet revoked = new BitSet(), dark = new BitSet(), absent = new BitSet();
     private Domain domain;
     private long visibility;
     private Source latest = new Source(0, false);
@@ -56,6 +56,7 @@ public final class GiPublication {
         visibility++;
         Arrays.fill(cells, null);
         dark.clear();
+        absent.clear();
         revoked.set(0, cells.length, geometry);
         coverage = 0;
         maskDirty = true;
@@ -183,18 +184,31 @@ public final class GiPublication {
             while (width < limit && (sweep > 0 || acceptsPrimary(slot + width))) width++;
             upload.write(offset, atlasX, atlasY, width);
             for (int i = slot; i < slot + width; i++) {
-                if (cells[i] == null) {
-                    coverage++;
-                    maskDirty = true;
-                }
-                cells[i] = solving;
-                dark.set(i, !lit.test(offset + i - slot));
-                revoked.clear(i);
+                admit(i, lit.test(offset + i - slot));
             }
             uploaded += width;
             offset += width;
         }
         return uploaded;
+    }
+
+    boolean acceptsCell(int slot, int sweep) { return sweep > 0 || acceptsPrimary(slot); }
+
+    void admit(int slot, boolean lit) { record(slot, lit, false); }
+
+    // Retain the acceptance/source proof for primary scheduling. Until a real face upload, the
+    // shader must treat this slot as unavailable even if it contains a stale physical texel.
+    void absent(int slot) { record(slot, false, true); }
+
+    private void record(int slot, boolean lit, boolean noFaces) {
+        boolean wasVisible = cells[slot] != null && !absent.get(slot);
+        boolean visible = !noFaces;
+        if (wasVisible != visible || revoked.get(slot)) maskDirty = true;
+        if (cells[slot] == null) coverage++;
+        cells[slot] = solving;
+        dark.set(slot, !lit);
+        absent.set(slot, noFaces);
+        revoked.clear(slot);
     }
 
     private boolean acceptsPrimary(int slot) {
@@ -206,7 +220,7 @@ public final class GiPublication {
     }
 
     public int validity(int slot) {
-        return cells[slot] != null ? 255 : revoked.get(slot) ? 127 : 0;
+        return cells[slot] != null && !absent.get(slot) ? 255 : revoked.get(slot) ? 127 : 0;
     }
 
     public boolean writeMask(ByteBuffer pixels) { return writeMask(pixels, null); }
@@ -215,7 +229,7 @@ public final class GiPublication {
         boolean fadeChanged = history != null && history.takeMaskChange();
         if (!maskDirty && !fadeChanged) return false;
         for (int i = 0; i < cells.length; i++) {
-            if (cells[i] != null) pixels.put((byte) (history == null ? 255 : history.progressCode(i)));
+            if (cells[i] != null && !absent.get(i)) pixels.put((byte) (history == null ? 255 : history.progressCode(i)));
             else {
                 if (history != null) history.forget(i);
                 pixels.put((byte) (revoked.get(i) ? 1 : 0));
@@ -235,6 +249,7 @@ public final class GiPublication {
     private void remove(int index) {
         if (cells[index] != null) {
             cells[index] = null;
+            absent.clear(index);
             coverage--;
             maskDirty = true;
         }

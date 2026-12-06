@@ -29,3 +29,5 @@ A valid face and an explicitly revoked face have defined atlas behavior. Pending
 - **Work.** Frame intervals exclude the zero interval on join. Worker and upload p95 use positive measured durations from active work only. The sweep column is the recorded last accepted band on each uploading frame. A frame may span multiple sweeps. Compare the same scene and route under matched instrumentation, with sufficient active samples; frame times alone cannot identify GPU cost.
 
 A cohort file is a JSON array of objects with a unique `name` and optional `x`, `y`, `z` pairs of inclusive integer bounds. Cohorts may overlap. The `grid` row covers every receiver. A dash denotes an unavailable or undefined measurement.
+
+Sparse-publication recordings also include `radiance_bytes`, `radiance_writes` and `mask_bytes` from the actual upload calls. The transfer table gives their per-frame maxima and counts budget violations against 60 KiB of radiance and one 32 KiB mask. A row split across draws contributes to the logical band count in each draw that actually transfers part of it. Historical traces retain their original tables because they lack these counters.

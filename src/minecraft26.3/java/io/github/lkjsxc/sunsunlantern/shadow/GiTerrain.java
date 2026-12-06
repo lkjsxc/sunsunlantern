@@ -25,6 +25,7 @@ import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.GiPublication;
+import io.github.lkjsxc.sunsunlantern.core.GiSparseTransfers;
 import io.github.lkjsxc.sunsunlantern.core.GiDisplayHistory;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.PublicationPasses;
 import io.github.lkjsxc.sunsunlantern.core.GiPublication.Ticket;
@@ -95,6 +96,8 @@ public final class GiTerrain extends RenderPipeline {
     private static Quality quality;
     private static boolean geometryDirty;
     private static CompletableFuture<Update> pending;
+    private static Update submitting;
+    private static GiSparseTransfers transfers;
     private static DiffuseField solver;
     private static GiScene solverScene;
     private static Quality solverQuality;
@@ -328,63 +331,73 @@ public final class GiTerrain extends RenderPipeline {
             METER.endSelection();
         }
 
-        if (pending != null && pending.isDone()) {
+        if (submitting != null || pending != null && pending.isDone()) {
             try {
-                var update = pending.join();
-                if (trace != null) {
-                    trace.workerNs = update.elapsedNs;
-                    trace.workerSweeps = update.sweeps;
+                boolean received = submitting == null;
+                if (received) {
+                    submitting = pending.join();
+                    pending = null;
+                    transfers = new GiSparseTransfers(submitting.ticket, submitting.bands);
+                    if (trace != null) {
+                        trace.workerNs = submitting.elapsedNs;
+                        trace.workerSweeps = submitting.sweeps;
+                    }
+                    if (submitting.world == world) {
+                        solver = submitting.field;
+                        solverScene = submitting.snapshot;
+                        solverQuality = submitting.quality;
+                        solverTicket = submitting.ticket;
+                        solverWorld = submitting.world;
+                    }
                 }
-                if (update.world == world) {
-                    solver = update.field;
-                    solverScene = update.snapshot;
-                    solverQuality = update.quality;
-                    solverTicket = update.ticket;
-                    solverWorld = update.world;
-                }
+                var update = submitting;
                 if (PUBLICATION.accepts(update.ticket)) {
                     long uploadStart = System.nanoTime();
-                    int uploaded = 0, indirect = 0;
-                    for (var band : update.bands) {
-                        int cells = PUBLICATION.publish(update.ticket, band.y(), band.z(), band.sweep(), now, band::lit,
-                            (offset, x, y, width) -> {
-                                int texels = width * TEXELS_PER_CELL;
-                                staging.clear();
-                                var packed = staging.asShortBuffer();
-                                history.pack(band, offset, y * SIZE + x, width, PUBLICATION, packed);
-                                packed.flip();
-                                staging.limit(texels * 8);
-                                TextureUpload.write(encoder, field, staging, x * TEXELS_PER_CELL, y, texels, 1);
-                                if (trace != null) TRACE.radiance(packed, x, y, width);
-                            });
-                        if (trace != null && cells > 0) {
-                            trace.bands++;
-                            trace.sweep = band.sweep();
-                            trace.cells += cells;
+                    var sent = transfers.drain(PUBLICATION, now, (band, offset, x, y, width) -> {
+                        int texels = width * TEXELS_PER_CELL;
+                        staging.clear();
+                        var packed = staging.asShortBuffer();
+                        history.pack(band, offset, y * SIZE + x, width, PUBLICATION, packed);
+                        packed.flip();
+                        staging.limit(texels * 8);
+                        TextureUpload.write(encoder, field, staging, x * TEXELS_PER_CELL, y, texels, 1);
+                        if (trace != null) {
+                            trace.radianceBytes += texels * 8;
+                            trace.radianceWrites++;
+                            TRACE.radiance(packed, x, y, width);
                         }
-                        if (cells == SIZE) METER.accept(meterCohort, band, SIZE, quality.finalSweep());
-                        uploaded += cells;
-                        if (band.sweep() > 0 && cells > 0) indirect++;
-                    }
-                    if (update.sweeps > 0 && update.snapshot.sameCapture(scene)) {
+                    }, band -> METER.accept(meterCohort, band, SIZE, quality.finalSweep()));
+                    if (transfers.complete() && update.sweeps > 0 && update.snapshot.sameCapture(scene)) {
                         PUBLICATION.finishPrimary(update.ticket, now);
                     }
-                    complete = solver.complete();
+                    complete = transfers.complete() && solver.complete();
                     if (complete && PUBLICATION.fresh(update.ticket, now)) history.finish(update.ticket);
-                    if (trace != null) trace.uploadNs = System.nanoTime() - uploadStart;
+                    if (trace != null) {
+                        trace.bands = sent.rows();
+                        trace.sweep = sent.lastSweep();
+                        trace.cells = sent.cells();
+                        trace.uploadNs = System.nanoTime() - uploadStart;
+                    }
                     if (complete) METER.complete(meterCohort);
                     if (TIMING) {
                         LanternClient.LOGGER.info("GI publish ns={} first={} covered={} cells={} uploadNs={} visibility={} source={}",
-                            System.nanoTime(), indirect, PUBLICATION.coverage(), uploaded, System.nanoTime() - uploadStart,
+                            System.nanoTime(), sent.indirectRows(), PUBLICATION.coverage(), sent.cells(), System.nanoTime() - uploadStart,
                             update.ticket.visibility(), update.ticket.source());
-                        LanternClient.LOGGER.info("GI worker epoch={} sweep={} ns={} rows={} rebuilds={} complete={}",
+                        if (received) LanternClient.LOGGER.info("GI worker epoch={} sweep={} ns={} rows={} rebuilds={} complete={}",
                             update.ticket.visibility(), update.sweeps, update.elapsedNs, update.bands.size(), update.rebuilds, complete);
                     }
                 } else if (TIMING) {
                     LanternClient.LOGGER.info("GI discarded ns={} visibility={} source={}",
                         now, update.ticket.visibility(), update.ticket.source());
                 }
+                if (!PUBLICATION.accepts(update.ticket) || transfers.complete()) {
+                    submitting = null;
+                    transfers = null;
+                }
             } catch (RuntimeException failure) {
+                pending = null;
+                submitting = null;
+                transfers = null;
                 LanternClient.LOGGER.error("Diffuse terrain calculation or publication failed", failure);
                 PUBLICATION.invalidate(false);
                 revokeMeter();
@@ -392,14 +405,17 @@ public final class GiTerrain extends RenderPipeline {
                 solverScene = null;
                 solverTicket = null;
             }
-            pending = null;
         }
         if (meter) {
             if (PUBLICATION.fresh(solverTicket, now)) METER.meter(meterCohort, ViewCelestial.meter());
             if (TIMING) LanternClient.LOGGER.info("GI meter cohort={} complete={} samples={} ns={}",
                 meterCohort, complete, ViewCelestial.meter().acceptedSamples(), System.nanoTime() - meterStart);
         }
-        if (pending == null) {
+        if (submitting != null && trace != null) {
+            trace.visibility = submitting.ticket.visibility();
+            trace.source = submitting.ticket.source();
+        }
+        if (pending == null && submitting == null) {
             var ticket = PUBLICATION.solve(complete);
             if (trace != null) {
                 trace.visibility = ticket.visibility();
@@ -412,7 +428,10 @@ public final class GiTerrain extends RenderPipeline {
         mask.clear();
         if (PUBLICATION.writeMask(mask, history)) {
             TextureUpload.write(encoder, validity, mask, 0, 0, SIZE, SIZE * SIZE);
-            if (trace != null) TRACE.mask(mask);
+            if (trace != null) {
+                trace.maskBytes = SIZE * SIZE * SIZE;
+                TRACE.mask(mask);
+            }
         }
 
         if (trace != null) trace.complete = complete;
@@ -466,7 +485,7 @@ public final class GiTerrain extends RenderPipeline {
                 }
             }
             long rebuilds = task.visibilityRebuilds();
-            var bands = task.advance(Math.max(0, preset.sliceNs - (System.nanoTime() - start)), passes);
+            var bands = task.advanceSparse(Math.max(0, preset.sliceNs - (System.nanoTime() - start)), passes);
             long elapsed = System.nanoTime() - start;
             return new Update(level, ticket, task, prepared, preset, bands, elapsed,
                 task.visibilityRebuilds() - rebuilds, task.completedSweeps());
@@ -485,6 +504,8 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     private static void discardCache() {
+        submitting = null;
+        transfers = null;
         if (pending != null) {
             pending.cancel(false);
             pending = null;
