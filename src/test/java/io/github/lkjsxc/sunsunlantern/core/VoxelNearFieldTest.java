@@ -96,6 +96,26 @@ final class VoxelNearFieldTest {
         }
     }
 
+    @Test void fastShelteredFloorResolvesLateralSkyAcrossTheRoofEdge() {
+        var scene = new Rooms();
+        for (int x = 0; x < 27; x++) for (int z = 3; z <= 29; z++) scene.set(x, 23, z, WALL);
+        for (int x = 21; x <= 23; x++) scene.set(x, 16, 16, WALL);
+        var field = solve(scene, SUN, Quality.FAST);
+        // Cosine-weighted fractions visible at 12-block reach, 5.5, 4.5 and 3.5
+        // blocks inside a straight edge six blocks above the receiver.
+        double[] visible = {0.1485, 0.1891, 0.2398};
+        for (int i = 0; i < visible.length; i++) {
+            float skyBlue = field.incident(21 + i, 16, 16, 1)[2];
+            assertEquals(visible[i], skyBlue / SUN.skyPower(), 0.04);
+        }
+        scene.set(21, 23, 16, VoxelTransport.AIR);
+        field.restart(scene, SUN, new DirtyRegions().blockColumn(21, 16));
+        finish(field, Quality.FAST);
+        assertEquals(12, field.visibilitySamples(21, 16, 16, 1));
+        assertArrayEquals(solve(scene, SUN, Quality.FAST).incident(21, 16, 16, 1),
+            field.incident(21, 16, 16, 1));
+    }
+
     @Test void oneVoxelRoofApertureClosesWithoutLeakOrStaleBounce() {
         var scene = new Rooms();
         // A one-air-voxel ceiling passage directly above the floor. Remove the

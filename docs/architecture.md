@@ -287,7 +287,9 @@ and share material, visibility and indirect transport. One bounded worker
 slice can run per render frame. Rays use conservative voxel visibility and
 stop at unknown geometry. Full traces 24 cosine-weighted directions up to 18
 blocks and advances six indirect sweeps with a 1.5 ms slice. Fast traces 12
-directions up to 12 blocks and advances four sweeps with a 0.75 ms slice. Every
+directions on ordinary faces, using 24 on otherwise planar upward faces beneath cover
+to resolve sky visible around the cover. Fast retains a 12-block reach and four sweeps
+with a 0.75 ms slice. Every
 sweep reads the preceding sweep's radiance and skips rows without receivers.
 A primary scan that finds no receivers finishes after any retained rows have been cleared.
 Use `-Dsunsunlantern.giQuality=fast` or `full` to measure the GI tiers with

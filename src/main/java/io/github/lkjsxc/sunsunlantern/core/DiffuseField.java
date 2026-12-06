@@ -58,6 +58,7 @@ public final class DiffuseField {
 
         private double[][] directionsFor(int count) {
             if (count == hemisphere.length) return hemisphere;
+            if (count == FULL.hemisphere.length) return FULL.hemisphere;
             if (count == nearHemisphere.length) return nearHemisphere;
             if (count == cornerHemisphere.length) return cornerHemisphere;
             return gapHemisphere;
@@ -609,13 +610,13 @@ public final class DiffuseField {
 
     /** Classify receiver-side geometry within two voxels, not source strength.
      * Record all queries, including negative tests, so a later edit can enter or
-     * leave the refined class. Ordinary planar, unoccluded faces keep their old
+     * leave the refined class. Open planar faces keep their ordinary
      * estimator. A close perpendicular wall, corner or one-cell passage uses a
      * denser equal-area disk quadrature, still from the exact face center.
      * An opposing face across one air voxel gets a dedicated gap budget: a
      * small opening in such a nearby plane has a particularly small projected
      * solid angle. Fast grades the budgets by proximity; Full uses 60 for
-     * each refined class. At most nine occupancy queries, all in the same
+     * each refined class. The geometry queries stay in the same
      * bounded dependency mask. Neither emitters nor time select it. */
     private int neighborhoodSamples(int normal) {
         int ax = blockX + VoxelTransport.DX[normal];
@@ -636,6 +637,11 @@ public final class DiffuseField {
                 ay + 2 * VoxelTransport.DY[side], az + 2 * VoxelTransport.DZ[side]))
                 return quality.nearHemisphere.length;
         }
+        // Under an overhead blocker, lateral sky can supply all of the primary light.
+        // Resolve its angular extent at the ordinary Full density, still within Fast reach.
+        // The exposure check already registered this air cell and its heightmap section.
+        if (quality == Quality.FAST && normal == 1 && !scene.openSky(ax, ay, az))
+            return Quality.FULL.hemisphere.length;
         return quality.hemisphere.length;
     }
 
