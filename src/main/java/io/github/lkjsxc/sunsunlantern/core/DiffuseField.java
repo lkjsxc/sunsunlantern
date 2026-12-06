@@ -29,8 +29,12 @@ public final class DiffuseField {
         }
 
         private boolean encodes(int sweep, Quality quality) {
-            return this == ALL || sweep == quality.sweeps || (this == COLD || this == REOPEN)
-                && (sweep <= 1 || quality == Quality.FAST && sweep == 2);
+            return switch (this) {
+                case ALL -> true;
+                case WARM -> sweep == quality.sweeps;
+                case COLD -> sweep == quality.sweeps || sweep <= (quality == Quality.FAST ? 2 : 1);
+                case REOPEN -> sweep == quality.sweeps || sweep <= 2;
+            };
         }
     }
     public enum Quality {
@@ -804,8 +808,8 @@ public final class DiffuseField {
         state.computedLevel = sweep;
     }
 
-    /** For a fresh row the primary has already been sent. Only Full/Fast bounce one and Fast
-     * bounce two can be intermediate outputs. Their other encoded channels remain identical. */
+    /** For a fresh row the primary has already been sent. The first two indirect orders can
+     * be intermediate outputs. Their other encoded channels remain identical. */
     private boolean addedIndirect(FaceState state) {
         float[] light = state.light;
         if (sweep == 1) return light[3] > 0 || light[4] > 0 || light[5] > 0;

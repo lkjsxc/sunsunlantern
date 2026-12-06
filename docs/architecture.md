@@ -317,7 +317,8 @@ For a removed source, every direct ray and every donor-to-receiver ray stays in
 the air component of an emitting outlet. The flood from the old air position or the
 exposed cardinal sides of a solid source therefore covers all its bounce orders.
 When a break opens a previously source-less component, settled dark receivers in that
-component can show their first positive primary or early indirect estimate. The worker
+component can show their first positive estimate from primary light or either of the first two
+indirect orders in both tiers. The worker
 visits those rows first, reads the same complete preceding bounce order, and confirms
 each early recipient with the final result. Its outgoing black endpoint retains coverage
 with no visibility class. The first positive contribution keeps the class of the face

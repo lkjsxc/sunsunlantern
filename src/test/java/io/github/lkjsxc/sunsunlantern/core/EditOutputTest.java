@@ -155,7 +155,8 @@ final class EditOutputTest {
                 field.restart(rooms, SUN, new DirtyRegions().blockColumn(7, 7).block(8, 4, 7));
                 var early = new BitSet();
                 early.set(witness);
-                early.set(cell(8, 3, 8));
+                int indirectWitness = cell(8, 3, 8);
+                early.set(indirectWitness);
                 var farEvidence = new BitSet();
                 farEvidence.set(cell(25, 3, 23) / DOMAIN.size());
                 if (!interrupted) field.restrictEditOutput(new BitSet(), farEvidence);
@@ -163,6 +164,7 @@ final class EditOutputTest {
 
                 var earlySweeps = new BitSet();
                 boolean positiveBeforeFinal = false;
+                int firstIndirectWrite = -1;
                 while (!field.complete()) {
                     var bands = field.advanceSparse(quality.sliceNs, PublicationPasses.REOPEN);
                     assertTrue(bands.size() <= GiSparseTransfers.MAX_WRITES);
@@ -180,6 +182,9 @@ final class EditOutputTest {
                             if (band.requiresUpload(x)) {
                                 System.arraycopy(band.texels(), x * WORDS, image, (start + x) * WORDS, WORDS);
                                 positiveBeforeFinal |= intermediate && start + x == witness && band.lit(x);
+                                if (start + x == indirectWitness && firstIndirectWrite < 0 && band.lit(x)) {
+                                    firstIndirectWrite = band.sweep();
+                                }
                             } else if (intermediate) assertFalse(band.present(x));
                         }
                     }
@@ -190,9 +195,10 @@ final class EditOutputTest {
                     // The restored lamp lights both intervening donors. The narrow
                     // sun aperture can give these same cells a zero first bounce.
                     assertTrue(earlySweeps.get(1));
-                    assertEquals(quality == Quality.FAST, earlySweeps.get(2));
+                } else if (quality == Quality.FULL) {
+                    assertEquals(2, firstIndirectWrite, "aperture receiver first lit by the second bounce");
                 }
-                assertTrue(earlySweeps.nextSetBit(quality == Quality.FAST ? 3 : 2) < 0);
+                assertTrue(earlySweeps.nextSetBit(3) < 0);
                 var expected = image();
                 replay(new DiffuseField(rooms, DOMAIN, SUN, quality), quality, expected);
                 assertArrayEquals(expected, image, "reopen " + quality + " interrupted=" + interrupted);

@@ -194,11 +194,18 @@ final class GiSparseTransfersTest {
         assertArrayEquals(new int[]{4,2,0,1}, a.writes.getFirst());
         assertArrayEquals(firstCell, Arrays.copyOfRange(a.pixels, 6 * CELL, 7 * CELL));
 
+        // All three selected cells now have light, but only x=5 still needs a first write.
+        var higher = band(8, 0, 0, 2, x -> true, x -> true);
+        var third = new GiSparseTransfers(open, List.of(new Band(0, 0, 2, higher.texels(), expected)));
+        a.writes.clear();
+        assertEquals(1, third.drain(a.pub, 1, a::upload, b -> {}).cells());
+        assertArrayEquals(new int[]{5,3,0,1}, a.writes.getFirst());
+
         // The final must replace a provisional endpoint even if the worker certifies
         // equality against the pre-edit endpoint for that cell.
         var finalBand = new Band(0, 0, 6, prior.texels(), new BitSet());
         var tx = new GiSparseTransfers(open, List.of(finalBand));
-        assertEquals(3, tx.drain(a.pub, 1, a::upload, b -> {}).cells(), "two early cells and one empty padding cell");
+        assertEquals(4, tx.drain(a.pub, 1, a::upload, b -> {}).cells(), "three early cells and one empty padding cell");
         assertEquals(0, a.pixels[6 * CELL]);
         assertEquals(0, a.pixels[2 * CELL + 4 * FACE]);
         var stale = new GiSparseTransfers(open, List.of(primary));
