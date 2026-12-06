@@ -32,3 +32,27 @@ The reducer checks the screenshot's recorded camera position, biome, teleport po
 `grass-ratios.tsv` includes plant/bare, bare/white, bare/stone and geometry/control ratios plus chromaticity distances. `grass-contrasts.tsv` compares plant/bare across sun and shade, Full/Fast to Off, and the same isolated plane from two viewpoints using absolute difference over the two-view mean. Supply `--baseline BASELINE/grass-means.tsv` for changes in bare grass, stone and white concrete. NA represents missing pixels, zero denominator or undefined black chromaticity. No hypothesis passes on an NA. Ordinary pixel count is not a count of independent world samples. This fixture makes no timing or sealed-room claim.
 
 Focused checks use `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/grass`. The scripts require Python 3.11+, NumPy and Pillow, as provided by the software harness.
+
+## Registered blade and exchanged strip positions
+
+The full-silhouette front/back metric includes every tagged screen pixel on the chosen physical blade. Run the following supplemental comparison to resample corresponding pieces of that blade. Make a new test JAR from the current fixture tools and the runtime JAR being measured as above.
+
+```sh
+GRASS_QUAD_UV=1 GRASS_POSES='plane-sun plane-shade' bash tools/grass/capture.sh "$HARNESS" "$PRIVATE/meadow-test.jar" plane-pair plains full
+python3 tools/grass/diagnostics.py pair --out "$PRIVATE/plane-pairs.tsv" "$HARNESS/../captures/plane-pair"
+```
+
+The added diagnostic PNG encodes horizontal tangent and vertical height on the same physical plane in bins of 1/48 block. Both views use fixed world axes and the tagged plane normal even when the viewer crosses the plane. The reducer requires the two ordinary geometry masks to match at each pose. It intersects the bins visible in both views, averages the visible linear luminance inside each bin separately for each view, then gives each corresponding physical bin equal weight. Results include shared and view-only counts, retained pixel counts, absolute difference between the two means and mean absolute within-bin difference. The target minimum is four pixels per view. One and eight also appear so edge sensitivity is visible. SOURCE and DIRECT distinguish texture or exposure from actual directional irradiance. Pixel filtering, sub-bin coverage and genuinely occluded texels can still differ. Report these results alongside the existing unregistered whole-silhouette difference.
+
+The strip exchange puts dirt path, farmland and layered snow in their former full control positions, and vice versa, using the same biome, time, camera, top sprites and surrounding geometry. It retains the unchanged stone, concrete and grass witnesses. A quick paired replay uses the two down poses. The Off captures give the identical comparison with the saved bounce setting disabled.
+
+```sh
+for arm in full off; do
+    GRASS_POSES=down bash tools/grass/capture.sh "$HARNESS" "$PRIVATE/meadow-test.jar" "normal-$arm" plains "$arm"
+    GRASS_POSES=down GRASS_SWAP=1 bash tools/grass/capture.sh "$HARNESS" "$PRIVATE/meadow-test.jar" "exchanged-$arm" plains "$arm"
+done
+python3 tools/grass/measure.py --out "$PRIVATE/strip-metrics" "$HARNESS"/../captures/{normal,exchanged}-{full,off}
+python3 tools/grass/diagnostics.py swap "$PRIVATE/strip-metrics/grass-means.tsv" --out "$PRIVATE/strips.tsv"
+```
+
+The two same-row ratios compare each material to its full reference at the same X/Z band in opposite runs. Their geometric mean balances the original and exchanged band positions. The table retains both uncorrected cross-row ratios, pixel counts, mean luminances and the unchanged-control ratio. Surface Y, adjacent geometry, AO, local indirect transport, sampled texels and exposure can still change between arrangements. Check the direct inspection layer and unchanged witnesses before attributing any difference to the partial receiver. With zero denominator the ratio is NA.

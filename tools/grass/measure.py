@@ -21,7 +21,7 @@ TO_XYZ = np.array([[.4124564, .3575761, .1804375],
                    [.0193339, .1191920, .9503041]])
 VALUES = np.arange(256, dtype=float) / 255
 LINEAR = np.where(VALUES <= .04045, VALUES / 12.92, ((VALUES + .055) / 1.055) ** 2.4)
-SHOT = re.compile(r"grass-(plains|swamp|badlands|snowy_plains)-(.+)-(full|fast|off)-(color|source|direct|bounce1|mask|mask-repeat)")
+SHOT = re.compile(r"grass-(plains|swamp|badlands|snowy_plains)-(.+)-(full|fast|off)-(color|source|direct|bounce1|mask|mask-repeat|quad-uv)")
 FIELD = re.compile(r"FIELD PROOF (grass-[\w-]+) eye=\(([^)]+)\).*?complete=(\w+) quality=(\w+)")
 BIOME = re.compile(r"WATER PROOF (grass-[\w-]+) .+? minecraft:([\w]+) NONE tick=")
 
@@ -117,7 +117,7 @@ def stats(image_rgb, mask):
 def reduce(captures_by_key):
     sums = defaultdict(lambda: np.zeros(4))
     for (biome, pose, arm, layer), shot in captures_by_key.items():
-        if layer.startswith("mask"):
+        if layer.startswith("mask") or layer == "quad-uv":
             continue
         mask_arm = arm if arm != "off" else "full"
         reference = captures_by_key[biome, pose, mask_arm, "mask"]
@@ -135,8 +135,10 @@ def reduce(captures_by_key):
             if subject.startswith("full_") and subject[5:] not in shot.verified_controls:
                 value = np.zeros(4)  # Never call an unverified terracotta top a material match.
             sums[biome, pose, arm, layer, exposure, subject] += value
-            if pose.endswith(("-meadow", "-strips")):
-                sums[biome, pose.split("-")[0], arm, layer, exposure, subject] += value
+            regular = pose.removesuffix("-swapped")
+            if regular.endswith(("-meadow", "-strips")):
+                family = regular.split("-")[0] + ("-swapped" if regular != pose else "")
+                sums[biome, family, arm, layer, exposure, subject] += value
     return sums
 
 

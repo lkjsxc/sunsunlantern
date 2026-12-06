@@ -42,12 +42,12 @@ vec3 grassMask(out float coverage, out vec3 normal) {
         bool isolated = abs(p.z - 16.5) < 0.8 && min(abs(p.x - 12.5), abs(p.x - 20.5)) < 0.8;
         if (isolated && normal.x * normal.z > 0.0) tag = 211; // one physical quad in both views
     } else if (normal.y > 0.99) {
-        if (strip == 4 && abs(p.y - 0.9375) < 0.015) material = 7;
-        if (strip == 5 && abs(p.y - 1.0) < 0.015) material = 8;
-        if (strip == 6 && abs(p.y - 0.9375) < 0.015) material = 9;
-        if (strip == 7 && abs(p.y - 1.0) < 0.015) material = 10;
-        if (strip == 8 && abs(p.y - 1.125) < 0.015) material = 11;
-        if (strip == 9 && abs(p.y - 1.0) < 0.015) material = 12;
+        if ((strip == 4 || strip == 5) && abs(p.y - 0.9375) < 0.015) material = 7;
+        if ((strip == 4 || strip == 5) && abs(p.y - 1.0) < 0.015) material = 8;
+        if ((strip == 6 || strip == 7) && abs(p.y - 0.9375) < 0.015) material = 9;
+        if ((strip == 6 || strip == 7) && abs(p.y - 1.0) < 0.015) material = 10;
+        if ((strip == 8 || strip == 9) && abs(p.y - 1.125) < 0.015) material = 11;
+        if ((strip == 8 || strip == 9) && abs(p.y - 1.0) < 0.015) material = 12;
         if (strip == 10 && abs(p.y - 1.0) < 0.015) material = 13;
         if (strip == 11 && abs(p.y - 1.0) < 0.015) material = 14;
         if ((strip < 4 || strip > 12) && abs(p.y - 1.0) < 0.015) material = grassPlant(cell) == 0 ? 1 : 2;
@@ -56,6 +56,16 @@ vec3 grassMask(out float coverage, out vec3 normal) {
         // Grass side on the north lip of each trench. Keep the upper tint band too.
         material = 6;
         if (p.y >= 0.8) tag = 181;
+    }
+    if (GiOptions.y == 5) {
+        if (tag != 211 || material != 3) return vec3(0.0);
+        vec2 d = p.xz - vec2(p.x < 16.0 ? 12.5 : 20.5, 16.5);
+        // Encode fixed physical bins on the identified blade plane. The plane's
+        // normal has equal-sign X/Z, so (1, -1) runs along its horizontal tangent.
+        int u = int(floor((dot(d, vec2(0.70710678, -0.70710678)) + 1.25) * 48.0));
+        int v = int(floor((p.y - 0.5) * 48.0));
+        if (u < 0 || u >= 128 || v < 0 || v >= 128) return vec3(0.0);
+        return vec3(2 * u + 1, 2 * v + 1, p.x < 16.0 ? 225 : 229) / 255.0;
     }
     if (material == 0) return vec3(0.0);
     return vec3(10 + material * 11, p.x < 16.0 ? 69 : 199, tag) / 255.0;

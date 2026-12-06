@@ -39,7 +39,7 @@ def poses():
             yield f"plane-{light}-{side}", (x + .5 + d, 159.98, z + .5 + d, yaw, 3)
 
 
-def fixture(biome, arm, selected):
+def fixture(biome, arm, selected, quad_uv=False, swap=False):
     offset = BIOMES[biome]
     events = []
     tick = 1
@@ -75,6 +75,8 @@ def fixture(biome, arm, selected):
     fill(0, 167, 0, 15, 167, 31, "stone")
     for z in range(32):
         strip = z % 16
+        if swap and 4 <= strip <= 9:
+            strip ^= 1
         if strip in STRIPS:
             fill(0, 160, z, 31, 160, z, STRIPS[strip])
             if strip == 8:
@@ -92,12 +94,15 @@ def fixture(biome, arm, selected):
         cmd(f"tp @s {offset+x:.4f} {y:.4f} {z:.4f} {yaw:.4f} {pitch:.4f}", 35)
         if arm != "off":
             event("await-gi", wait=6)
-        prefix = f"grass-{biome}-{pose}-{arm}"
+        prefix = f"grass-{biome}-{pose}{'-swapped' if swap else ''}-{arm}"
         event("mark", prefix)
         layers = ("color",) if arm == "off" else ("mask", *LAYERS, "mask-repeat")
+        if quad_uv and pose.startswith("plane-") and arm != "off":
+            layers = (*layers[:-1], "quad-uv", layers[-1])
         for layer in layers:
             if arm != "off":
-                event("layer", "blockers" if layer.startswith("mask") else layer, 5)
+                inspection = "blockers" if layer.startswith("mask") else "sky_visibility" if layer == "quad-uv" else layer
+                event("layer", inspection, 5)
             event("shot", f"{prefix}-{layer}", 5)
     event("stop")
     return events
@@ -125,7 +130,7 @@ def main():
             raise SystemExit("Unexpected harness bounce configuration")
         if arm == "off":
             config.write_text(settings.replace("bouncedSunlight=true\n", "bouncedSunlight=false\n"))
-    for row in fixture(biome, arm, selected):
+    for row in fixture(biome, arm, selected, os.environ.get("GRASS_QUAD_UV") == "1", os.environ.get("GRASS_SWAP") == "1"):
         print(*row, sep="\t")
 
 

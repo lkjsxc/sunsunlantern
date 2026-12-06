@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 from mask_jar import INCLUDE, write_test_jar
+from diagnostics import bin_samples, pair_bins
 from measure import LINEAR, captures, mask_codes, reduce, stats, tables
 from plan import fixture, plant, poses
 
@@ -87,6 +88,32 @@ class GrassFixtureTest(unittest.TestCase):
             shots["plains", "oblique-meadow", "off", "color"].eye = (16.1, 165.62, 12.0)
             with self.assertRaisesRegex(ValueError, "Camera mismatch"):
                 reduce(shots)
+
+    def test_pair_world_bins_once_despite_unequal_screen_pixel_counts(self):
+        def view(n, m):
+            uv = np.zeros((1, n + m, 3), dtype=np.uint8)
+            colors = np.zeros_like(uv)
+            uv[:, :n] = (3, 3, 225)
+            uv[:, n:] = (5, 3, 225)
+            colors[:, :n] = 64
+            colors[:, n:] = 180
+            mask = np.full((1, n + m), 131)
+            return bin_samples(uv, mask, colors, "shade")
+        paired = pair_bins(view(8, 80), view(80, 8), 4)
+        self.assertEqual(paired[:5], (2, 0, 0, 88, 88))
+        self.assertAlmostEqual(paired[5], (LINEAR[64] + LINEAR[180]) / 2)
+        np.testing.assert_allclose(paired[-2:], (0.0, 0.0), atol=1e-14)
+        self.assertEqual(pair_bins(view(8, 80), view(80, 8), 10)[0], 0)
+
+    def test_swapped_strips_change_locations_and_keep_the_reference_sprites(self):
+        regular = fixture("plains", "full", ["down-strips"])
+        swapped = fixture("plains", "full", ["down-strips"], swap=True)
+        self.assertIn("fill 0 160 6 31 160 6 minecraft:farmland[moisture=7]", [v for _,a,v in regular if a=="command"])
+        self.assertIn("fill 0 160 7 31 160 7 minecraft:farmland[moisture=7]", [v for _,a,v in swapped if a=="command"])
+        self.assertIn("fill 0 161 9 31 161 9 minecraft:snow[layers=1]", [v for _,a,v in swapped if a=="command"])
+        self.assertIn("grass-plains-down-strips-swapped-full-color", [v for _,a,v in swapped if a=="shot"])
+        uv = fixture("plains", "full", ["plane-shade"], quad_uv=True)
+        self.assertIn("grass-plains-plane-shade-b-full-quad-uv", [v for _,a,v in uv if a=="shot"])
 
     def test_test_jar_preserves_ordinary_body_and_precedes_face_gate(self):
         with tempfile.TemporaryDirectory() as directory:
