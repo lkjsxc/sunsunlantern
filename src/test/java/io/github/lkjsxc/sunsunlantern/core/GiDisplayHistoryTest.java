@@ -75,7 +75,11 @@ final class GiDisplayHistoryTest {
         publish(0);
         assertEquals(0, value(20));
         assertEquals(1, value(23));
-        assertFalse(history.fading(0), "the only emitter was removed");
+        assertTrue(history.fading(0), "the newly certified black face restores stencil support");
+        assertEquals(0, value(0));
+        assertEquals(0, value(20));
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        assertFalse(history.fading(0));
         var mask = ByteBuffer.allocate(SIZE * SIZE * SIZE);
         assertTrue(publications.writeMask(mask, history));
         assertEquals(255, Byte.toUnsignedInt(mask.get(0)));

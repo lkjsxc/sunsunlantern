@@ -93,12 +93,12 @@ public final class GiTracePlane {
         int code = Byte.toUnsignedInt(validity[slot]);
         if (code < 2) return Neighbor.NONE;
         float targetY = luminance(at);
-        boolean acceptsTarget = faces[at + 3] == visibility && targetY > 0;
+        boolean acceptsTarget = faces[at + 3] == visibility;
         if (target) return acceptsTarget ? new Neighbor(targetY, 1) : Neighbor.NONE;
 
         float w = GiDisplayHistory.weight(code, phase);
         float priorY = luminance(at + HISTORY);
-        float a = faces[at + 7] == visibility && priorY > 0 ? (1 - w) * channel(at + HISTORY + 3) : 0;
+        float a = faces[at + 7] == visibility ? (1 - w) * channel(at + HISTORY + 3) : 0;
         float b = acceptsTarget ? w : 0;
         float eligible = a + b;
         return eligible > 0 ? new Neighbor((a * priorY + b * targetY) / eligible, eligible) : Neighbor.NONE;
@@ -107,7 +107,7 @@ public final class GiTracePlane {
     // Neighbor eligibility is constant within each quadrant. The bilinear area's
     // mean equals the four midpoint values, including fractional neighbor weights.
     private float mean(Domain domain, int x, int z, short visibility, float center, float phase, boolean target) {
-        if (Float.float16ToFloat(visibility) >= 3 || center == 0) return center;
+        if (Float.float16ToFloat(visibility) >= 3) return center;
         float total = 0;
         for (int dx = -1; dx <= 1; dx += 2) {
             for (int dz = -1; dz <= 1; dz += 2) {
@@ -147,7 +147,7 @@ public final class GiTracePlane {
         float target = luminance(at), prior = luminance(at + HISTORY);
         float targetMean = mean(domain, x, z, faces[at + 3], target, phase, true);
         float localMean;
-        if (w < 1 && (faces[at + 3] != faces[at + 7] || (prior == 0) != (target == 0))) {
+        if (w < 1 && faces[at + 3] != faces[at + 7]) {
             float before = oldLight > 0 ? mean(domain, x, z, faces[at + 7], prior, phase, false) : 0;
             float after = mean(domain, x, z, faces[at + 3], target, phase, false);
             localMean = (oldLight * before + w * after) / normalization;

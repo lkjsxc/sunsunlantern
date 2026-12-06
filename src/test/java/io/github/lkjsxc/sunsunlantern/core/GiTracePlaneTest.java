@@ -162,8 +162,25 @@ final class GiTracePlaneTest {
         upload(-1, -1, 3, 1, 0, 0);
         assertEquals(1, at(-1, -1).meanY());
         upload(-1, -1, 1.5f, 0, 0, 0);
-        assertEquals(0, at(-1, -1).meanY());
+        assertEquals(0.375f * (125 + PHASE) / 252f, at(-1, -1).meanY(), 1e-6);
         upload(-1, -1, 0, 0, 0, 0);
         assertEquals(State.absent, at(-1, -1).state());
+    }
+
+    @Test void knownZeroIsARealNeighborAndRevokedOrDisconnectedFacesStayBlack() {
+        upload(-1, -1, 1, 4, 0, 0);
+        valid(-1, -1, 255);
+        upload(0, -1, 1, 0, 0, 0);
+        valid(0, -1, 255);
+        assertEquals(3.5, at(-1, -1).meanY());
+        assertEquals(0.5, at(0, -1).meanY());
+        valid(0, -1, 1);
+        assertEquals(0, at(0, -1).meanY());
+        assertEquals(4, at(-1, -1).meanY());
+        upload(-1, -1, 1, 0, 0, 0);
+        upload(0, 0, 1, 9, 0, 0);
+        valid(0, 0, 255);
+        // The intervening cardinal faces are revoked or unknown.
+        assertEquals(0, at(-1, -1).meanY());
     }
 }

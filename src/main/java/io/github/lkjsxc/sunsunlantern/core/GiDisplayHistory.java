@@ -182,12 +182,12 @@ public final class GiDisplayHistory {
                 target[base+c] = data[input+c];
             }
             if (!known) previousVisibility[base/4] = 0;
-            else if (!wasFading || w >= 0.5f || previousVisibility[base/4] == 0) {
+            else if (!wasFading || w >= 0.5f || (w > 0 && previousVisibility[base/4] == 0)) {
                 previousVisibility[base/4] = target[base+3];
             }
             previous[base+3] = Float.floatToFloat16(coverage);
-            boolean lit = (target[base] | target[base+1] | target[base+2]) != 0;
-            if (data[input+3] != 0 && (coverage < 1 || lit && previousVisibility[base/4] != data[input+3])) transition = true;
+            // A matching black receiver still contributes geometric support to its neighbors.
+            if (data[input+3] != 0 && (coverage < 1 || previousVisibility[base/4] != data[input+3])) transition = true;
             target[base+3] = data[input+3];
         }
         started[slot] = nextTick();

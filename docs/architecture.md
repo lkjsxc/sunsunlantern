@@ -314,7 +314,11 @@ limit after a stall. Each transition starts on the next of 252 clock ticks per u
 with a start delay below 7.4 ms at the ordinary rate. Between integer R8 codes, a fractional
 tick in the camera uniform keeps the blend continuous even on high-refresh displays. The old and new sky visibility
 determine which neighbor contributions can cross a face edge as the change
-progresses. An unseen receiver can fade from coarse lighting. A revoked receiver
+progresses. A published matching face contributes its measured radiance even when
+that value is exactly zero. An individual sample becoming lit therefore cannot
+change the filter's geometric weights. An absent face cannot contribute, a
+revoked receiver returns black before filtering, and the diagonal requires both
+intervening faces. Direct-beam faces keep their unfiltered local value. An unseen receiver can fade from coarse lighting. A revoked receiver
 starts from confirmed black. Removal of the sole emitter or an occluding edit
 immediately masks both endpoints. A displayed blend retains the original supersession
 time of its oldest contributing source. At 20 seconds a released replacement takes

@@ -42,7 +42,7 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility) {
     if (validity < 1.5 / 255.0) return vec4(0.0);
     ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
     vec4 target = texelFetch(LanternRadiance, texel, 0);
-    float eligible = float(target.a == visibility && any(notEqual(target.rgb, vec3(0.0))));
+    float eligible = float(target.a == visibility);
 #ifdef LANTERN_GI_SETTLED
     return vec4(target.rgb, eligible);
 #else
@@ -50,7 +50,7 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility) {
     float t = lanternProgress(validity);
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
-    float a = oldVisibility == visibility && any(notEqual(prior.rgb, vec3(0.0))) ? (1.0 - t) * prior.a : 0.0;
+    float a = oldVisibility == visibility ? (1.0 - t) * prior.a : 0.0;
     float b = t * eligible;
     return a + b > 0.0 ? vec4((a * prior.rgb + b * target.rgb) / (a + b), a + b) : vec4(0.0);
 #endif
@@ -59,7 +59,7 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility) {
 vec3 lanternGiInterpolate(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int face, int size) {
     // Keep the directional beam unfiltered. Shaded faces can borrow only from
     // published faces with the same orientation and sky visibility.
-    if (incident.a >= 3.0 || all(equal(incident.rgb, vec3(0.0)))) return incident.rgb;
+    if (incident.a >= 3.0) return incident.rgb;
     ivec3 u = axis.x > 0.5 ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
     ivec3 v = axis.z > 0.5 ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
     vec3 center = world - vec3(cell) - 0.5;
@@ -158,7 +158,7 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     coverage *= k;
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
     vec3 result;
-    if (oldVisibility == incident.a && all(equal(prior.rgb, vec3(0.0))) == all(equal(incident.rgb, vec3(0.0)))) {
+    if (oldVisibility == incident.a) {
         incident.rgb = (a * prior.rgb + t * incident.rgb) / max(k, 0.000001);
         result = lanternGiInterpolate(incident, world, axis, cell, face, size);
     } else {
