@@ -367,7 +367,7 @@ public final class GiTerrain extends RenderPipeline {
             else PUBLICATION.geometryEdited(next, lastEditMask);
             revokeMeter();
         }
-        if (TIMING && editMask != null) {
+        if ((TIMING || trace != null) && editMask != null) {
             LanternClient.LOGGER.info("GI edit ns={} blocks={} removal={} revoked={} fallback={}", now,
                 EDITS.size(), removal, editMask.cells() == null ? SIZE * SIZE * SIZE : editMask.cells().cardinality(),
                 editMask.fallback() == null ? "none" : editMask.fallback());
