@@ -8,12 +8,14 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 /** Immutable references to staged client captures. The worker never reads Minecraft state. */
 final class GiScene implements VoxelTransport.Scene {
     private static final int WIDTH = 6, HEIGHT = 6;
+    private static final List<List<Emitter>> EMPTY_NEARBY = Collections.nCopies(WIDTH * WIDTH * HEIGHT, List.of());
     private final int x, y, z;
     private final ShadowVolume.TransportSection[] sections;
     // Only the render thread writes this scratch capture; published scenes own
@@ -56,7 +58,15 @@ final class GiScene implements VoxelTransport.Scene {
         return scene.cell((int) Math.floor(light.x()), (int) Math.floor(light.y()), (int) Math.floor(light.z())) == VoxelTransport.AIR;
     }
 
+    private boolean hasPlacedEmitters() {
+        for (var section : sections) {
+            if (section != null && !section.sources().isEmpty()) return true;
+        }
+        return false;
+    }
+
     private List<List<Emitter>> buildNearby() {
+        if (!hasPlacedEmitters()) return EMPTY_NEARBY;
         var lists = new ArrayList<List<Emitter>>(sections.length);
         for (int i = 0; i < sections.length; i++) {
             int sx = x + i % WIDTH, sy = y + i / (WIDTH * WIDTH), sz = z + i / WIDTH % WIDTH;

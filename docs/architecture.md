@@ -273,7 +273,8 @@ cannot enable bounce against the saved setting. With Iris or Vitrail installed,
 Lantern leaves the terrain to the shader-pack renderer.
 
 A client capture adds map-color reflectance and placed light sources to the
-staged shadow sections. For unresolved sections inside the capture volume and
+staged shadow sections. Captures with no placed emitters share an empty
+neighborhood table and retain their independently sampled held lights. For unresolved sections inside the capture volume and
 world height, the client checks each needed loaded column once per snapshot.
 Sections above both the highest non-air section and all motion-blocking heights
 contain only air, have no emitters and have open sky throughout. They share an
@@ -298,7 +299,9 @@ next terrain draw. A revoked local receiver stays dark until it gets fresh
 visibility, because the mesh sky light can lag behind a closed shutter. The
 worker uses section changes to rebuild affected links. A camera recenter keeps the overlapping world cells in a wrapped texture and
 invalidates new cells through a separate validity texture. It needs no radiance
-copy. Camera rotation needs no transport work.
+copy. After a completed solve, a shift along X clears the departing spans in
+previously encoded rows, while an interrupted scan still checks every row.
+Camera rotation needs no transport work.
 
 Sun and rain updates coalesce while a compatible solve completes. A newly
 added emitter or a publication with no certified receiver can show primary and
