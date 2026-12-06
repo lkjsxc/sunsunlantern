@@ -294,10 +294,12 @@ worker uses section changes to rebuild affected links. A camera recenter keeps t
 invalidates new cells through a separate validity texture. It needs no radiance
 copy. Camera rotation needs no transport work.
 
-Sun and rain updates coalesce while a compatible solve completes. An empty
-publication or a newly added emitter can show primary and early indirect results.
-A warm source update or overlapping recenter stages final rows while the old
-light remains visible. After the last accepted upload for that solve, all changed
+Sun and rain updates coalesce while a compatible solve completes. A newly
+added emitter or a publication with no certified receiver can show primary and
+early indirect results. This includes a recenter whose overlap contains only
+empty cells. A recenter that retains even one certified face, including an
+exactly black face, stages final rows while the old light remains visible.
+Warm source updates use the same final-row staging. After the last accepted upload for that solve, all changed
 cells begin their transition together. A superseded batch stays at its old
 appearance until a current result confirms or replaces it. The worker computes
 the nonempty Jacobi orders and skips encoding intermediate warm targets. A warm

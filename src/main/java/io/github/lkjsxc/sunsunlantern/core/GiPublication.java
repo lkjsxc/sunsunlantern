@@ -216,7 +216,8 @@ public final class GiPublication {
     }
 
     public boolean needsEarlyLight() {
-        return coverage == 0 || solving.addedEmitter;
+        // Accepted empty slots retain a source stamp, but have no drawable face to preserve.
+        return coverage == absent.cardinality() || solving.addedEmitter;
     }
 
     public int validity(int slot) {

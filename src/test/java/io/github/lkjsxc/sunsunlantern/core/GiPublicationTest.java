@@ -123,6 +123,29 @@ final class GiPublicationTest {
     }
 
     @Test
+    void recenterPublishesEarlyOnlyAfterTheLastDrawableFaceLeaves() {
+        var publication = new GiPublication(SIZE);
+        publication.domain(new Domain(0, 0, 0, SIZE));
+        var ticket = publication.solve(false);
+        int cellWords = 6 * DiffuseField.LAYERS * 4;
+        var words = new short[SIZE * cellWords];
+        words[cellWords + 3] = Float.floatToFloat16(1); // x=1 has a certified, exactly black face
+        var transfer = new GiSparseTransfers(ticket, List.of(new DiffuseField.Band(0, 0, 1, words)));
+        transfer.drain(publication, 0, (band, offset, x, y, width) -> {}, band -> {});
+
+        publication.domain(new Domain(1, 0, 0, SIZE));
+        publication.solve(false);
+        assertEquals(SIZE - 1, publication.coverage());
+        assertEquals(255, publication.validity(1));
+        assertFalse(publication.needsEarlyLight());
+
+        publication.domain(new Domain(2, 0, 0, SIZE));
+        publication.solve(false);
+        assertEquals(SIZE - 2, publication.coverage());
+        assertTrue(publication.needsEarlyLight());
+    }
+
+    @Test
     void recenterRejectsLateRowsEvenWhenTheCameraReturnsBeforeTheNextJob() {
         var publication = new GiPublication(SIZE);
         var start = new Domain(-4, 3, -2, SIZE);
