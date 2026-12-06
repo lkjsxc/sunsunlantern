@@ -58,6 +58,7 @@ public final class GiTerrain extends RenderPipeline {
     private static final int SIZE = 32, TEXELS_PER_CELL = 6 * DiffuseField.LAYERS;
     private static final int ROW_WIDTH = SIZE * TEXELS_PER_CELL;
     private static final GiPublication PUBLICATION = new GiPublication(SIZE);
+    private static final GiFrameTrace TRACE = GiFrameTrace.open(SIZE);
     private static final Map<Long, GiScene.CapturedHeight> CAPTURED_COLUMNS = new HashMap<>();
     private static final String QUALITY_OVERRIDE = System.getProperty("sunsunlantern.giQuality", "");
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
@@ -191,11 +192,13 @@ public final class GiTerrain extends RenderPipeline {
     public static void prepare(LevelRenderState state, Matrix4f projection) {
         end();
         var tier = tier();
+        var level = Minecraft.getInstance().level;
+        var eye = state.cameraRenderState.pos;
+        var trace = TRACE == null ? null : TRACE.begin(level, tier, eye.x, eye.y, eye.z);
         if (tier == FarOptics.DiffuseTier.OFF) {
             if (domain != null) discardCache();
             return;
         }
-        var level = Minecraft.getInstance().level;
         var volume = ShadowClient.activeVolume();
         if (!ViewCelestial.active() || level == null || level.dimension() != Level.OVERWORLD || volume == null
             || state.cameraRenderState.fogType != FogType.NONE || state.renderWireframeTerrain) {
@@ -242,6 +245,13 @@ public final class GiTerrain extends RenderPipeline {
         boolean changedEmitters = emitterChange != GiScene.SourceChange.NONE;
         boolean removedEmitter = emitterChange == GiScene.SourceChange.REMOVED;
         boolean visibilityChanged = geometryDirty || changedScene && nextScene.changedKnownGeometry(scene);
+        if (trace != null) {
+            trace.domain = next;
+            trace.geometryChange = visibilityChanged;
+            trace.recentered = recenter;
+            trace.sunChange = changedSun;
+            trace.emitterChange = emitterChange.name();
+        }
         int before = PUBLICATION.coverage();
         if (recenter) {
             revokeMeter();
@@ -299,6 +309,10 @@ public final class GiTerrain extends RenderPipeline {
         if (pending != null && pending.isDone()) {
             try {
                 var update = pending.join();
+                if (trace != null) {
+                    trace.workerNs = update.elapsedNs;
+                    trace.workerSweeps = update.sweeps;
+                }
                 if (update.world == world) {
                     solver = update.field;
                     solverScene = update.snapshot;
@@ -317,7 +331,13 @@ public final class GiTerrain extends RenderPipeline {
                                 staging.asShortBuffer().put(band.texels(), offset * TEXELS_PER_CELL * 4, texels * 4);
                                 staging.limit(texels * 8);
                                 TextureUpload.write(encoder, field, staging, x * TEXELS_PER_CELL, y, texels, 1);
+                                if (trace != null) TRACE.radiance(band, offset, x, y, width);
                             });
+                        if (trace != null && cells > 0) {
+                            trace.bands++;
+                            trace.sweep = band.sweep();
+                            trace.cells += cells;
+                        }
                         if (cells == SIZE) METER.accept(meterCohort, band, SIZE, quality.finalSweep());
                         uploaded += cells;
                         if (band.sweep() > 0 && cells > 0) indirect++;
@@ -326,6 +346,7 @@ public final class GiTerrain extends RenderPipeline {
                         PUBLICATION.finishPrimary(update.ticket, now);
                     }
                     complete = solver.complete();
+                    if (trace != null) trace.uploadNs = System.nanoTime() - uploadStart;
                     if (complete) METER.complete(meterCohort);
                     if (TIMING) {
                         LanternClient.LOGGER.info("GI publish ns={} first={} covered={} cells={} uploadNs={} visibility={} source={}",
@@ -355,6 +376,10 @@ public final class GiTerrain extends RenderPipeline {
         }
         if (pending == null) {
             var ticket = PUBLICATION.solve(complete);
+            if (trace != null) {
+                trace.visibility = ticket.visibility();
+                trace.source = ticket.source();
+            }
             if (!complete || ticket != solverTicket) {
                 schedule(level, ticket, scene, sun, quality);
             }
@@ -362,8 +387,10 @@ public final class GiTerrain extends RenderPipeline {
         mask.clear();
         if (PUBLICATION.writeMask(mask)) {
             TextureUpload.write(encoder, validity, mask, 0, 0, SIZE, SIZE * SIZE);
+            if (trace != null) TRACE.mask(mask);
         }
 
+        if (trace != null) trace.complete = complete;
         prepared = true;
     }
 
@@ -419,6 +446,7 @@ public final class GiTerrain extends RenderPipeline {
     }
 
     public static void end() {
+        if (TRACE != null) TRACE.end(bound);
         frame = null;
         bound = false;
         prepared = false;
@@ -451,6 +479,7 @@ public final class GiTerrain extends RenderPipeline {
 
     static void close() {
         end();
+        if (TRACE != null) TRACE.close();
         revokeMeter();
         WORKER.shutdownNow();
         if (field != null) {

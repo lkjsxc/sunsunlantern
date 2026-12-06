@@ -419,3 +419,19 @@ entities, water and transparency are still composed in the existing SDR
 pipeline. A scene-linear world target and final display resolve before HUD
 would be required for full exposure parity. The provider contract is not a
 claim that a second LOD adapter or this HDR migration has been implemented.
+
+### Recording the published diffuse field
+
+On 26.3, `-Dsunsunlantern.giTrace=/path/to/atlas.csv` with
+`-Dsunsunlantern.giTraceGrid=x,y,z` records a fixed 16 × 16 horizontal grid of
+upward faces. Append `,width,depth` to select a different grid. A writer
+mirrors accepted radiance upload spans and the submitted validity plane on
+the CPU. Frames use the render thread's monotonic clock. Each sample records
+its publication state, center RGB, and the area mean of the shader's incident
+luminance interpolant. The local coverage weight is evaluated at the center.
+Receiver albedo, coarse mesh lighting, exposure and fog are measured separately
+in registered images. A confirmed revocation gives zero. Missing or out-of-domain
+receivers carry a state and an empty radiance value. The trace is finalized
+on normal client shutdown; an interrupted or overrun recording retains the
+`.partial` suffix. The recorder allocates no GPU resource. The measurement
+fixtures and frame marker conventions are in `tools/waves`.

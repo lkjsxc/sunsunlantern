@@ -1,0 +1,181 @@
+package io.github.lkjsxc.sunsunlantern.shadow;
+
+import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Band;
+import io.github.lkjsxc.sunsunlantern.core.FarOptics.DiffuseTier;
+import io.github.lkjsxc.sunsunlantern.core.GiTracePlane;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.concurrent.ArrayBlockingQueue;
+import net.minecraft.client.multiplayer.ClientLevel;
+
+/** Opt-in proof harness. The writer replays accepted immutable bands in submission order. */
+final class GiFrameTrace {
+    private record Span(Band band, int offset, int x, int row, int width) {}
+
+    static final class Frame {
+        long number, time, interval, workerNs = -1, uploadNs = -1, visibility = -1, source = -1;
+        int bands, cells, sweep = -1, workerSweeps = -1;
+        String event, emitterChange = "NONE";
+        DiffuseTier tier;
+        Domain domain;
+        double cameraX, cameraY, cameraZ;
+        boolean bound, sunChange, geometryChange, recentered, complete;
+        ArrayList<Span> spans;
+        byte[] mask;
+    }
+
+    private static final Frame STOP = new Frame();
+    private final int size, x0, y, z0, width, depth;
+    private final Path target;
+    private final GiTracePlane plane;
+    private final ArrayBlockingQueue<Frame> queue = new ArrayBlockingQueue<>(64);
+    private final Thread writer;
+    private Frame frame;
+    private ClientLevel world;
+    private long frames, previousTime;
+    private volatile boolean failed;
+
+    static GiFrameTrace open(int size) {
+        String path = System.getProperty("sunsunlantern.giTrace");
+        if (path == null || path.isBlank()) return null;
+        try {
+            String[] grid = System.getProperty("sunsunlantern.giTraceGrid", "").split(",", -1);
+            if (grid.length != 3 && grid.length != 5) {
+                throw new IllegalArgumentException("Set -Dsunsunlantern.giTraceGrid=x,y,z[,width,depth] (receiver block coordinates)");
+            }
+            int x = Integer.parseInt(grid[0]), y = Integer.parseInt(grid[1]), z = Integer.parseInt(grid[2]);
+            int width = grid.length == 5 ? Integer.parseInt(grid[3]) : 16;
+            int depth = grid.length == 5 ? Integer.parseInt(grid[4]) : 16;
+            if (width < 1 || width > size || depth < 1 || depth > size) {
+                throw new IllegalArgumentException("Trace dimensions must be between 1 and " + size);
+            }
+            Path target = Path.of(path).toAbsolutePath();
+            Files.createDirectories(target.getParent());
+            if (Files.exists(target)) throw new IOException("Trace already exists: " + target);
+            return new GiFrameTrace(size, x, y, z, width, depth, target);
+        } catch (IOException | RuntimeException failure) {
+            LanternClient.LOGGER.error("Cannot start GI trace", failure);
+            return null;
+        }
+    }
+
+    private GiFrameTrace(int size, int x, int y, int z, int width, int depth, Path target) {
+        this.size = size;
+        x0 = x;
+        this.y = y;
+        z0 = z;
+        this.width = width;
+        this.depth = depth;
+        this.target = target;
+        plane = new GiTracePlane(size, y);
+        writer = Thread.ofPlatform().name("Sunsun Lantern GI trace").daemon(true).start(this::write);
+    }
+
+    Frame begin(ClientLevel level, DiffuseTier tier, double cameraX, double cameraY, double cameraZ) {
+        if (failed || level == null) return null;
+        frame = new Frame();
+        frame.number = ++frames;
+        frame.time = System.nanoTime();
+        frame.interval = level == world ? frame.time - previousTime : 0;
+        frame.event = level == world ? "" : "join";
+        previousTime = frame.time;
+        world = level;
+        frame.tier = tier;
+        frame.cameraX = cameraX;
+        frame.cameraY = cameraY;
+        frame.cameraZ = cameraZ;
+        return frame;
+    }
+
+    void radiance(Band band, int offset, int atlasX, int row, int width) {
+        if (!plane.includesRow(row) || frame == null) return;
+        if (frame.spans == null) frame.spans = new ArrayList<>();
+        frame.spans.add(new Span(band, offset, atlasX, row, width));
+    }
+
+    void mask(ByteBuffer pixels) {
+        if (frame == null) return;
+        frame.mask = new byte[size * size];
+        pixels.get(Math.floorMod(y, size) * size * size, frame.mask);
+    }
+
+    void end(boolean bound) {
+        if (frame == null) return;
+        frame.bound = bound;
+        if (!queue.offer(frame)) {
+            failed = true;
+            LanternClient.LOGGER.error("GI trace writer fell behind at frame {}; recording is incomplete", frame.number);
+        }
+        frame = null;
+    }
+
+    private void write() {
+        // A run interrupted or truncated must never look like a completed trace.
+        Path partial = target.resolveSibling(target.getFileName() + ".partial");
+        try {
+            try (BufferedWriter out = Files.newBufferedWriter(partial, StandardOpenOption.CREATE_NEW)) {
+                out.write("frame,time_ns,interval_ns,event,quality,domain_x,domain_y,domain_z,bands,sweep,worker_ns,upload_ns,"
+                    + "x,y,z,state,center_y,mean_y,coverage,bounce1_y,bounce2_y,center_r,center_g,center_b,"
+                    + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete\n");
+                while (true) {
+                    Frame f = queue.take();
+                    if (f == STOP) break;
+                    if (f.spans != null) for (Span span : f.spans) {
+                        plane.radiance(span.band(), span.offset(), span.x(), span.row(), span.width());
+                    }
+                    if (f.mask != null) plane.maskSlice(f.mask);
+                    writeFrame(out, f);
+                    out.flush();
+                }
+            }
+            if (!failed) {
+                Files.move(partial, target);
+                LanternClient.LOGGER.info("GI trace complete: {} world frames in {}", frames, target);
+            }
+        } catch (IOException | RuntimeException | InterruptedException failure) {
+            failed = true;
+            LanternClient.LOGGER.error("GI trace incomplete at {}", partial, failure);
+        }
+    }
+
+    private void writeFrame(BufferedWriter out, Frame f) throws IOException {
+        String origin = f.domain == null ? ",," : f.domain.x() + "," + f.domain.y() + "," + f.domain.z();
+        String prefix = f.number + "," + f.time + "," + f.interval + "," + f.event + "," + f.tier + "," + origin
+            + "," + f.bands + "," + f.sweep + "," + f.workerNs + "," + f.uploadNs + ",";
+        String suffix = "," + f.bound + "," + f.sunChange + "," + f.geometryChange + "," + f.emitterChange + ","
+            + f.recentered + "," + f.visibility + "," + f.source + "," + f.cells + "," + f.workerSweeps + "," + f.complete + "\n";
+        for (int dz = 0; dz < depth; dz++) {
+            for (int dx = 0; dx < width; dx++) {
+                int x = x0 + dx, z = z0 + dz;
+                var s = plane.sample(f.domain, x, z, f.cameraX, f.cameraY, f.cameraZ);
+                out.write(prefix);
+                out.write(x + "," + y + "," + z + "," + s.state() + ",");
+                if (Float.isNaN(s.centerY())) {
+                    out.write(",,0,,,,,");
+                } else {
+                    out.write(s.centerY() + "," + s.meanY() + "," + s.coverage() + "," + s.bounce1Y()
+                        + "," + s.bounce2Y() + "," + s.red() + "," + s.green() + "," + s.blue());
+                }
+                out.write(suffix);
+            }
+        }
+    }
+
+    void close() {
+        try {
+            // An I/O failure can terminate the consumer while its queue still contains frames.
+            while (writer.isAlive() && !queue.offer(STOP, 100, java.util.concurrent.TimeUnit.MILLISECONDS)) {}
+            writer.join();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            LanternClient.LOGGER.error("Interrupted while closing GI trace {}", target);
+        }
+    }
+}
