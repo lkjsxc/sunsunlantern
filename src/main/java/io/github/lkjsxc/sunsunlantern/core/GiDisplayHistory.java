@@ -115,6 +115,20 @@ public final class GiDisplayHistory {
         return changed;
     }
 
+    /** A producer proof covers the complete resident five-layer endpoint. A target frozen by a
+     * prior ticket still needs the new ticket's release, even without a physical upload. */
+    void confirm(int slot) { confirm(slot, warm != null); }
+
+    private void confirm(int slot, boolean synchronize) {
+        if (held.get(slot)) {
+            if (synchronize) batch.set(slot);
+            else {
+                held.clear(slot);
+                started[slot] = nextTick();
+            }
+        }
+    }
+
     /** Pack one accepted span, leaving the worker's immutable five-layer bands available to the meter. */
     public void pack(DiffuseField.Band band, int offset, int firstSlot, int width, GiPublication publication,
                      ShortBuffer out) {
@@ -124,20 +138,15 @@ public final class GiDisplayHistory {
             int base = slot * FACES * 4;
             short[] data = band.texels();
             int state = publication.validity(slot);
+            boolean fromBlack = publication.reopeningPass(band.sweep());
+            boolean synchronize = warm != null && !fromBlack && !publication.hasEarlyLight(slot);
             if (state != 255 || changed(data, input, base)) {
-                retarget(slot, data, input, base, state, publication.sourceAt(slot));
-                if (warm != null && fading.get(slot)) {
+                retarget(slot, data, input, base, state, publication.sourceAt(slot), fromBlack);
+                if (synchronize && fading.get(slot)) {
                     held.set(slot);
                     batch.set(slot);
                 }
-            } else if (held.get(slot)) {
-                // The new solve confirms the same target as a canceled earlier submission.
-                if (warm != null) batch.set(slot);
-                else {
-                    held.clear(slot);
-                    started[slot] = nextTick();
-                }
-            }
+            } else confirm(slot, synchronize);
             for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
                 int pos = out.position();
                 out.put(data, input, WORDS);
@@ -155,7 +164,8 @@ public final class GiDisplayHistory {
         return false;
     }
 
-    private void retarget(int slot, short[] data, int input, int base, int state, GiPublication.Source oldTarget) {
+    private void retarget(int slot, short[] data, int input, int base, int state, GiPublication.Source oldTarget,
+                          boolean fromBlack) {
         boolean wasFading = fading.get(slot);
         // Reconstruct the displayed blend from the exact mask code and uniform, including frozen warm targets.
         float w = weight(progressCode(slot), phase);
@@ -181,7 +191,10 @@ public final class GiDisplayHistory {
                 if (data[input+3] != 0 && previous[base+c] != data[input+c]) transition = true;
                 target[base+c] = data[input+c];
             }
-            if (!known) previousVisibility[base/4] = 0;
+            // A certified black endpoint still owns coverage but has no radiance class to
+            // interpolate. A later retarget must attribute the first positive contribution
+            // to its actual face, even if less than half the relighting fade has elapsed.
+            if (!known || fromBlack) previousVisibility[base/4] = 0;
             else if (!wasFading || w >= 0.5f || (w > 0 && previousVisibility[base/4] == 0)) {
                 previousVisibility[base/4] = target[base+3];
             }

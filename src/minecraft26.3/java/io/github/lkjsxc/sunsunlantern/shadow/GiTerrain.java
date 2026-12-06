@@ -36,6 +36,12 @@ import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.BitSet;
+import java.util.HashSet;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import io.github.lkjsxc.sunsunlantern.core.EditLightRegions;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -94,7 +100,11 @@ public final class GiTerrain extends RenderPipeline {
     private static Domain domain;
     private static Sun sun;
     private static Quality quality;
-    private static boolean geometryDirty;
+    private static final Map<BlockPos, GiScene.Edit> EDITS = new HashMap<>();
+    private static final Set<Long> EDIT_HEIGHTS = new HashSet<>();
+    private static boolean chunkLost;
+    private static Ticket fullySubmitted;
+    private static BitSet lastEditMask, lastReopening;
     private static CompletableFuture<Update> pending;
     private static Update submitting;
     private static GiSparseTransfers transfers;
@@ -172,14 +182,91 @@ public final class GiTerrain extends RenderPipeline {
         return bound;
     }
 
-    static void geometryChanged(ClientLevel level, int sx, int sy, int sz, boolean blocksSky) {
+    static void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
         if (level != world) return;
-        var height = CAPTURED_COLUMNS.get(GiScene.columnKey(sx, sz));
-        if (height != null && sy >= height.min() && (blocksSky || sy <= height.max())) geometryDirty = true;
+        var height = CAPTURED_COLUMNS.get(GiScene.columnKey(pos.getX() >> 4, pos.getZ() >> 4));
+        int sy = pos.getY() >> 4;
+        if (height == null || sy < height.min() || !edit.height() && sy > height.max()) return;
+        EDITS.merge(pos.immutable(), edit, GiScene.Edit::then);
+        if (edit.height()) EDIT_HEIGHTS.add(GiScene.columnKey(pos.getX(), pos.getZ()));
+    }
+
+    private record EditMask(BitSet cells, BitSet opening, String fallback) {
+        static EditMask uncertain(String cause) { return new EditMask(null, null, cause); }
+    }
+
+    private static EditMask classifyEdits(GiScene captured, Domain next, boolean removed, boolean settledSource) {
+        var origins = new HashSet<BlockPos>();
+        EditLightRegions.Placements placements = null, oldClosures = null;
+        for (var entry : EDITS.entrySet()) {
+            var pos = entry.getKey();
+            var edit = entry.getValue();
+            if (edit.removedSource()) origins.add(pos);
+            if (!edit.geometry()) continue;
+            int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+            if (captured.cell(x, y, z) != edit.after()) return EditMask.uncertain("unknown edited cell");
+            if (edit.before() == VoxelTransport.AIR && edit.after() != VoxelTransport.AIR) {
+                if (placements == null) placements = new EditLightRegions.Placements(captured, next);
+                placements.add(x, y, z);
+            } else if (edit.before() != VoxelTransport.AIR && edit.after() == VoxelTransport.AIR
+                && !(edit.height() && edit.raised()) && scene.cell(x, y, z) == edit.before()) {
+                // Only an old source-less component can use early light after a break.
+                // A formerly open field follows the regular warm final transition.
+                if (oldClosures == null) oldClosures = new EditLightRegions.Placements(scene, next);
+                oldClosures.add(x, y, z);
+            } else if (edit.height() && edit.raised()) {
+                return EditMask.uncertain("height change without transport blocker");
+            }
+        }
+        BitSet cells;
+        if (placements == null) {
+            cells = new BitSet();
+        } else {
+            var placed = placements.result();
+            if (placed.fallback() != EditLightRegions.Fallback.NONE) return EditMask.uncertain("placement " + placed.fallback());
+            cells = placed.cells();
+        }
+        if (removed) captured.removedSourceOrigins(scene, origins);
+        if (!origins.isEmpty() || removed) {
+            // A displayed blend can contain light from a previous source position or a geometry
+            // in which two now-separated rooms communicated. Only a fully submitted, settled
+            // predecessor certifies which components could contain the old source.
+            if (origins.isEmpty() || !settledSource) return EditMask.uncertain("unsettled source history");
+            for (var pos : origins) {
+                var influence = EditLightRegions.sourceInfluence(solverScene, next, pos.getX(), pos.getY(), pos.getZ());
+                if (influence.fallback() != EditLightRegions.Fallback.NONE)
+                    return EditMask.uncertain("source " + influence.fallback());
+                cells.or(influence.cells());
+            }
+        }
+        var prior = oldClosures == null ? null : oldClosures.result();
+        var opening = prior != null && prior.fallback() == EditLightRegions.Fallback.NONE ? prior.cells() : null;
+        return new EditMask(cells, opening, null);
+    }
+
+    /** An added emitter can immediately brighten settled dark cells. Keep existing lit
+     * targets until final convergence, including the other side of a room wall. */
+    private static BitSet addedSourceRegion(GiScene after, Domain bounds) {
+        var region = new BitSet();
+        for (var entry : EDITS.entrySet()) {
+            var edit = entry.getValue();
+            if (edit.oldSource() != null || edit.source() == null) continue;
+            var pos = entry.getKey();
+            int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+            if (after.openSky(x, y, z)) {
+                region.set(0, SIZE * SIZE * SIZE);
+                break;
+            }
+            // A bound or unknown here only widens eligibility for new light. No receiver is revoked.
+            var connected = EditLightRegions.sourceInfluence(after, bounds, x, y, z);
+            region.or(connected.cells());
+            if (connected.fallback() != EditLightRegions.Fallback.NONE) break;
+        }
+        return region;
     }
 
     static void chunkUnloaded(ClientLevel level, int sx, int sz) {
-        if (level == world && CAPTURED_COLUMNS.containsKey(GiScene.columnKey(sx, sz))) geometryDirty = true;
+        if (level == world && CAPTURED_COLUMNS.containsKey(GiScene.columnKey(sx, sz))) chunkLost = true;
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original, Identifier shader) {
@@ -269,7 +356,11 @@ public final class GiTerrain extends RenderPipeline {
         var emitterChange = nextScene == scene ? GiScene.SourceChange.NONE : nextScene.sourceChangeSince(scene);
         boolean changedEmitters = emitterChange != GiScene.SourceChange.NONE;
         boolean removedEmitter = emitterChange == GiScene.SourceChange.REMOVED;
-        boolean visibilityChanged = geometryDirty || changedScene && nextScene.changedKnownGeometry(scene);
+        boolean unlocated = chunkLost || changedScene && nextScene.unexplainedGeometry(scene, EDITS, EDIT_HEIGHTS);
+        boolean edited = !EDITS.isEmpty() && EDITS.values().stream().anyMatch(GiScene.Edit::geometry);
+        boolean reportedRemoval = !EDITS.isEmpty() && EDITS.values().stream().anyMatch(GiScene.Edit::removedSource);
+        boolean removal = removedEmitter || reportedRemoval;
+        boolean visibilityChanged = unlocated || edited;
         if (trace != null) {
             trace.domain = next;
             trace.geometryChange = visibilityChanged;
@@ -278,6 +369,11 @@ public final class GiTerrain extends RenderPipeline {
             trace.emitterChange = emitterChange.name();
         }
         int before = PUBLICATION.coverage();
+        // Check the original ticket while it still addresses its previous domain.
+        // The source flood uses that geometry and intersects the receivers with the new domain.
+        boolean settledSource = removal && fullySubmitted != null && PUBLICATION.fresh(fullySubmitted, now)
+            && !history.transitioning() && solverScene != null && solverScene.sameCapture(scene)
+            && solverScene.heldLights().equals(scene.heldLights());
         if (recenter) {
             revokeMeter();
             PUBLICATION.domain(next);
@@ -286,21 +382,42 @@ public final class GiTerrain extends RenderPipeline {
             int sx = next.x() >> 4, sz = next.z() >> 4;
             CAPTURED_COLUMNS.keySet().removeIf(key -> Math.abs((int) (key >> 32) - sx) > 6 || Math.abs(key.intValue() - sz) > 6);
         }
-        if (reset || visibilityChanged) {
-            // Higher bounces can depend on donors throughout the domain. Revoke the
-            // publication when a captured column changed, including rows in other rooms.
-            PUBLICATION.invalidate(visibilityChanged && !reset);
+        EditMask editMask = null;
+        if (!reset) {
+            if (unlocated) editMask = EditMask.uncertain(chunkLost ? "chunk unloaded" : "unlocated capture change");
+            else if (edited || removal) editMask = classifyEdits(nextScene, next, removedEmitter, settledSource);
+        }
+        if (reset || editMask != null && editMask.fallback() != null) {
+            PUBLICATION.invalidate(!reset);
             revokeMeter();
             CAPTURED_COLUMNS.clear();
+            fullySubmitted = null;
+            lastEditMask = lastReopening = null;
+        } else if (editMask != null) {
+            lastEditMask = editMask.cells();
+            lastReopening = editMask.opening();
+            if (removal) PUBLICATION.sourceRemoved(now, next, lastEditMask);
+            else PUBLICATION.geometryEdited(next, lastEditMask);
+            revokeMeter();
+        }
+        if ((TIMING || trace != null) && editMask != null) {
+            LanternClient.LOGGER.info("GI edit ns={} blocks={} removal={} revoked={} fallback={}", now,
+                EDITS.size(), removal, editMask.cells() == null ? SIZE * SIZE * SIZE : editMask.cells().cardinality(),
+                editMask.fallback() == null ? "none" : editMask.fallback());
         }
         if (changedScene) PUBLICATION.captureChanged();
-        if (removedEmitter && !reset && !visibilityChanged) {
-            PUBLICATION.sourceRemoved(now);
-            revokeMeter();
-        } else if (emitterChange == GiScene.SourceChange.ADDED) {
+        if (emitterChange == GiScene.SourceChange.ADDED) {
             PUBLICATION.sourceAdded(now);
+            if (!reset && !unlocated && !edited && !EDITS.isEmpty()) {
+                var addedRegion = addedSourceRegion(nextScene, next);
+                if (!addedRegion.isEmpty()) {
+                    lastEditMask = new BitSet();
+                    lastReopening = addedRegion;
+                    PUBLICATION.geometryEdited(next, lastEditMask);
+                }
+            }
             revokeMeter();
-        } else if (changedSun || changedEmitters) {
+        } else if (changedSun || changedEmitters && (!removal || editMask == null || editMask.fallback() != null)) {
             PUBLICATION.sourceChanged(now);
         }
         PUBLICATION.expire(now, history);
@@ -314,7 +431,9 @@ public final class GiTerrain extends RenderPipeline {
         sun = nextSun;
         quality = nextQuality;
         scene = nextScene;
-        geometryDirty = false;
+        chunkLost = false;
+        EDITS.clear();
+        EDIT_HEIGHTS.clear();
 
         boolean meter = InspectionLayer.current() == InspectionLayer.COLOR;
         long meterStart = TIMING ? System.nanoTime() : 0;
@@ -353,7 +472,7 @@ public final class GiTerrain extends RenderPipeline {
                 var update = submitting;
                 if (PUBLICATION.accepts(update.ticket)) {
                     long uploadStart = System.nanoTime();
-                    var sent = transfers.drain(PUBLICATION, now, (band, offset, x, y, width) -> {
+                    var sent = transfers.drain(PUBLICATION, now, history, (band, offset, x, y, width) -> {
                         int texels = width * TEXELS_PER_CELL;
                         staging.clear();
                         var packed = staging.asShortBuffer();
@@ -371,7 +490,11 @@ public final class GiTerrain extends RenderPipeline {
                         PUBLICATION.finishPrimary(update.ticket, now);
                     }
                     complete = transfers.complete() && solver.complete();
-                    if (complete && PUBLICATION.fresh(update.ticket, now)) history.finish(update.ticket);
+                    if (complete && PUBLICATION.fresh(update.ticket, now)) {
+                        if (update.snapshot.sameCapture(scene)) PUBLICATION.finishFinal(update.ticket, now);
+                        history.finish(update.ticket);
+                        fullySubmitted = update.ticket;
+                    }
                     if (trace != null) {
                         trace.bands = sent.rows();
                         trace.sweep = sent.lastSweep();
@@ -462,9 +585,24 @@ public final class GiTerrain extends RenderPipeline {
         var previous = solverWorld == level && preset == solverQuality ? solver : null;
         var priorScene = solverScene;
         var priorTicket = solverTicket;
+        BitSet evidenceRows = null, early = null;
         if (priorTicket != ticket) {
             workerPasses = PUBLICATION.needsEarlyLight() ? PublicationPasses.COLD : PublicationPasses.WARM;
-            history.begin(ticket, workerPasses == PublicationPasses.WARM);
+            if (workerPasses == PublicationPasses.WARM && ticket.selective() && priorTicket != null
+                && priorTicket == fullySubmitted && priorTicket.source() == ticket.source()
+                && priorTicket.visibility() + 1 == ticket.visibility() && priorTicket.domain().equals(ticket.domain())) {
+                evidenceRows = METER.selectedRows();
+            }
+            if (workerPasses == PublicationPasses.WARM && ticket.selective() && lastReopening != null
+                && !lastReopening.isEmpty()) {
+                early = PUBLICATION.beginReopening(ticket, lastReopening, preset.finalSweep(), history);
+                if (!early.isEmpty()) {
+                    workerPasses = PublicationPasses.REOPEN;
+                    if (TIMING || TRACE != null) LanternClient.LOGGER.info("GI reopening visibility={} earlyCells={}",
+                        ticket.visibility(), early.cardinality());
+                }
+            }
+            history.begin(ticket, workerPasses == PublicationPasses.WARM || workerPasses == PublicationPasses.REOPEN);
             complete = false;
             revokeMeter();
             captured.rememberColumns(CAPTURED_COLUMNS);
@@ -472,6 +610,10 @@ public final class GiTerrain extends RenderPipeline {
                 System.nanoTime(), ticket.visibility(), ticket.source());
         }
         var passes = workerPasses;
+        var editEvidence = evidenceRows;
+        // Capture the mask for this immutable ticket; a subsequent edit assigns a different BitSet.
+        var editRefresh = lastEditMask;
+        var earlyCells = early;
         pending = CompletableFuture.supplyAsync(() -> {
             long start = System.nanoTime();
             var task = previous;
@@ -482,7 +624,9 @@ public final class GiTerrain extends RenderPipeline {
                     task = new DiffuseField(prepared, ticket.domain(), lighting, preset);
                 } else {
                     task.recenter(prepared, ticket.domain(), lighting, captured.dirtySince(priorScene));
+                    if (editEvidence != null) task.restrictEditOutput(editRefresh, editEvidence);
                 }
+                if (passes == PublicationPasses.REOPEN) task.enableReopening(earlyCells);
             }
             long rebuilds = task.visibilityRebuilds();
             var bands = task.advanceSparse(Math.max(0, passes.sliceBudgetNs(preset) - (System.nanoTime() - start)), passes);
@@ -514,7 +658,10 @@ public final class GiTerrain extends RenderPipeline {
         domain = null;
         scene = null;
         sun = null;
-        geometryDirty = false;
+        chunkLost = false;
+        EDITS.clear();
+        EDIT_HEIGHTS.clear();
+        fullySubmitted = null;
         complete = false;
         solver = null;
         solverScene = null;

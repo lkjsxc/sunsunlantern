@@ -61,6 +61,8 @@ final class GiFrameBridgeTest {
         GiCaptureDelta.add(dirty, 2, -1, 3, priorCells, priorTops, new int[]{1, 0, 3}, priorTops);
         assertTrue(dirty.sections().contains(new DirtyRegions.Section(2, -1, 3)));
         GiCaptureDelta.add(dirty, 2, -1, 3, priorCells, priorTops, priorCells, new int[]{5, 6});
+        assertFalse(dirty.columns().contains(new DirtyRegions.Column(2, 3)), "both tops already above this section");
+        GiCaptureDelta.add(dirty, 2, -1, 3, priorCells, priorTops, priorCells, new int[]{-8, 6});
         assertTrue(dirty.columns().contains(new DirtyRegions.Column(2, 3)));
         assertTrue(dirty.sections().isEmpty());
         GiCaptureDelta.add(dirty, 0, 1, 2, priorCells, priorTops, null, null);

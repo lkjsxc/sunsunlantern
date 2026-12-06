@@ -6,6 +6,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Random;
 import java.util.function.IntPredicate;
@@ -154,6 +155,108 @@ final class GiSparseTransfersTest {
         var empty=new GiSparseTransfers(current,List.of(band(8,0,1,3,x->false,x->false)));
         assertEquals(0,empty.drain(a.pub,2,a::upload,b->{}).writes());
         for(int x=0;x<8;x++)assertEquals(0,a.pub.validity(8+x));
+    }
+
+    @Test void reopeningIntermediatesCanOnlyLightPreviouslyBlackCellsOnce() {
+        var domain = new Domain(-2, 0, 0, 8);
+        var a = new Atlas(domain);
+        var history = new GiDisplayHistory(8);
+        var old = a.pub.solve(false);
+        var prior = band(8, 0, 0, 6, x -> x != 3, x -> x == 1);
+        prior.texels()[CELL + 3] = Float.floatToFloat16(1); // x=1 has a black face and a lit exterior face
+        var init = new GiSparseTransfers(old, List.of(prior));
+        init.drain(a.pub, 0, a::upload, b -> {});
+        var cut = new BitSet();
+        cut.set(4);
+        a.pub.geometryEdited(domain, cut);
+        var open = a.pub.solve(false);
+        var region = new BitSet();
+        for (int x : new int[]{0, 1, 3, 4, 5}) region.set(x);
+        var expected = new BitSet();
+        for (int x : new int[]{0, 4, 5}) expected.set(x);
+        assertEquals(expected, a.pub.beginReopening(open, region, 6, history));
+
+        var primary = band(8, 0, 0, 0, x -> x != 1, x -> x != 4);
+        var hints = new BitSet();
+        hints.set(0, 5); // x=5 is eligible, but the worker supplied no estimate
+        var first = new GiSparseTransfers(open, List.of(new Band(0, 0, 0, primary.texels(), hints)));
+        a.writes.clear();
+        assertEquals(1, first.drain(a.pub, 0, a::upload, b -> {}).cells());
+        assertArrayEquals(new int[]{0,6,0,1}, a.writes.getFirst());
+        assertEquals(255, a.pub.validity(7), "the mixed cell's absent placeholder cannot clear its mask");
+        assertEquals(127, a.pub.validity(2), "an all-black intermediate must leave the revoked endpoint alone");
+        short[] firstCell = Arrays.copyOfRange(a.pixels, 6 * CELL, 7 * CELL);
+        var bounce = band(8, 0, 0, 1, x -> true, x -> x == 4);
+        bounce.texels()[0] = Float.floatToFloat16(0.1f); // a later provisional estimate is lower than primary
+        var second = new GiSparseTransfers(open, List.of(new Band(0, 0, 1, bounce.texels(), hints)));
+        a.writes.clear();
+        assertEquals(1, second.drain(a.pub, 1, a::upload, b -> {}).cells());
+        assertArrayEquals(new int[]{4,2,0,1}, a.writes.getFirst());
+        assertArrayEquals(firstCell, Arrays.copyOfRange(a.pixels, 6 * CELL, 7 * CELL));
+
+        // The final must replace a provisional endpoint even if the worker certifies
+        // equality against the pre-edit endpoint for that cell.
+        var finalBand = new Band(0, 0, 6, prior.texels(), new BitSet());
+        var tx = new GiSparseTransfers(open, List.of(finalBand));
+        assertEquals(3, tx.drain(a.pub, 1, a::upload, b -> {}).cells(), "two early cells and one empty padding cell");
+        assertEquals(0, a.pixels[6 * CELL]);
+        assertEquals(0, a.pixels[2 * CELL + 4 * FACE]);
+        var stale = new GiSparseTransfers(open, List.of(primary));
+        a.pub.geometryEdited(domain, new BitSet());
+        assertEquals(0, stale.drain(a.pub, 2, a::upload, b -> fail()).writes());
+        var moved = new Domain(-1, 0, 0, 8);
+        a.pub.domain(moved);
+        var next = a.pub.solve(false);
+        assertFalse(a.pub.reopeningPass(0), "a new domain has no old opening grants");
+        assertThrows(IllegalArgumentException.class, () -> a.pub.beginReopening(open, region, 6, history));
+        assertTrue(a.pub.fresh(next, 2));
+    }
+
+    @Test void onlyChangedOrRevokedCellsInACertifiedFinalBandUseTheRadianceBudget() {
+        var domain = new Domain(-2, 0, 0, 8);
+        var a = new Atlas(domain);
+        var old = a.pub.solve(false);
+        var prior = band(8, 0, 0, 6, x -> true, x -> true);
+        a.dense(old, List.of(prior), 0);
+        var revoke = new BitSet();
+        revoke.set(2);
+        a.pub.geometryEdited(domain, revoke);
+        var current = a.pub.solve(false);
+        var changed = new BitSet();
+        changed.set(5);
+        var next = new Band(0, 0, 6, prior.texels().clone(), changed);
+        next.texels()[5 * CELL + 5 * FACE + 16] = Float.floatToFloat16(0.5f); // emission-only change
+        var tx = new GiSparseTransfers(current, List.of(next));
+        a.writes.clear();
+        var sent = tx.drain(a.pub, 2, a::upload, b -> {});
+        assertEquals(2, sent.cells());
+        assertEquals(2, sent.writes());
+        assertArrayEquals(new int[]{2,0,0,1}, a.writes.get(0));
+        assertArrayEquals(new int[]{5,3,0,1}, a.writes.get(1));
+        assertEquals(8, a.pub.coverage());
+        assertEquals(Float.floatToFloat16(0.5f), a.pixels[3 * CELL + 5 * FACE + 16]);
+    }
+
+    @Test void localEditInterruptsAPartialTransferWithoutChangingRetainedTexels() {
+        var domain = new Domain(0, 0, 0, 8);
+        var a = new Atlas(domain);
+        var first = a.pub.solve(false);
+        a.dense(first, List.of(band(8, 0, 0, 6, x -> true, x -> true)), 0);
+        a.pub.captureChanged();
+        var replacement = a.pub.solve(true);
+        var partial = new GiSparseTransfers(replacement,
+            List.of(band(8, 0, 0, 6, x -> true, x -> false)));
+        assertEquals(2, partial.drain(a.pub, 1, 2, 1, a::upload, b -> fail()).cells());
+        short[] before = a.pixels.clone();
+        var revoke = new BitSet();
+        revoke.set(0);
+        revoke.set(4);
+        a.pub.geometryEdited(domain, revoke);
+        assertEquals(0, partial.drain(a.pub, 2, a::upload, b -> fail()).writes());
+        assertTrue(partial.complete());
+        assertArrayEquals(before, a.pixels);
+        assertEquals(6, a.pub.coverage());
+        for (int i = 0; i < 8; i++) assertEquals(revoke.get(i) ? 127 : 255, a.pub.validity(i));
     }
 
     @Test void queuedSuffixOfExpiredSourceCannotEscapeThroughAReleasedMask() {

@@ -293,11 +293,38 @@ A primary scan that finds no receivers finishes after any retained rows have bee
 Use `-Dsunsunlantern.giQuality=fast` or `full` to measure the GI tiers with
 other settings held fixed.
 
-A world or quality change starts with an empty publication. Geometry edits in
-captured columns revoke their potentially dependent indirect light before the
-next terrain draw. A revoked local receiver stays dark until it gets fresh
-visibility, because the mesh sky light can lag behind a closed shutter. The
-worker uses section changes to rebuild affected links. A camera recenter keeps the overlapping world cells in a wrapped texture and
+A world or quality change starts with an empty publication. A confirmed block edit
+patches the captured voxel, source list and the edited heightmap column before the
+next draw. Changed sections are immutable once the render thread hands them to the
+worker. Independently replaced geometry and chunk loss discard uncertified light.
+A break or a placement whose neighboring air components each reach sky or a source
+keeps the last accepted radiance. A placement checks each neighboring 26-connected air component against the final
+geometry for that draw. A component with no sky-open cell or emitter loses its
+air and the solid cells on its six face boundaries immediately. A one-block shared
+wall has a single validity byte for both sides. The flood uses world coordinates
+and may leave the display domain. It intersects the result with the new domain
+before converting to atlas slots. Placement checks share their proofs across the draw,
+using bitsets inside the domain and exact world coordinates outside it. A diagonal
+air connection counts as open.
+For a removed source, every direct ray and every donor-to-receiver ray stays in
+the air component of an emitting outlet. The flood from the old air position or the
+exposed cardinal sides of a solid source therefore covers all its bounce orders.
+When a break opens a previously source-less component, settled dark receivers in that
+component can show their first positive primary or early indirect estimate. The worker
+visits those rows first, reads the same complete preceding bounce order, and confirms
+each early recipient with the final result. Its outgoing black endpoint retains coverage
+with no visibility class. The first positive contribution keeps the class of the face
+that received it, including when another edit interrupts the fade. Previously lit and mixed-face receivers keep
+their warm batch. Adding an emitter at a confirmed block position uses the same
+early admission in its connected component. In an unbounded component, eligibility
+can include the whole domain, and only its certified dark receivers can publish an
+early positive estimate. An unproved former closure selects the ordinary final update. A settled,
+fully submitted source snapshot is required for the source-removal proof. A blend or
+unfinished predecessor may still carry light from an older opening. In that case,
+or when a search reaches unknown terrain or its budget, the renderer revokes the
+whole publication. The optional GI timing log records the reason and the number
+of masked cells. Every geometry revision rejects older results and unfinished uploads.
+The worker uses section changes to rebuild affected links. A camera recenter keeps the overlapping world cells in a wrapped texture and
 invalidates new cells through a separate validity texture. It needs no radiance
 copy. After a completed solve, a shift along X clears the departing spans in
 previously encoded rows, while an interrupted scan still checks every row.
@@ -308,6 +335,12 @@ added emitter or a publication with no certified receiver can show primary and
 early indirect results. This includes a recenter whose overlap contains only
 empty cells. A recenter that retains even one certified face, including an
 exactly black face, stages final rows while the old light remains visible.
+After a fully submitted solve, a same-domain geometry edit encodes final rows only
+where a face, direct term, first bounce, final bounce or inspection channel may have
+changed. Re-tracing an affected donor link requires a gather; the row needs a
+radiance write only when the resulting receiver data may have changed. The render thread includes selected exposure samples and certifies unchanged cells
+against their accepted predecessor. An interrupted transfer uses complete final rows
+to re-establish staged cells. Both paths use the ordinary per-draw transfer budget.
 Warm source updates use the same final-row staging. After the last accepted upload for that solve, all changed
 cells begin their transition together. A superseded batch stays at its old
 appearance until a current result confirms or replaces it. The worker computes
@@ -333,8 +366,8 @@ that value is exactly zero. An individual sample becoming lit therefore cannot
 change the filter's geometric weights. An absent face cannot contribute, a
 revoked receiver returns black before filtering, and the diagonal requires both
 intervening faces. Direct-beam faces keep their unfiltered local value. An unseen receiver can fade from coarse lighting. A revoked receiver
-starts from confirmed black. Removal of the sole emitter or an occluding edit
-immediately masks both endpoints. A displayed blend retains the original supersession
+starts from confirmed black. Closing off a source-less room or removing an emitter
+immediately masks both endpoints of its affected receivers. A displayed blend retains the original supersession
 time of its oldest contributing source. At 20 seconds a released replacement takes
 over immediately, while a still-staged receiver returns to pending until refreshed.
 The render thread scans the atlas for expired sources only when a supersession reaches its deadline.

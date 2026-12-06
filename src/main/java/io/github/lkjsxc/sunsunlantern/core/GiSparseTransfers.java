@@ -39,14 +39,24 @@ public final class GiSparseTransfers {
         return drain(publication, now, MAX_CELLS, MAX_WRITES, upload, finished);
     }
 
+    public Submission drain(GiPublication publication, long now, GiDisplayHistory history, Upload upload,
+                            Consumer<Band> finished) {
+        return drain(publication, now, history, MAX_CELLS, MAX_WRITES, upload, finished);
+    }
+
     Submission drain(GiPublication publication, long now, int maxCells, int maxWrites, Upload upload,
                      Consumer<Band> finished) {
+        return drain(publication, now, null, maxCells, maxWrites, upload, finished);
+    }
+
+    Submission drain(GiPublication publication, long now, GiDisplayHistory history, int maxCells, int maxWrites,
+                     Upload upload, Consumer<Band> finished) {
         if (maxCells <= 0 || maxWrites <= 0) throw new IllegalArgumentException("Empty transfer budget");
         if (!publication.fresh(ticket, now)) row = bands.size();
         int rows = 0, cells = 0, writes = 0, indirectRows = 0, lastSweep = -1;
         while (!complete()) {
             Band band = bands.get(row);
-            prepare(publication, band);
+            prepare(publication, history, band);
             int start = spans.nextSetBit(offset);
             boolean contributed = false;
             while (start >= 0 && cells < maxCells && writes < maxWrites) {
@@ -55,7 +65,7 @@ public final class GiSparseTransfers {
                 width = Math.min(width, maxCells - cells);
                 upload.write(band, start, atlasX, atlasY, width);
                 for (int i = 0; i < width; i++) {
-                    if (present.get(start + i)) publication.admit(atlasY * size + atlasX + i, band.lit(start + i));
+                    if (present.get(start + i)) publication.admit(atlasY * size + atlasX + i, band.lit(start + i), band.sweep());
                 }
                 offset = start + width;
                 start = spans.nextSetBit(offset);
@@ -77,18 +87,32 @@ public final class GiSparseTransfers {
         return new Submission(rows, cells, writes, indirectRows, lastSweep);
     }
 
-    private void prepare(GiPublication publication, Band band) {
+    private void prepare(GiPublication publication, GiDisplayHistory history, Band band) {
         var domain = ticket.domain();
         atlasY = Math.floorMod(domain.y() + band.y(), size) * size + Math.floorMod(domain.z() + band.z(), size);
         present.clear();
         allowed.clear();
         spans.clear();
+        boolean early = publication.reopeningPass(band.sweep());
         for (int x = offset; x < size; x++) {
             int slot = atlasY * size + (firstX + x) % size;
             if (!publication.acceptsCell(slot, band.sweep())) continue;
+            // Unselected words in a reopening band may be all-zero placeholders. They cannot
+            // clear validity, enter coalesced spans, or replace a retained surface during primary.
+            if (early && (!band.requiresUpload(x) || !band.lit(x))) continue;
+            if (band.present(x)) {
+                if (ticket.selective() && !band.requiresUpload(x) && publication.validity(slot) == 255
+                    && !publication.hasEarlyLight(slot)) {
+                    if (history != null) history.confirm(slot);
+                    publication.admit(slot, band.lit(x));
+                    continue;
+                }
+                present.set(x);
+            } else {
+                if (early) continue;
+                publication.absent(slot);
+            }
             allowed.set(x);
-            if (band.present(x)) present.set(x);
-            else publication.absent(slot);
         }
         int first = present.nextSetBit(offset);
         if (first < 0) return;
