@@ -1,0 +1,31 @@
+# Reducing a world-space GI trace
+
+Run the reducer once for each quality, scene and revision. Use Node.js 22 or newer.
+
+```sh
+node tools/wave-metrics.mjs --windows run/proof/windows.tsv --cohorts tools/waves/cohorts.json run/trace.csv > run/waves.md
+node tools/wave-metrics.mjs --windows run/proof/windows.tsv --cohorts tools/waves/cohorts.json --json run/trace.csv > run/waves.json
+node --test tools/wave-metrics.test.mjs
+```
+
+Use the completed CSV written by the recorder at client shutdown. Keep the raw CSV, route, revision and marker file with the tables. The tests use constructed signals.
+
+## Observation and timing
+
+Each row identifies one upward face by its fixed integer world coordinates. The main series is the area-mean linear incident luminance across that face. This includes the shader's neighbor interpolation. The center series uses the same face at its center. The camera taper and domain collar are reported as a separate center coverage range. Albedo, biome tint, coarse light, exposure and display mapping belong to other stages. A global frame counts as bound if the terrain pass successfully selected the GI pipeline at least once. Check bound frames and coverage before attributing an atlas change to a visible surface.
+
+A valid face and an explicitly revoked face have defined atlas behavior. Pending, absent and out-of-domain faces have missing values. Missing observations stay missing. An exactly black crop requires every selected cell's nonnegative center **and** mean incident luminance to equal zero. This tests the floor atlas signal; pair it with the real scene's sealed crop to verify rendered RGB.
+
+`windows.tsv` contains marker name, tab, and JVM monotonic nanoseconds. Use `sun_step`, `lamp_place`, `lamp_remove`, `aperture_open`, `aperture_close`, `recenter`, `daylight` and `end`. The recorder supplies the join marker. Frames start at the first recorded timestamp on or after a marker and end before the next event. A matching `-confirmed` marker provides an additional clock for black-out and a check of the first observed frame after confirmation. An unmarked tail ends at the final frame. The daylight window stops at 60 real seconds or at the end of the trace, whichever comes first. Check the recorded duration, especially if capture ended early.
+
+## Interpreting the tables
+
+- **Spatial front.** The first-change table uses the first observed value different from the cell's immediate pre-event sample. If a sample went missing, the first later observation bounds the timing. The peak-step front uses the frame of the largest adjacent absolute change (earliest in a tie) among continuously observed cells with nonzero net change. The first-positive front times visible atlas energy becoming available after join; an already-lit cell counts at the first event frame. Spearman uses average ranks for ties. A flat axis or simultaneous updates yield undefined correlation, shown as a dash. Spread is the difference between the latest and earliest recorded frame indices. Always check the number of contributing cells.
+- **Step and reversal.** For a continuous series, let `D` be the absolute difference between the final and pre-event samples. The reducer reports maximum absolute one-frame change divided by `D`, the maximum divided again by its own frame interval in seconds, and the count of adjacent changes strictly greater than `0.02 × D`. Each maximal nondecreasing run of distance away from the endpoint exceeding `0.02 × D` counts as one reversal. The deepest dip is the greatest increase in distance from any earlier closest approach, divided by `D`. The median, p95, worst cell's absolute step and net change expose near-cancellation. If `D = 0`, the maximum excursion away from baseline is reported separately.
+- **Join.** An unrepresented texel has no measured initial brightness. At join, report first positive local/indirect light independently. A separate table begins each cell's normalized step and reversal series at its first measurable sample. An earlier coarse-to-solved transition needs a second renderer measurement.
+- **Latency.** First change uses any measured difference. First indirect from zero uses a positive center first- or higher-bounce signal in a previously zero cell or at join. Time to settle is the first sample in the last uninterrupted run within 2% of `D` from the endpoint. A default 0.5 s observed tail is required (`--plateau seconds`). Unconfirmed cells are counted. The endpoint is the final observed value, so check the harness's convergence witness before using a table for a convergence claim. Worker completion after an upload and first usable incident light are reported separately.
+- **Daylight.** Fit a line in monotonic time using trapezoidal duration weights for irregular frame intervals. Divide half the peak-to-peak detrended residual by mean luminance. Each complete, lit cell gets its own estimate. The period is the first positive autocorrelation peak of at least 0.65 after resampling to at most 512 equally spaced times, with at least four samples per putative cycle and two cycles in the window. A transient may have an amplitude but no resolved period. A curved physical sun trend or isolated temporal spike can contribute to this conservative amplitude estimate. Check the steady-sun/steady-shade groups, sun-key change intervals, and the raw series before attributing a cycle to source updates.
+- **Neighbor behavior.** A changing area mean with a fixed center identifies a changing neighbor contribution. Establishing a newly admitted or missing neighbor as the cause also needs its validity and visibility at that time. The flat field cannot identify Y-axis correlation.
+- **Work.** Frame intervals exclude the zero interval on join. Worker and upload p95 use positive measured durations from active work only. The sweep column is the recorded last accepted band on each uploading frame. A frame may span multiple sweeps. Compare the same scene and route under matched instrumentation, with sufficient active samples; frame times alone cannot identify GPU cost.
+
+A cohort file is a JSON array of objects with a unique `name` and optional `x`, `y`, `z` pairs of inclusive integer bounds. Cohorts may overlap. The `grid` row covers every receiver. A dash denotes an unavailable or undefined measurement.
