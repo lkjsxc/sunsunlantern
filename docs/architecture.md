@@ -273,8 +273,14 @@ cannot enable bounce against the saved setting. With Iris or Vitrail installed,
 Lantern leaves the terrain to the shader-pack renderer.
 
 A client capture adds map-color reflectance and placed light sources to the
-staged shadow sections. The lighting worker takes immutable section references
-and advances a 32³ world-space, six-face cache. Directional daylight, diffuse sky
+staged shadow sections. For unresolved sections inside the capture volume and
+world height, the client checks each needed loaded column once per snapshot.
+Sections above both the highest non-air section and all motion-blocking heights
+contain only air, have no emitters and have open sky throughout. They share an
+immutable reference with equivalent fully captured sections. An unloaded column
+stays unknown. These metadata checks do not copy voxels or submit shadow tiles.
+The lighting worker takes immutable section references and advances a 32³
+world-space, six-face cache. Directional daylight, diffuse sky
 and placed lights inject primary illumination into the same linear RGB field
 and share material, visibility and indirect transport. One bounded worker
 slice can run per render frame. Rays use conservative voxel visibility and

@@ -3,6 +3,7 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.LightEnclosure;
+import io.github.lkjsxc.sunsunlantern.core.OpenAirSections;
 import io.github.lkjsxc.sunsunlantern.core.LightEnclosure.Cell;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -25,7 +26,7 @@ import net.minecraft.world.level.block.VegetationBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 
-final class ShadowVolume {
+final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.TransportSection> {
     static final int WIDTH = 8;
     static final int HEIGHT = 6;
     static final int TILE_SIZE = 64;
@@ -93,11 +94,41 @@ final class ShadowVolume {
         }
     }
 
-    TransportSection transportSection(int x, int y, int z) {
-        if (!contains(origin, x, y, z)) return null;
+    private static final TransportSection OPEN_AIR;
+    static {
+        int[] tops = new int[256];
+        Arrays.fill(tops, Integer.MIN_VALUE);
+        OPEN_AIR = new TransportSection(new int[4096], tops, List.of());
+    }
+
+    void copyTransportColumn(int x, int y, int z, int height, TransportSection[] target, int offset, int stride) {
+        int min = 0, max = -1;
+        if (trackTransport && origin != null && contains(origin, x, origin.y(), z)) {
+            min = Math.max(origin.y(), level.getMinSectionY());
+            max = Math.min(origin.y() + HEIGHT - 1, level.getMaxSectionY());
+        }
+        OpenAirSections.copyColumn(this, x, y, z, height, min, max, OPEN_AIR, target, offset, stride);
+    }
+
+    @Override
+    public TransportSection capturedSection(int x, int y, int z) {
         int slot = slot(x, y, z);
         var section = sections[slot];
-        return section == null || transportDirty[slot] ? null : section.transport();
+        if (section == null || transportDirty[slot]) return null;
+        // A lamp can change a section without changing its transport material or the heightmap.
+        return captureDirty[slot] && section.transport() == OPEN_AIR ? null : section.transport();
+    }
+
+    @Override
+    public int firstOpenSection(int x, int z) {
+        var chunk = level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
+        if (chunk == null) return Integer.MAX_VALUE;
+        int first = chunk.getSectionYFromSectionIndex(chunk.getHighestFilledSectionIndex() + 1);
+        int limit = origin.y() + HEIGHT;
+        if (first >= limit || !chunk.hasPrimedHeightmap(Heightmap.Types.MOTION_BLOCKING)) return Integer.MAX_VALUE;
+        // Section contents and heightmaps arrive separately. Read existing tops without priming a new map.
+        var tops = chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.MOTION_BLOCKING);
+        return OpenAirSections.firstOpen(first, limit, tops::getHighestTaken);
     }
 
     void transportChanged(ClientLevel changed, int x, int y, int z) {
@@ -301,12 +332,12 @@ final class ShadowVolume {
         var cursor = new BlockPos.MutableBlockPos();
         var bytes = new byte[4096 * 2];
         var columnMasks = new byte[16 * 16 * 2];
-        int[] cells = trackTransport ? new int[4096] : null;
+        boolean empty = section.hasOnlyAir();
+        int[] cells = !trackTransport ? null : empty ? OPEN_AIR.cells() : new int[4096];
         int[] tops = cells == null ? null : new int[256];
-        boolean hasLights = (trackLights || cells != null) && !section.hasOnlyAir()
+        boolean hasLights = (trackLights || cells != null) && !empty
             && section.maybeHas(state -> state.getLightEmission() > 0);
         List<Source> sources = hasLights ? new ArrayList<>() : List.of();
-        boolean empty = section.hasOnlyAir();
         boolean hasCasters = false;
         // X/Z fill a 16 x 16 plane. Four planes fit per row of 64 x 64 texture tiles.
         for (int oz = 0; oz < 16; oz++) {
@@ -351,7 +382,9 @@ final class ShadowVolume {
         }
         var immutableSources = List.copyOf(sources);
         TransportSection transport = null;
-        if (cells != null) {
+        if (empty && tops != null && OpenAirSections.entirelyAbove(y, tops)) {
+            transport = OPEN_AIR;
+        } else if (cells != null) {
             transport = new TransportSection(cells, tops, immutableSources);
             var previous = sections[slot(x, y, z)];
             if (previous != null) transport = transport.reuseGeometry(previous.transport());

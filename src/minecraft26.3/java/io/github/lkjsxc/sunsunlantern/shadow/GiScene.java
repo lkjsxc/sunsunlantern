@@ -33,8 +33,10 @@ final class GiScene implements VoxelTransport.Scene {
     }
 
     static GiScene capture(ShadowVolume volume, int x, int y, int z, GiScene prior, List<HeldLight> held) {
-        for (int i = 0; i < STAGING.length; i++) {
-            STAGING[i] = volume.transportSection(x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH);
+        for (int dz = 0; dz < WIDTH; dz++) {
+            for (int dx = 0; dx < WIDTH; dx++) {
+                volume.copyTransportColumn(x + dx, y, z + dz, HEIGHT, STAGING, dx + WIDTH * dz, WIDTH * WIDTH);
+            }
         }
         GiScene capture = prior != null && x == prior.x && y == prior.y && z == prior.z
             && Arrays.equals(STAGING, prior.sections) ? prior : new GiScene(x, y, z, STAGING.clone(), List.of(), null);
