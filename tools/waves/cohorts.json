@@ -1,0 +1,8 @@
+[
+  {"name":"grass","z":[0,7]},
+  {"name":"concrete","z":[8,15]},
+  {"name":"shade-grass","x":[0,3],"z":[0,7]},
+  {"name":"shade-concrete","x":[0,3],"z":[8,15]},
+  {"name":"sun-grass","x":[12,15],"z":[0,7]},
+  {"name":"sun-concrete","x":[12,15],"z":[8,15]}
+]
