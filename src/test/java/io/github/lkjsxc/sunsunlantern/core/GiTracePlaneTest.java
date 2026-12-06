@@ -103,6 +103,97 @@ final class GiTracePlaneTest {
         assertEquals(0, at(-1, -1).meanY());
     }
 
+    @Test void aReopeningBeamNeverBorrowsTheFormerRoomsVisibilityWhileItsEndpointFades() {
+        for (boolean emitter : new boolean[]{false, true}) {
+            for (boolean revoked : new boolean[]{false, true}) {
+                for (boolean interrupt : new boolean[]{false, true}) {
+                    checkRelightPromotion(emitter, revoked, interrupt);
+                }
+            }
+        }
+    }
+
+    private static void checkRelightPromotion(boolean emitter, boolean revoked, boolean interrupt) {
+        var bounds = new Domain(0, 0, 0, SIZE);
+        var publication = new GiPublication(SIZE);
+        var history = new GiDisplayHistory(SIZE);
+        var trace = new GiTracePlane(SIZE, 0);
+        var region = new java.util.BitSet();
+        region.set(SIZE + 1);
+        region.set(2 * SIZE + 1);
+        publication.domain(bounds);
+        class Replay {
+            long now;
+            void frame() {
+                now += 160_000_000L;
+                history.frame(now);
+                var mask = ByteBuffer.allocate(SIZE * SIZE * SIZE);
+                if (publication.writeMask(mask, history)) trace.mask(mask);
+            }
+            void submit(GiPublication.Ticket ticket, int z, int sweep, float visibility, float radiance) {
+                int faceWords = 4 * DiffuseField.LAYERS;
+                var words = new short[SIZE * 6 * faceWords];
+                int index = (6 + 1) * faceWords; // x=1, upward face
+                for (int rgb = 0; rgb < 3; rgb++) words[index + rgb] = Float.floatToFloat16(radiance);
+                words[index + 3] = Float.floatToFloat16(visibility);
+                var band = new DiffuseField.Band(0, z, sweep, words);
+                var tx = new GiSparseTransfers(ticket, java.util.List.of(band));
+                assertEquals(1, tx.drain(publication, now, history, (b, offset, x, y, width) -> {
+                    var staging = ShortBuffer.allocate(width * 6 * WORDS);
+                    history.pack(b, offset, y * SIZE + x, width, publication, staging);
+                    staging.flip();
+                    trace.radiance(trace.capture(staging, y, width), x, y);
+                }, b -> {}).cells());
+                var mask = ByteBuffer.allocate(SIZE * SIZE * SIZE);
+                if (publication.writeMask(mask, history)) trace.mask(mask);
+            }
+            GiTracePlane.Sample sample(int z) {
+                return trace.sample(bounds, 1, z, 1, 1, 1, history.shaderPhase());
+            }
+            void checkShade() {
+                var shaded = sample(1);
+                assertEquals(shaded.centerY(), shaded.meanY(), 0.000002,
+                    "the adjacent beam has a different visibility class in the reopened room");
+                assertTrue(shaded.meanY() <= 0.004401);
+            }
+        }
+        var replay = new Replay();
+        history.frame(0);
+        var old = publication.solve(false);
+        replay.submit(old, 1, 6, 1, revoked ? 0.5f : 0);
+        replay.submit(old, 2, 6, 1, revoked ? 0.5f : 0);
+        for (int i = 0; i < 14; i++) replay.frame();
+        if (emitter) publication.sourceAdded(replay.now);
+        publication.geometryEdited(bounds, revoked ? region : new java.util.BitSet());
+        var opening = publication.solve(false);
+        assertEquals(region, publication.beginReopening(opening, region, 6, history));
+        history.begin(opening, true);
+        replay.submit(opening, 1, 0, 1.125f, 0.0036f);
+        replay.submit(opening, 2, 0, 3.25f, 0.83f);
+        for (int i = 0; i < 4; i++) replay.frame();
+        assertTrue(replay.sample(1).transitionWeight() > 0.3 && replay.sample(1).transitionWeight() < 0.5);
+        replay.checkShade();
+
+        var finalTicket = opening;
+        if (interrupt) {
+            publication.geometryEdited(bounds, new java.util.BitSet());
+            finalTicket = publication.solve(false);
+            history.begin(finalTicket, true);
+        }
+        // The two world rows can reach the GPU in separate draws. Repacking a
+        // partial beam blend must not present that light under the old closed-room key.
+        replay.submit(finalTicket, 2, 6, 3.25f, 0.84f);
+        replay.checkShade();
+        replay.submit(finalTicket, 1, 6, 1.125f, 0.0044f);
+        replay.checkShade();
+        history.finish(finalTicket);
+        for (int i = 0; i < 14; i++) {
+            replay.frame();
+            replay.checkShade();
+        }
+        assertEquals(0.0044f, replay.sample(1).meanY(), 0.000002);
+    }
+
     @Test void oldAndNewVisibilityClassifyTheSameFadingNeighborIndependently() {
         upload(-1, -1, 1.5f, 1, 0, 0);
         valid(-1, -1, 255);

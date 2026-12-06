@@ -138,9 +138,10 @@ public final class GiDisplayHistory {
             int base = slot * FACES * 4;
             short[] data = band.texels();
             int state = publication.validity(slot);
-            boolean synchronize = warm != null && !publication.reopeningPass(band.sweep()) && !publication.hasEarlyLight(slot);
+            boolean fromBlack = publication.reopeningPass(band.sweep());
+            boolean synchronize = warm != null && !fromBlack && !publication.hasEarlyLight(slot);
             if (state != 255 || changed(data, input, base)) {
-                retarget(slot, data, input, base, state, publication.sourceAt(slot));
+                retarget(slot, data, input, base, state, publication.sourceAt(slot), fromBlack);
                 if (synchronize && fading.get(slot)) {
                     held.set(slot);
                     batch.set(slot);
@@ -163,7 +164,8 @@ public final class GiDisplayHistory {
         return false;
     }
 
-    private void retarget(int slot, short[] data, int input, int base, int state, GiPublication.Source oldTarget) {
+    private void retarget(int slot, short[] data, int input, int base, int state, GiPublication.Source oldTarget,
+                          boolean fromBlack) {
         boolean wasFading = fading.get(slot);
         // Reconstruct the displayed blend from the exact mask code and uniform, including frozen warm targets.
         float w = weight(progressCode(slot), phase);
@@ -189,7 +191,10 @@ public final class GiDisplayHistory {
                 if (data[input+3] != 0 && previous[base+c] != data[input+c]) transition = true;
                 target[base+c] = data[input+c];
             }
-            if (!known) previousVisibility[base/4] = 0;
+            // A certified black endpoint still owns coverage but has no radiance class to
+            // interpolate. A later retarget must attribute the first positive contribution
+            // to its actual face, even if less than half the relighting fade has elapsed.
+            if (!known || fromBlack) previousVisibility[base/4] = 0;
             else if (!wasFading || w >= 0.5f || (w > 0 && previousVisibility[base/4] == 0)) {
                 previousVisibility[base/4] = target[base+3];
             }

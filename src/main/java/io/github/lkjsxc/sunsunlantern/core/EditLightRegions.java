@@ -96,9 +96,10 @@ public final class EditLightRegions {
         final Scene scene;
         final Domain domain;
         int minX, minY, minZ;
-        // At most VISIT_LIMIT entries. Keys remain world coordinates when the
-        // bounded search window moves to the next placement in the same draw.
-        final Map<Point, Boolean> knownAir;
+        // These proofs survive a move of the search window. Most air is in the
+        // displayed domain, where one bit per cell avoids allocating coordinate keys.
+        final BitSet knownLocalAir, litLocalAir;
+        final Map<Point, Boolean> outsideAir;
         final boolean stopAtLight;
         final BitSet visited = new BitSet();
         final BitSet lit = new BitSet();
@@ -110,7 +111,9 @@ public final class EditLightRegions {
             this.scene = scene;
             this.domain = domain;
             this.stopAtLight = stopAtLight;
-            knownAir = stopAtLight ? new HashMap<>() : null;
+            knownLocalAir = stopAtLight ? new BitSet() : null;
+            litLocalAir = stopAtLight ? new BitSet() : null;
+            outsideAir = stopAtLight ? new HashMap<>() : null;
             move(x, y, z);
         }
 
@@ -130,6 +133,25 @@ public final class EditLightRegions {
         void receiver(int x, int y, int z) {
             int face = domain.face(x, y, z, 0);
             if (face >= 0) receivers.set(face / 6);
+        }
+
+        /** Returns null for air whose component has not yet been proved. */
+        Boolean knownAir(int x, int y, int z) {
+            int face = domain.face(x, y, z, 0);
+            if (face < 0) return outsideAir.get(new Point(x, y, z));
+            int cell = face / 6;
+            return knownLocalAir.get(cell) ? Boolean.valueOf(litLocalAir.get(cell)) : null;
+        }
+
+        void rememberAir(int x, int y, int z, boolean open) {
+            int face = domain.face(x, y, z, 0);
+            if (face < 0) {
+                outsideAir.put(new Point(x, y, z), open);
+                return;
+            }
+            int cell = face / 6;
+            knownLocalAir.set(cell);
+            if (open) litLocalAir.set(cell);
         }
 
         int index(int x, int y, int z) {
@@ -156,7 +178,7 @@ public final class EditLightRegions {
             if (material == VoxelTransport.UNKNOWN) return Fallback.UNKNOWN;
             if (material != VoxelTransport.AIR) return Fallback.NONE;
             int start = index(x, y, z);
-            if (visited.get(start) || stopAtLight && knownAir.containsKey(new Point(x, y, z))) return Fallback.NONE;
+            if (visited.get(start) || stopAtLight && knownAir(x, y, z) != null) return Fallback.NONE;
             if (visits == VISIT_LIMIT) return Fallback.LIMIT;
             visited.set(start);
             visits++;
@@ -184,7 +206,7 @@ public final class EditLightRegions {
                                 incomplete = Fallback.UNKNOWN;
                             } else if (neighborMaterial == VoxelTransport.AIR) {
                                 if (stopAtLight) {
-                                    Boolean known = knownAir.get(new Point(nx, ny, nz));
+                                    Boolean known = knownAir(nx, ny, nz);
                                     if (Boolean.TRUE.equals(known)) return markLit(tail);
                                     if (known != null) continue;
                                 }
@@ -209,7 +231,7 @@ public final class EditLightRegions {
             for (int i = 0; i < tail; i++) {
                 int cell = queue[i];
                 int cx = minX + cell % WIDTH, cy = minY + cell / PLANE, cz = minZ + cell / WIDTH % WIDTH;
-                if (stopAtLight) knownAir.put(new Point(cx, cy, cz), false);
+                if (stopAtLight) rememberAir(cx, cy, cz, false);
                 receiver(cx, cy, cz);
                 for (int face = 0; face < 6; face++) {
                     receiver(cx + VoxelTransport.DX[face], cy + VoxelTransport.DY[face], cz + VoxelTransport.DZ[face]);
@@ -222,7 +244,7 @@ public final class EditLightRegions {
             for (int i = 0; i < tail; i++) {
                 int cell = queue[i];
                 lit.set(cell);
-                knownAir.put(new Point(minX + cell % WIDTH, minY + cell / PLANE, minZ + cell / WIDTH % WIDTH), true);
+                rememberAir(minX + cell % WIDTH, minY + cell / PLANE, minZ + cell / WIDTH % WIDTH, true);
             }
             return Fallback.NONE;
         }

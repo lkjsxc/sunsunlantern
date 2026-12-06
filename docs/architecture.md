@@ -303,14 +303,18 @@ geometry for that draw. A component with no sky-open cell or emitter loses its
 air and the solid cells on its six face boundaries immediately. A one-block shared
 wall has a single validity byte for both sides. The flood uses world coordinates
 and may leave the display domain. It intersects the result with the new domain
-before converting to atlas slots. A diagonal air connection counts as open.
+before converting to atlas slots. Placement checks share their proofs across the draw,
+using bitsets inside the domain and exact world coordinates outside it. A diagonal
+air connection counts as open.
 For a removed source, every direct ray and every donor-to-receiver ray stays in
 the air component of an emitting outlet. The flood from the old air position or the
 exposed cardinal sides of a solid source therefore covers all its bounce orders.
 When a break opens a previously source-less component, settled dark receivers in that
 component can show their first positive primary or early indirect estimate. The worker
 visits those rows first, reads the same complete preceding bounce order, and confirms
-each early recipient with the final result. Previously lit and mixed-face receivers keep
+each early recipient with the final result. Its outgoing black endpoint retains coverage
+with no visibility class. The first positive contribution keeps the class of the face
+that received it, including when another edit interrupts the fade. Previously lit and mixed-face receivers keep
 their warm batch. Adding an emitter at a confirmed block position uses the same
 early admission in its connected component. In an unbounded component, eligibility
 can include the whole domain, and only its certified dark receivers can publish an
