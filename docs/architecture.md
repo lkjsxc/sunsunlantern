@@ -298,9 +298,20 @@ patches the captured voxel, source list and the edited heightmap column before t
 next draw. Changed sections are immutable once the render thread hands them to the
 worker. Independently replaced geometry and chunk loss discard uncertified light.
 A break or a placement whose neighboring air components each reach sky or a source
-keeps the last accepted radiance. A potentially sealed component or source removal
-revokes the publication immediately, because mesh sky light can lag behind a closed
-shutter. Every geometry revision rejects older worker results and unfinished uploads.
+keeps the last accepted radiance. A placement checks each neighboring 26-connected air component against the final
+geometry for that draw. A component with no sky-open cell or emitter loses its
+air and the solid cells on its six face boundaries immediately. A one-block shared
+wall has a single validity byte for both sides. The flood uses world coordinates
+and may leave the display domain. It intersects the result with the new domain
+before converting to atlas slots. A diagonal air connection counts as open.
+For a removed source, every direct ray and every donor-to-receiver ray stays in
+the air component of an emitting outlet. The flood from the old air position or the
+exposed cardinal sides of a solid source therefore covers all its bounce orders.
+A settled, fully submitted source snapshot is required for that proof. A blend or
+unfinished predecessor may still carry light from an older opening. In that case,
+or when a search reaches unknown terrain or its budget, the renderer revokes the
+whole publication. The optional GI timing log records the reason and the number
+of masked cells. Every geometry revision rejects older results and unfinished uploads.
 The worker uses section changes to rebuild affected links. A camera recenter keeps the overlapping world cells in a wrapped texture and
 invalidates new cells through a separate validity texture. It needs no radiance
 copy. After a completed solve, a shift along X clears the departing spans in
@@ -342,8 +353,8 @@ that value is exactly zero. An individual sample becoming lit therefore cannot
 change the filter's geometric weights. An absent face cannot contribute, a
 revoked receiver returns black before filtering, and the diagonal requires both
 intervening faces. Direct-beam faces keep their unfiltered local value. An unseen receiver can fade from coarse lighting. A revoked receiver
-starts from confirmed black. Removal of the sole emitter or an occluding edit
-immediately masks both endpoints. A displayed blend retains the original supersession
+starts from confirmed black. Closing off a source-less room or removing an emitter
+immediately masks both endpoints of its affected receivers. A displayed blend retains the original supersession
 time of its oldest contributing source. At 20 seconds a released replacement takes
 over immediately, while a still-staged receiver returns to pending until refreshed.
 The render thread scans the atlas for expired sources only when a supersession reaches its deadline.

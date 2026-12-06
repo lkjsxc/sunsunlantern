@@ -3,6 +3,8 @@ package io.github.lkjsxc.sunsunlantern.core;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
 import java.util.BitSet;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Maps a world edit to the receiver cells that must go dark before the next draw. */
 public final class EditLightRegions {
@@ -21,21 +23,51 @@ public final class EditLightRegions {
     private EditLightRegions() {}
 
     public static Result afterPlacement(Scene after, Domain domain, int x, int y, int z) {
-        var search = new Search(after, domain, x, y, z, true);
-        int material = after.cell(x, y, z);
-        if (material == VoxelTransport.UNKNOWN || material == VoxelTransport.AIR) {
-            // The edit has not arrived in this capture.
-            return search.fallback(Fallback.UNKNOWN);
+        var batch = new Placements(after, domain);
+        batch.add(x, y, z);
+        return batch.result();
+    }
+
+    /** All positions refer to the same immutable post-edit scene. A proven
+     * component certifies only its air; the solid surface at its edge can also
+     * touch another component. Each result is an independent snapshot. */
+    public static final class Placements {
+        private final Search search;
+        private int placements;
+        private Fallback fallback = Fallback.NONE;
+
+        public Placements(Scene after, Domain domain) {
+            search = new Search(after, domain, 0, 0, 0, true);
         }
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    Fallback reason = search.component(x + dx, y + dy, z + dz);
-                    if (reason != Fallback.NONE) return search.fallback(reason);
+
+        public void add(int x, int y, int z) {
+            if (fallback != Fallback.NONE) return;
+            // A packet of edits surrounded by solids might never visit any air.
+            // Bound those seed checks too, independently of the shared air budget.
+            if (++placements > VISIT_LIMIT) {
+                fallback = Fallback.LIMIT;
+                return;
+            }
+            int material = search.scene.cell(x, y, z);
+            if (material == VoxelTransport.UNKNOWN || material == VoxelTransport.AIR) {
+                fallback = Fallback.UNKNOWN;
+                return;
+            }
+            search.move(x, y, z);
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        fallback = search.component(x + dx, y + dy, z + dz);
+                        if (fallback != Fallback.NONE) return;
+                    }
                 }
             }
         }
-        return new Result(search.receivers, Fallback.NONE);
+
+        public Result result() {
+            if (fallback != Fallback.NONE) search.fallback(fallback);
+            return new Result((BitSet) search.receivers.clone(), fallback);
+        }
     }
 
     /** Use the capture from which the departing emitter could have lit the displayed faces. */
@@ -58,10 +90,15 @@ public final class EditLightRegions {
         return new Result(search.receivers, Fallback.NONE);
     }
 
+    private record Point(int x, int y, int z) {}
+
     private static final class Search {
         final Scene scene;
         final Domain domain;
-        final int minX, minY, minZ;
+        int minX, minY, minZ;
+        // At most VISIT_LIMIT entries. Keys remain world coordinates when the
+        // bounded search window moves to the next placement in the same draw.
+        final Map<Point, Boolean> knownAir;
         final boolean stopAtLight;
         final BitSet visited = new BitSet();
         final BitSet lit = new BitSet();
@@ -72,10 +109,17 @@ public final class EditLightRegions {
         Search(Scene scene, Domain domain, int x, int y, int z, boolean stopAtLight) {
             this.scene = scene;
             this.domain = domain;
+            this.stopAtLight = stopAtLight;
+            knownAir = stopAtLight ? new HashMap<>() : null;
+            move(x, y, z);
+        }
+
+        void move(int x, int y, int z) {
             minX = x - RADIUS;
             minY = y - RADIUS;
             minZ = z - RADIUS;
-            this.stopAtLight = stopAtLight;
+            visited.clear();
+            lit.clear();
         }
 
         Result fallback(Fallback reason) {
@@ -109,7 +153,7 @@ public final class EditLightRegions {
             if (material == VoxelTransport.UNKNOWN) return Fallback.UNKNOWN;
             if (material != VoxelTransport.AIR) return Fallback.NONE;
             int start = index(x, y, z);
-            if (visited.get(start)) return Fallback.NONE;
+            if (visited.get(start) || stopAtLight && knownAir.containsKey(new Point(x, y, z))) return Fallback.NONE;
             if (visits == VISIT_LIMIT) return Fallback.LIMIT;
             visited.set(start);
             visits++;
@@ -136,6 +180,11 @@ public final class EditLightRegions {
                                 if (!stopAtLight) return Fallback.UNKNOWN;
                                 incomplete = Fallback.UNKNOWN;
                             } else if (neighborMaterial == VoxelTransport.AIR) {
+                                if (stopAtLight) {
+                                    Boolean known = knownAir.get(new Point(nx, ny, nz));
+                                    if (Boolean.TRUE.equals(known)) return markLit(tail);
+                                    if (known != null) continue;
+                                }
                                 if (!inside || visits == VISIT_LIMIT) {
                                     if (!stopAtLight) return Fallback.LIMIT;
                                     if (incomplete == Fallback.NONE) incomplete = Fallback.LIMIT;
@@ -157,6 +206,7 @@ public final class EditLightRegions {
             for (int i = 0; i < tail; i++) {
                 int cell = queue[i];
                 int cx = minX + cell % WIDTH, cy = minY + cell / PLANE, cz = minZ + cell / WIDTH % WIDTH;
+                if (stopAtLight) knownAir.put(new Point(cx, cy, cz), false);
                 receiver(cx, cy, cz);
                 for (int face = 0; face < 6; face++) {
                     receiver(cx + VoxelTransport.DX[face], cy + VoxelTransport.DY[face], cz + VoxelTransport.DZ[face]);
@@ -166,7 +216,11 @@ public final class EditLightRegions {
         }
 
         Fallback markLit(int tail) {
-            for (int i = 0; i < tail; i++) lit.set(queue[i]);
+            for (int i = 0; i < tail; i++) {
+                int cell = queue[i];
+                lit.set(cell);
+                knownAir.put(new Point(minX + cell % WIDTH, minY + cell / PLANE, minZ + cell / WIDTH % WIDTH), true);
+            }
             return Fallback.NONE;
         }
     }

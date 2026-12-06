@@ -25,10 +25,12 @@ final class EditLightRegionsTest {
     private static final class Room implements VoxelTransport.Scene {
         final Set<Pos> air = new HashSet<>(), sky = new HashSet<>(), lamps = new HashSet<>(), unknown = new HashSet<>();
         List<HeldLight> held = List.of();
+        int reads;
 
         void air(int x, int y, int z) { air.add(new Pos(x, y, z)); }
         void sky(int x, int y, int z) { air(x, y, z); sky.add(new Pos(x, y, z)); }
         @Override public int cell(int x, int y, int z) {
+            reads++;
             var pos = new Pos(x, y, z);
             return unknown.contains(pos) ? UNKNOWN : air.contains(pos) ? AIR : BLOCKER;
         }
@@ -118,6 +120,56 @@ final class EditLightRegionsTest {
         assertEquals(Fallback.NONE, result.fallback());
         assertTrue(includes(result, 13, -1, 3));
         assertFalse(includes(result, -14, -1, 3));
+    }
+
+    @Test void placementBatchReusesItsProvedAirAndUnionsEitherSideOfASharedWall() {
+        var room = new Room();
+        for (int x = -10; x <= 10; x++) {
+            room.air(x, 0, 0);
+            room.air(x, 0, 2);
+            room.sky(x, 0, 4);
+        }
+        var batch = new EditLightRegions.Placements(room, DOMAIN);
+        batch.add(-8, 0, -1);
+        var first = batch.result();
+        assertEquals(Fallback.NONE, first.fallback());
+        assertTrue(includes(first, 0, 0, 1));
+        assertFalse(includes(first, 0, -1, 2));
+
+        int before = room.reads;
+        batch.add(8, 0, -1);
+        assertTrue(room.reads - before <= 28, "a proved component only needs the placement and seed reads");
+        assertEquals(first.cells(), batch.result().cells());
+
+        batch.add(0, 0, 1); // This solid was a receiver of the first component.
+        var combined = batch.result();
+        var expected = EditLightRegions.afterPlacement(room, DOMAIN, 0, 0, 1);
+        expected.cells().or(first.cells());
+        assertEquals(expected.cells(), combined.cells());
+        assertTrue(includes(combined, 8, -1, 2));
+        assertFalse(includes(first, 8, -1, 2)); // Earlier results own their snapshots.
+        assertFalse(includes(combined, 0, -1, 4));
+    }
+
+    @Test void manyDisjointPlacementsShareOneBudgetAndStopProbingOnFallback() {
+        var room = new Room();
+        var batch = new EditLightRegions.Placements(room, DOMAIN);
+        for (int i = 0; i < 350; i++) {
+            int start = 5 * i;
+            for (int x = start; x < start + 3; x++) {
+                for (int z = 0; z < 3; z++) {
+                    room.air(x, 0, z);
+                    room.air(x, 1, z);
+                }
+            }
+        }
+        for (int i = 0; i < 350; i++) batch.add(5 * i, -1, 0);
+        var result = batch.result();
+        assertEquals(Fallback.LIMIT, result.fallback());
+        assertEquals(32 * 32 * 32, result.cells().cardinality());
+        int reads = room.reads;
+        batch.add(1, 5, 2);
+        assertEquals(reads, room.reads);
     }
 
     private record TwoRooms(boolean aperture, boolean firstLamp) implements VoxelTransport.Scene {

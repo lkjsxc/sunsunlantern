@@ -148,6 +148,26 @@ final class GiScene implements VoxelTransport.Scene {
             ? SourceChange.UPDATED : SourceChange.NONE;
     }
 
+    /** Source origins use the same identity comparison as sourceChangeSince; held lights
+     * that move without disappearing continue on the compatible warm-source path. */
+    void removedSourceOrigins(GiScene prior, Set<BlockPos> removed) {
+        for (int i = 0; i < prior.sections.length; i++) {
+            var before = prior.sections[i];
+            if (before == null || before.sources().isEmpty()) continue;
+            var after = section(prior.x + i % WIDTH, prior.y + i / (WIDTH * WIDTH), prior.z + i / WIDTH % WIDTH);
+            if (after == null || after == before) continue;
+            for (var source : before.sources()) {
+                if (!after.sources().contains(source)) removed.add(new BlockPos(source.x(), source.y(), source.z()));
+            }
+        }
+        if (held.size() < prior.held.size()) {
+            // If the surviving hand also moved this frame, either old origin can matter.
+            for (var old : prior.held) {
+                if (!held.contains(old)) removed.add(BlockPos.containing(old.x(), old.y(), old.z()));
+            }
+        }
+    }
+
     private static boolean hasPlacedSourceAbsentFrom(GiScene first, GiScene second) {
         for (int i = 0; i < first.sections.length; i++) {
             var known = first.sections[i];

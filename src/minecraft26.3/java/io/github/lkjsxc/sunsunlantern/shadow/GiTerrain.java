@@ -104,6 +104,7 @@ public final class GiTerrain extends RenderPipeline {
     private static final Set<Long> EDIT_HEIGHTS = new HashSet<>();
     private static boolean chunkLost;
     private static Ticket fullySubmitted;
+    private static BitSet lastEditMask;
     private static CompletableFuture<Update> pending;
     private static Update submitting;
     private static GiSparseTransfers transfers;
@@ -190,22 +191,51 @@ public final class GiTerrain extends RenderPipeline {
         if (edit.height()) EDIT_HEIGHTS.add(GiScene.columnKey(pos.getX(), pos.getZ()));
     }
 
-    private static boolean requiresRevoke(GiScene captured, Domain next) {
+    private record EditMask(BitSet cells, String fallback) {
+        static EditMask uncertain(String cause) { return new EditMask(null, cause); }
+    }
+
+    private static EditMask classifyEdits(GiScene captured, Domain next, boolean removed, long now) {
+        var origins = new HashSet<BlockPos>();
+        EditLightRegions.Placements placements = null;
         for (var entry : EDITS.entrySet()) {
             var pos = entry.getKey();
             var edit = entry.getValue();
-            if (edit.removedSource()) return true;
+            if (edit.removedSource()) origins.add(pos);
             if (!edit.geometry()) continue;
             int x = pos.getX(), y = pos.getY(), z = pos.getZ();
-            if (captured.cell(x, y, z) != edit.after()) return true;
+            if (captured.cell(x, y, z) != edit.after()) return EditMask.uncertain("unknown edited cell");
             if (edit.before() == VoxelTransport.AIR && edit.after() != VoxelTransport.AIR) {
-                if (!EditLightRegions.afterPlacement(captured, next, x, y, z).cells().isEmpty()) return true;
+                if (placements == null) placements = new EditLightRegions.Placements(captured, next);
+                placements.add(x, y, z);
             } else if (edit.height() && edit.raised()) {
-                // A changed height oracle without a new transport blocker can cut sky from a remote face.
-                return true;
+                return EditMask.uncertain("height change without transport blocker");
             }
         }
-        return false;
+        BitSet cells;
+        if (placements == null) {
+            cells = new BitSet();
+        } else {
+            var placed = placements.result();
+            if (placed.fallback() != EditLightRegions.Fallback.NONE) return EditMask.uncertain("placement " + placed.fallback());
+            cells = placed.cells();
+        }
+        if (removed) captured.removedSourceOrigins(scene, origins);
+        if (!origins.isEmpty() || removed) {
+            // A displayed blend can contain light from a previous source position or a geometry
+            // in which two now-separated rooms communicated. Only a fully submitted, settled
+            // predecessor certifies which components could contain the old source.
+            if (origins.isEmpty() || fullySubmitted == null || !PUBLICATION.fresh(fullySubmitted, now)
+                || history.transitioning() || solverScene == null || !solverScene.sameCapture(scene)
+                || !solverScene.heldLights().equals(scene.heldLights())) return EditMask.uncertain("unsettled source history");
+            for (var pos : origins) {
+                var influence = EditLightRegions.sourceRemoved(solverScene, next, pos.getX(), pos.getY(), pos.getZ());
+                if (influence.fallback() != EditLightRegions.Fallback.NONE)
+                    return EditMask.uncertain("source " + influence.fallback());
+                cells.or(influence.cells());
+            }
+        }
+        return new EditMask(cells, null);
     }
 
     static void chunkUnloaded(ClientLevel level, int sx, int sz) {
@@ -301,6 +331,8 @@ public final class GiTerrain extends RenderPipeline {
         boolean removedEmitter = emitterChange == GiScene.SourceChange.REMOVED;
         boolean unlocated = chunkLost || changedScene && nextScene.unexplainedGeometry(scene, EDITS, EDIT_HEIGHTS);
         boolean edited = !EDITS.isEmpty() && EDITS.values().stream().anyMatch(GiScene.Edit::geometry);
+        boolean reportedRemoval = !EDITS.isEmpty() && EDITS.values().stream().anyMatch(GiScene.Edit::removedSource);
+        boolean removal = removedEmitter || reportedRemoval;
         boolean visibilityChanged = unlocated || edited;
         if (trace != null) {
             trace.domain = next;
@@ -318,21 +350,33 @@ public final class GiTerrain extends RenderPipeline {
             int sx = next.x() >> 4, sz = next.z() >> 4;
             CAPTURED_COLUMNS.keySet().removeIf(key -> Math.abs((int) (key >> 32) - sx) > 6 || Math.abs(key.intValue() - sz) > 6);
         }
-        boolean revokeAll = unlocated || !reset && (removedEmitter || requiresRevoke(nextScene, next));
-        if (reset || revokeAll) {
+        EditMask editMask = null;
+        if (!reset) {
+            if (unlocated) editMask = EditMask.uncertain(chunkLost ? "chunk unloaded" : "unlocated capture change");
+            else if (edited || removal) editMask = classifyEdits(nextScene, next, removedEmitter, now);
+        }
+        if (reset || editMask != null && editMask.fallback() != null) {
             PUBLICATION.invalidate(!reset);
             revokeMeter();
             CAPTURED_COLUMNS.clear();
             fullySubmitted = null;
-        } else if (edited) {
-            PUBLICATION.geometryEdited(next, new BitSet());
+            lastEditMask = null;
+        } else if (editMask != null) {
+            lastEditMask = editMask.cells();
+            if (removal) PUBLICATION.sourceRemoved(now, next, lastEditMask);
+            else PUBLICATION.geometryEdited(next, lastEditMask);
             revokeMeter();
+        }
+        if (TIMING && editMask != null) {
+            LanternClient.LOGGER.info("GI edit ns={} blocks={} removal={} revoked={} fallback={}", now,
+                EDITS.size(), removal, editMask.cells() == null ? SIZE * SIZE * SIZE : editMask.cells().cardinality(),
+                editMask.fallback() == null ? "none" : editMask.fallback());
         }
         if (changedScene) PUBLICATION.captureChanged();
         if (emitterChange == GiScene.SourceChange.ADDED) {
             PUBLICATION.sourceAdded(now);
             revokeMeter();
-        } else if (changedSun || changedEmitters) {
+        } else if (changedSun || changedEmitters && (!removal || editMask == null || editMask.fallback() != null)) {
             PUBLICATION.sourceChanged(now);
         }
         PUBLICATION.expire(now, history);
@@ -517,6 +561,8 @@ public final class GiTerrain extends RenderPipeline {
         }
         var passes = workerPasses;
         var editEvidence = evidenceRows;
+        // Capture the mask for this immutable ticket; a subsequent edit assigns a different BitSet.
+        var editRefresh = lastEditMask;
         pending = CompletableFuture.supplyAsync(() -> {
             long start = System.nanoTime();
             var task = previous;
@@ -527,7 +573,7 @@ public final class GiTerrain extends RenderPipeline {
                     task = new DiffuseField(prepared, ticket.domain(), lighting, preset);
                 } else {
                     task.recenter(prepared, ticket.domain(), lighting, captured.dirtySince(priorScene));
-                    if (editEvidence != null) task.restrictEditOutput(new BitSet(), editEvidence);
+                    if (editEvidence != null) task.restrictEditOutput(editRefresh, editEvidence);
                 }
             }
             long rebuilds = task.visibilityRebuilds();
