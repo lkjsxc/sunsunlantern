@@ -35,21 +35,29 @@ public final class DiffuseField {
     }
     public enum Quality {
         // Ordinary, nearby, immediate-corner and one-air-voxel gap sample counts,
-        // then reach, sweeps and cooperative deadline.
-        FAST(12, 18, 30, 36, 12, 4, 750_000),
-        FULL(24, 60, 60, 60, 18, 6, 1_500_000);
+        // then mixed-sky samples, reach, sweeps and cooperative deadline.
+        FAST(12, 18, 30, 36, 96, 12, 4, 750_000),
+        FULL(24, 60, 60, 60, 128, 18, 6, 1_500_000);
 
         private final double[][] hemisphere, nearHemisphere, cornerHemisphere, gapHemisphere;
+        private final double[][] skyHemisphere, skyFacingX, skyFacingZ;
         private final int reach;
         private final int sweeps;
         public final long sliceNs;
 
         public int finalSweep() { return sweeps; }
 
-        Quality(int samples, int nearbySamples, int cornerSamples, int gapSamples, int reach, int sweeps, long sliceNs) {
+        Quality(int samples, int nearbySamples, int cornerSamples, int gapSamples, int skySamples,
+                int reach, int sweeps, long sliceNs) {
             this.reach = reach;
             this.sweeps = sweeps;
             this.sliceNs = sliceNs;
+            skyHemisphere = skyDirections(skySamples);
+            // A wall's local u (+/-X faces) or v (+/-Z faces) is world Y.
+            // Ray.cast can return SKY only for rising rays. All weights still
+            // use the full disk area, including the omitted zero contributions.
+            skyFacingX = Arrays.stream(skyHemisphere).filter(d -> d[0] > 0).toArray(double[][]::new);
+            skyFacingZ = Arrays.stream(skyHemisphere).filter(d -> d[1] > 0).toArray(double[][]::new);
             hemisphere = directions(samples);
             nearHemisphere = directions(nearbySamples);
             cornerHemisphere = cornerSamples == nearbySamples ? nearHemisphere : directions(cornerSamples);
@@ -64,11 +72,37 @@ public final class DiffuseField {
             return gapHemisphere;
         }
 
+        private double[][] risingSkyDirections(int normal) {
+            if (VoxelTransport.DX[normal] != 0) return skyFacingX;
+            if (VoxelTransport.DZ[normal] != 0) return skyFacingZ;
+            return skyHemisphere; // A downward face has no coarse sky hit to refine.
+        }
+
+        // Each equal-area disk annulus has one sample in each quadrant. Quarter
+        // turns give the same profile at a roof edge along either voxel axis.
+        private static double[][] skyDirections(int samples) {
+            int rings = samples / 4;
+            var disk = new double[samples][];
+            for (int i = 0; i < rings; i++) {
+                double r2 = (i + 0.5) / rings;
+                double phi = i * GOLDEN_ANGLE / 4;
+                double u = Math.sqrt(r2) * Math.cos(phi), v = Math.sqrt(r2) * Math.sin(phi);
+                double w = Math.sqrt(1 - r2);
+                disk[4 * i]     = new double[] { u,  v, w};
+                disk[4 * i + 1] = new double[] {-v,  u, w};
+                disk[4 * i + 2] = new double[] {-u, -v, w};
+                disk[4 * i + 3] = new double[] { v, -u, w};
+            }
+            return disk;
+        }
+
+        private static final double GOLDEN_ANGLE = 2.399963229728653;
+
         private static double[][] directions(int samples) {
             var directions = new double[samples][3];
             for (int i = 0; i < samples; i++) {
                 double r2 = (i + 0.5) / samples;
-                double phi = 2.399963229728653 * i;
+                double phi = GOLDEN_ANGLE * i;
                 directions[i] = new double[] {
                     Math.sqrt(r2) * Math.cos(phi), Math.sqrt(r2) * Math.sin(phi), Math.sqrt(1 - r2)
                 };
@@ -87,7 +121,7 @@ public final class DiffuseField {
         Domain resolvedDomain;
         long dependencyBits, visibilityVersion = -1, validatedVersion = -1, primaryVersion;
         int material, computedLevel, tracedSamples, skyHits;
-        float sky;
+        float skyClass, directSky;
         byte emission;
         boolean topologyChanged, sunlit;
 
@@ -132,7 +166,7 @@ public final class DiffuseField {
     private int blockX, blockY, blockZ, blockSlot, surface;
     private FaceState current;
     private boolean changedMaterial;
-    private float previousSky;
+    private float previousSkyClass;
     private double px, py, pz;
     private short[] pendingTexels;
     private int pendingRow, pendingFace;
@@ -538,7 +572,7 @@ public final class DiffuseField {
             current = states[slot];
             boolean reusable = current != null && current.material == surface
                 && dependencies.valid(current.dependencyBits, blockX, blockY, blockZ, current.validatedVersion);
-            boolean valid = reusable && current.tracedSamples == current.hits.length;
+            boolean valid = reusable && current.visibilityVersion >= 0;
             if (!valid && !VoxelTransport.exposed(scene, blockX, blockY, blockZ, normal)) {
                 remove(slot);
                 current = null;
@@ -547,7 +581,7 @@ public final class DiffuseField {
             }
             changedMaterial = current == null || current.material != surface;
             if (current == null) current = states[slot] = new FaceState(quality);
-            previousSky = current.sky;
+            previousSkyClass = current.skyClass;
             current.material = surface;
             current.validatedVersion = epoch;
             current.topologyChanged = !valid;
@@ -557,7 +591,6 @@ public final class DiffuseField {
             if (valid) {
                 phase = 2;
             } else {
-                current.visibilityVersion = epoch;
                 recorder.begin(blockX, blockY, blockZ, reusable ? current.dependencyBits : 0);
                 if (!reusable) {
                     recorder.visit(blockX, blockY, blockZ);
@@ -566,6 +599,7 @@ public final class DiffuseField {
                     int samples = neighborhoodSamples(normal);
                     if (current.hits == null || current.hits.length != samples) current.hits = new int[samples];
                     current.tracedSamples = current.skyHits = 0;
+                    current.visibilityVersion = -1;
                     visibilityRebuilds++;
                 }
                 current.dependencyBits = recorder.bits();
@@ -575,7 +609,7 @@ public final class DiffuseField {
             traceLink(normal);
         } else if (phase == 2) {
             if (current.topologyChanged || current.resolvedDomain != domain) resolveLinks();
-            ray.primary.begin(scene, sun, ray, px, py, pz, normal, current.sky, heldLights);
+            ray.primary.begin(scene, sun, ray, px, py, pz, normal, current.directSky, heldLights);
             phase = 3;
         } else if (!ray.primary.complete()) {
             ray.primary.step(scene, ray);
@@ -586,7 +620,7 @@ public final class DiffuseField {
             byte emission = (byte) scene.emission(blockX, blockY, blockZ);
             // A retrace can select identical sky and radiance even when its donor
             // links change. The links still drive every affected Jacobi gather.
-            if (changed || changedMaterial || previousSky != current.sky || current.sunlit != ray.primary.sunlit()
+            if (changed || changedMaterial || previousSkyClass != current.skyClass || current.sunlit != ray.primary.sunlit()
                 || current.emission != emission) changedOutput(face);
             current.sunlit = ray.primary.sunlit();
             current.emission = emission;
@@ -651,7 +685,11 @@ public final class DiffuseField {
     }
 
     private void traceLink(int normal) {
-        var direction = quality.directionsFor(current.hits.length)[current.tracedSamples];
+        int donors = current.hits.length;
+        int sample = current.tracedSamples;
+        boolean donor = sample < donors;
+        var directions = donor ? quality.directionsFor(donors) : quality.risingSkyDirections(normal);
+        var direction = directions[donor ? sample : sample - donors];
         int result;
         ray.dependencies = recorder;
         try {
@@ -663,15 +701,27 @@ public final class DiffuseField {
         current.dependencyBits = recorder.bits();
         visibilityRays++;
         if (result == VoxelTransport.SKY) current.skyHits++;
-        current.hits[current.tracedSamples++] = VoxelTransport.diffuse(result)
-            ? relativeHit(ray.x, ray.y, ray.z, ray.normal) : VoxelTransport.OCCLUDED;
-        if (current.tracedSamples == current.hits.length) {
-            current.sky = (float) current.skyHits / current.tracedSamples;
-            current.visibilityVersion = epoch;
-            // All hits are now relative, including previously out-of-domain hits.
-            current.resolvedDomain = null;
-            phase = 2;
+        current.tracedSamples++;
+        if (donor) {
+            current.hits[sample] = VoxelTransport.diffuse(result)
+                ? relativeHit(ray.x, ray.y, ray.z, ray.normal) : VoxelTransport.OCCLUDED;
+            if (current.tracedSamples < donors) return;
+            current.skyClass = (float) current.skyHits / donors;
+            if (current.skyHits > 0 && current.skyHits < donors) {
+                // Keep the donor-grid class for exact shade and history matches.
+                // Only the sky irradiance needs the finer angular integral.
+                current.skyHits = 0;
+                return;
+            }
+            current.directSky = current.skyClass;
+        } else {
+            if (current.tracedSamples - donors < directions.length) return;
+            current.directSky = (float) current.skyHits / quality.skyHemisphere.length;
         }
+        current.visibilityVersion = epoch;
+        // All donor hits are now relative, including previously out-of-domain hits.
+        current.resolvedDomain = null;
+        phase = 2;
     }
 
     private int relativeHit(int x, int y, int z, int normal) {
@@ -781,8 +831,8 @@ public final class DiffuseField {
             pendingTexels[to + 16 + c] = Float.floatToFloat16(((light & 15) / 15.0f) * VoxelTransport.emitterTint(light >> 4, c));
         }
         // Combined radiance alpha: zero for absent faces, [1, 2] for shaded
-        // faces and [3, 4] for beam-lit faces. The offset preserves sky visibility.
-        pendingTexels[to + 3] = Float.floatToFloat16((state.sunlit ? 3 : 1) + state.sky);
+        // faces and [3, 4] for beam-lit faces. Its coarse visibility is the filter match key.
+        pendingTexels[to + 3] = Float.floatToFloat16((state.sunlit ? 3 : 1) + state.skyClass);
         pendingTexels[to + 7] = Float.floatToFloat16(1);
         // The emitted RGB is unchanged. Its spare alpha certifies a dry full-footprint inset top.
         if (state.material == VoxelTransport.INSET_TOP) pendingTexels[to + 19] = Float.floatToFloat16(1);
@@ -805,14 +855,14 @@ public final class DiffuseField {
     long visibilityVersion(int x, int y, int z, int normal) {
         if (domain.face(x, y, z, normal) < 0) return -1;
         var state = states[slot(x, y, z, normal)];
-        return state == null || state.tracedSamples != state.hits.length ? -1 : state.visibilityVersion;
+        return state == null ? -1 : state.visibilityVersion;
     }
 
-    /** Completed per-face angular budget, for deterministic geometry witnesses. */
+    /** Completed donor-link budget, for deterministic geometry witnesses. */
     int visibilitySamples(int x, int y, int z, int normal) {
         if (domain.face(x, y, z, normal) < 0) return 0;
         var state = states[slot(x, y, z, normal)];
-        return state == null || state.tracedSamples != state.hits.length ? 0 : state.tracedSamples;
+        return state == null || state.visibilityVersion < 0 ? 0 : state.hits.length;
     }
 
     public int completedSweeps() { return sweep; }

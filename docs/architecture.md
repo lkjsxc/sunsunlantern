@@ -285,11 +285,16 @@ world-space, six-face cache. Directional daylight, diffuse sky
 and placed lights inject primary illumination into the same linear RGB field
 and share material, visibility and indirect transport. One bounded worker
 slice can run per render frame. Rays use conservative voxel visibility and
-stop at unknown geometry. Full traces 24 cosine-weighted directions up to 18
-blocks and advances six indirect sweeps with a 1.5 ms slice. Fast traces 12
-directions on ordinary faces, using 24 on otherwise planar upward faces beneath cover
-to resolve sky visible around the cover. Fast retains a 12-block reach and four sweeps
-with a 0.75 ms slice. Every
+stop at unknown geometry. Full gathers 24 ordinary donor directions up to 18 blocks and advances six
+indirect sweeps with a 1.5 ms slice. Fast gathers 12 ordinary directions up to 12
+blocks and advances four sweeps with a 0.75 ms slice. Nearby geometry has its own
+donor budgets, including 24 directions for a planar upward Fast face under cover.
+The donor gather also supplies the coarse sky fraction used for exact shade and
+transition matches. When the gather sees both sky and occlusion, Direct uses a
+separate cosine-weighted disk with 96 directions in Fast and 128 in Full. Each
+equal-area annulus samples four quarter turns. Only rising rays can reach sky.
+These rays use the same reach, endpoint sky test, edit dependencies and one-ray
+worker steps as the donor gather. Every
 sweep reads the preceding sweep's radiance and skips rows without receivers.
 A primary scan that finds no receivers finishes after any retained rows have been cleared.
 Use `-Dsunsunlantern.giQuality=fast` or `full` to measure the GI tiers with

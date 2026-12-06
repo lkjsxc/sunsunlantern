@@ -116,6 +116,77 @@ final class VoxelNearFieldTest {
             field.incident(21, 16, 16, 1));
     }
 
+    @Test void finiteRoofSkyProfileIsMonotoneAtBothReaches() {
+        var scene = new Rooms();
+        // The roof is six blocks above the face. Two low transverse rows interrupt
+        // grazing rays. Geometry outside the display domain still occludes sky.
+        for (int x = 0; x < 32; x++) for (int z = 0; z < 32; z++) {
+            scene.set(x, 16, z, WALL);
+            if (x < 16) scene.set(x, 23, z, WALL);
+            if (z == 8 || z == 24) scene.set(x, 17, z, WALL);
+        }
+        var domain = new VoxelTransport.Domain(8, 16, 13, 7);
+        var skyOnly = new Sun(0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1);
+        for (var quality : Quality.values()) {
+            // Independent 65,536-direction ray/box integral at z=16, including
+            // the vertical sky test in the terminal column at the reach cap.
+            double[] reference = quality == Quality.FAST
+                ? new double[] {.15555, .16193, .17307, .19246, .23755, .29922, .37201}
+                : new double[] {.21190, .21941, .23605, .26283, .30089, .35173, .41447};
+            var field = new DiffuseField(scene, domain, skyOnly, quality);
+            finish(field, quality);
+            for (int z = 13; z <= 19; z++) {
+                float previous = 0;
+                for (int x = 8; x <= 14; x++) {
+                    float sky = field.incident(x, 16, z, 1)[2];
+                    assertTrue(sky >= previous, quality + " reversal at " + x + "," + z);
+                    if (z == 16) assertEquals(reference[x - 8], sky, 0.02, quality + " at x=" + x);
+                    previous = sky;
+                }
+            }
+            // The removed column is across the z=15/16 section seam from these faces.
+            float[] closed = new float[7];
+            for (int x = 8; x <= 14; x++) closed[x - 8] = field.incident(x, 16, 15, 1)[2];
+            scene.set(9, 23, 16, VoxelTransport.AIR);
+            field.restart(scene, skyOnly, new DirtyRegions().blockColumn(9, 16));
+            finish(field, quality);
+            var fresh = new DiffuseField(scene, domain, skyOnly, quality);
+            finish(fresh, quality);
+            boolean openedAcrossSeam = false;
+            for (int x = 8; x <= 14; x++) {
+                if (field.incident(x, 16, 15, 1)[2] > closed[x - 8]) openedAcrossSeam = true;
+            }
+            assertTrue(openedAcrossSeam, quality + " opening missed the neighboring section");
+            for (int z = 13; z <= 19; z++) for (int x = 8; x <= 14; x++) {
+                assertArrayEquals(fresh.incident(x, 16, z, 1), field.incident(x, 16, z, 1));
+            }
+            scene.set(9, 23, 16, WALL);
+        }
+    }
+
+
+    @Test void interruptedMixedSkyResumesAtTheNextRay() {
+        var scene = new Rooms();
+        for (int x = 0; x < 16; x++) for (int z = 0; z < 32; z++) scene.set(x, 23, z, WALL);
+        scene.set(12, 16, 16, VoxelTransport.INSET_TOP);
+        var domain = new VoxelTransport.Domain(12, 16, 16, 1);
+        for (var quality : Quality.values()) {
+            var field = new DiffuseField(scene, domain, SUN, quality);
+            // Both tiers have 24 donor directions on this isolated sheltered top.
+            // Interrupt after the first additional ray and change only daylight.
+            while (field.visibilityRays() < 25 && !field.complete()) field.advance(0);
+            assertEquals(25, field.visibilityRays());
+            assertEquals(-1, field.visibilityVersion(12, 16, 16, 1));
+            field.restart(scene, TILTED, DirtyRegions.empty());
+            finish(field, quality);
+            var fresh = new DiffuseField(scene, domain, TILTED, quality);
+            finish(fresh, quality);
+            assertEquals(fresh.visibilityRays(), field.visibilityRays());
+            assertArrayEquals(fresh.incident(12, 16, 16, 1), field.incident(12, 16, 16, 1));
+        }
+    }
+
+
     @Test void oneVoxelRoofApertureClosesWithoutLeakOrStaleBounce() {
         var scene = new Rooms();
         // A one-air-voxel ceiling passage directly above the floor. Remove the
