@@ -7,6 +7,7 @@ import io.github.lkjsxc.sunsunlantern.core.DiffuseField.PublicationPasses;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -51,6 +52,7 @@ final class EditOutputTest {
             var actual = image();
             replay(field, quality, actual);
             var original = actual.clone();
+            var prior = original;
             int far = cell(25, 3, 23);
             assertTrue(Float.float16ToFloat(actual[far * WORDS + DiffuseField.LAYERS * 4]) > 0);
             for (int material : new int[] {VoxelTransport.INSET_TOP, VoxelTransport.AIR}) {
@@ -68,6 +70,13 @@ final class EditOutputTest {
                 var expected = image();
                 replay(new DiffuseField(rooms, DOMAIN, SUN, quality), quality, expected);
                 assertArrayEquals(expected, actual, "full six-face, five-layer image " + material + " " + quality);
+                // This fixture's retraced section contains many byte-identical faces.
+                // Every requested cell here has an observable packed channel change.
+                for (int i = written.nextSetBit(0); i >= 0; i = written.nextSetBit(i + 1)) {
+                    int from = i * WORDS, to = from + WORDS;
+                    assertFalse(Arrays.equals(prior, from, to, expected, from, to), "unchanged edit receiver " + i);
+                }
+                prior = expected;
             }
             assertArrayEquals(original, actual);
             field.restart(rooms, SUN, DirtyRegions.empty());
@@ -81,6 +90,32 @@ final class EditOutputTest {
             field.restrictEditOutput(refresh);
             assertEquals(refresh, replay(field, quality, actual));
             assertArrayEquals(original, actual);
+        }
+    }
+
+    @Test void skyVisibilityChangesArePublishedEvenWhenBothSolutionsHaveZeroRadiance() {
+        var night = new VoxelTransport.Sun(0, 1, 0, 0);
+        for (var quality : Quality.values()) {
+            var rooms = new VoxelTransportPacing.Rooms();
+            var field = new DiffuseField(rooms, DOMAIN, night, quality);
+            var actual = image();
+            replay(field, quality, actual);
+            var before = actual.clone();
+            rooms.shutter(true);
+            field.restart(rooms, night, new DirtyRegions().blockColumn(7, 7));
+            field.restrictEditOutput(new BitSet());
+            var written = replay(field, quality, actual);
+            var expected = image();
+            replay(new DiffuseField(rooms, DOMAIN, night, quality), quality, expected);
+            assertArrayEquals(expected, actual);
+            int skyChanges = 0;
+            for (int i = 0; i < actual.length; i += DiffuseField.LAYERS * 4) {
+                if (before[i + 3] == 0 || expected[i + 3] == 0 || before[i + 3] == expected[i + 3]) continue;
+                assertTrue(written.get(i / WORDS));
+                assertEquals(0, before[i] | before[i + 1] | before[i + 2] | expected[i] | expected[i + 1] | expected[i + 2]);
+                skyChanges++;
+            }
+            assertTrue(skyChanges > 0);
         }
     }
 

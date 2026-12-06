@@ -177,6 +177,68 @@ final class GiDisplayHistoryTest {
         assertTrue(publications.beginReopening(changed, region, 6, history).isEmpty());
     }
 
+    @Test void restoringAnEmitterInOneRoomKeepsTheLitRoomWhileThePreviousSourceRetires() {
+        var old = publications.solve(false);
+        publish(old, 0, 0);
+        publish(old, 1, 2);
+        publications.publish(old, 1, 0, 6, time, (offset, x, y, width) -> {}); // another retained source witness
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        long restoredAt = time;
+        publications.sourceAdded(restoredAt);
+        publications.geometryEdited(old.domain(), new java.util.BitSet());
+        var current = publications.solve(false);
+        assertTrue(current.selective());
+        assertTrue(current.source() > old.source());
+        assertFalse(publications.needsEarlyLight(), "this source addition must not put the whole atlas on cold passes");
+        assertEquals(0, publications.publish(old, 0, 1, 6, time,
+            (offset, x, y, width) -> fail("the previous source published after torch restoration")));
+
+        var component = new java.util.BitSet();
+        component.set(0);
+        component.set(SIZE); // a boundary cell has a lit exterior
+        var dark = new java.util.BitSet();
+        dark.set(0);
+        assertEquals(dark, publications.beginReopening(current, component, 6, history));
+        history.begin(current, true);
+        publish(current, 0, 1);
+        assertEquals(1, value(0));
+        var submitted = packed;
+        publish(current, 1, 0.1f); // early bounce would darken the lit neighbor if admitted
+        assertSame(submitted, packed, "the lit room received no radiance write");
+        frame(200_000_000);
+        assertTrue(weight() > 0);
+        assertEquals(255, history.progressCode(SIZE));
+
+        int cellWords = 6 * DiffuseField.LAYERS * 4;
+        for (int z = 0; z < 2; z++) {
+            var words = new short[SIZE * cellWords];
+            for (int x = 0; x < SIZE; x++) {
+                words[x * cellWords] = Float.floatToFloat16(z == 0 ? 1 : 2.25f);
+                words[x * cellWords + 3] = Float.floatToFloat16(1);
+            }
+            var row = new DiffuseField.Band(0, z, 6, words);
+            var tx = new GiSparseTransfers(current, java.util.List.of(row));
+            tx.drain(publications, time, history, (band, offset, x, y, width) -> {
+                packed = ShortBuffer.allocate(width * 6 * GiDisplayHistory.LAYERS * 4);
+                history.pack(band, offset, y * SIZE + x, width, publications, packed);
+                packed.flip();
+            }, b -> {});
+        }
+        assertEquals(2, value(20), "the warm target preserves the lit room's prior display");
+        frame(200_000_000);
+        assertEquals(2, history.progressCode(SIZE), "the warm final is still held");
+        history.finish(current);
+        frame(200_000_000);
+        assertTrue(history.progressCode(SIZE) > 2);
+
+        int oldSlot = SIZE * SIZE;
+        publications.expire(restoredAt + 19_999_999_999L, history);
+        assertEquals(255, publications.validity(oldSlot));
+        publications.expire(restoredAt + 20_000_000_000L, history);
+        assertEquals(0, publications.validity(oldSlot), "selective geometry did not extend the old source lifetime");
+        assertEquals(255, publications.validity(SIZE), "the restored source's final remains current");
+    }
+
     @Test void aFrozenMatchingTargetJoinsTheNewEditBatchWithoutAnotherRadianceWrite() {
         publish(1);
         for (int i = 0; i < 14; i++) frame(200_000_000);

@@ -233,7 +233,7 @@ public final class GiTerrain extends RenderPipeline {
             // predecessor certifies which components could contain the old source.
             if (origins.isEmpty() || !settledSource) return EditMask.uncertain("unsettled source history");
             for (var pos : origins) {
-                var influence = EditLightRegions.sourceRemoved(solverScene, next, pos.getX(), pos.getY(), pos.getZ());
+                var influence = EditLightRegions.sourceInfluence(solverScene, next, pos.getX(), pos.getY(), pos.getZ());
                 if (influence.fallback() != EditLightRegions.Fallback.NONE)
                     return EditMask.uncertain("source " + influence.fallback());
                 cells.or(influence.cells());
@@ -242,6 +242,27 @@ public final class GiTerrain extends RenderPipeline {
         var prior = oldClosures == null ? null : oldClosures.result();
         var opening = prior != null && prior.fallback() == EditLightRegions.Fallback.NONE ? prior.cells() : null;
         return new EditMask(cells, opening, null);
+    }
+
+    /** An added emitter can immediately brighten settled dark cells. Keep existing lit
+     * targets until final convergence, including the other side of a room wall. */
+    private static BitSet addedSourceRegion(GiScene after, Domain bounds) {
+        var region = new BitSet();
+        for (var entry : EDITS.entrySet()) {
+            var edit = entry.getValue();
+            if (edit.oldSource() != null || edit.source() == null) continue;
+            var pos = entry.getKey();
+            int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+            if (after.openSky(x, y, z)) {
+                region.set(0, SIZE * SIZE * SIZE);
+                break;
+            }
+            // A bound or unknown here only widens eligibility for new light. No receiver is revoked.
+            var connected = EditLightRegions.sourceInfluence(after, bounds, x, y, z);
+            region.or(connected.cells());
+            if (connected.fallback() != EditLightRegions.Fallback.NONE) break;
+        }
+        return region;
     }
 
     static void chunkUnloaded(ClientLevel level, int sx, int sz) {
@@ -387,6 +408,14 @@ public final class GiTerrain extends RenderPipeline {
         if (changedScene) PUBLICATION.captureChanged();
         if (emitterChange == GiScene.SourceChange.ADDED) {
             PUBLICATION.sourceAdded(now);
+            if (!reset && !unlocated && !edited && !EDITS.isEmpty()) {
+                var addedRegion = addedSourceRegion(nextScene, next);
+                if (!addedRegion.isEmpty()) {
+                    lastEditMask = new BitSet();
+                    lastReopening = addedRegion;
+                    PUBLICATION.geometryEdited(next, lastEditMask);
+                }
+            }
             revokeMeter();
         } else if (changedSun || changedEmitters && (!removal || editMask == null || editMask.fallback() != null)) {
             PUBLICATION.sourceChanged(now);

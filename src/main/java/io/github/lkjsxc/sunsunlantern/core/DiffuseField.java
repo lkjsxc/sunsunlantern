@@ -131,6 +131,7 @@ public final class DiffuseField {
     private int blockX, blockY, blockZ, blockSlot, surface;
     private FaceState current;
     private boolean changedMaterial;
+    private float previousSky;
     private double px, py, pz;
     private short[] pendingTexels;
     private int pendingRow, pendingFace;
@@ -545,6 +546,7 @@ public final class DiffuseField {
             }
             changedMaterial = current == null || current.material != surface;
             if (current == null) current = states[slot] = new FaceState(quality);
+            previousSky = current.sky;
             current.material = surface;
             current.validatedVersion = epoch;
             current.topologyChanged = !valid;
@@ -581,7 +583,9 @@ public final class DiffuseField {
             boolean changed = ray.primary.write(current.light, 0);
             if (!reuseRadiance || changedMaterial || changed) primaryChanges.set(slot);
             byte emission = (byte) scene.emission(blockX, blockY, blockZ);
-            if (changed || changedMaterial || current.topologyChanged || current.sunlit != ray.primary.sunlit()
+            // A retrace can select identical sky and radiance even when its donor
+            // links change. The links still drive every affected Jacobi gather.
+            if (changed || changedMaterial || previousSky != current.sky || current.sunlit != ray.primary.sunlit()
                 || current.emission != emission) changedOutput(face);
             current.sunlit = ray.primary.sunlit();
             current.emission = emission;

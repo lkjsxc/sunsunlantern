@@ -311,7 +311,10 @@ When a break opens a previously source-less component, settled dark receivers in
 component can show their first positive primary or early indirect estimate. The worker
 visits those rows first, reads the same complete preceding bounce order, and confirms
 each early recipient with the final result. Previously lit and mixed-face receivers keep
-their warm batch. Old or unproved bounds select the ordinary final update. A settled,
+their warm batch. Adding an emitter at a confirmed block position uses the same
+early admission in its connected component. In an unbounded component, eligibility
+can include the whole domain, and only its certified dark receivers can publish an
+early positive estimate. An unproved former closure selects the ordinary final update. A settled,
 fully submitted source snapshot is required for the source-removal proof. A blend or
 unfinished predecessor may still carry light from an older opening. In that case,
 or when a search reaches unknown terrain or its budget, the renderer revokes the
@@ -330,7 +333,8 @@ empty cells. A recenter that retains even one certified face, including an
 exactly black face, stages final rows while the old light remains visible.
 After a fully submitted solve, a same-domain geometry edit encodes final rows only
 where a face, direct term, first bounce, final bounce or inspection channel may have
-changed. The render thread includes selected exposure samples and certifies unchanged cells
+changed. Re-tracing an affected donor link requires a gather; the row needs a
+radiance write only when the resulting receiver data may have changed. The render thread includes selected exposure samples and certifies unchanged cells
 against their accepted predecessor. An interrupted transfer uses complete final rows
 to re-establish staged cells. Both paths use the ordinary per-draw transfer budget.
 Warm source updates use the same final-row staging. After the last accepted upload for that solve, all changed

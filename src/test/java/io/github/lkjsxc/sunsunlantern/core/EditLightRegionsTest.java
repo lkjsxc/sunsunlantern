@@ -24,6 +24,7 @@ final class EditLightRegionsTest {
 
     private static final class Room implements VoxelTransport.Scene {
         final Set<Pos> air = new HashSet<>(), sky = new HashSet<>(), lamps = new HashSet<>(), unknown = new HashSet<>();
+        final Set<Pos> solidLamps = new HashSet<>();
         List<HeldLight> held = List.of();
         int reads;
 
@@ -32,7 +33,8 @@ final class EditLightRegionsTest {
         @Override public int cell(int x, int y, int z) {
             reads++;
             var pos = new Pos(x, y, z);
-            return unknown.contains(pos) ? UNKNOWN : air.contains(pos) ? AIR : BLOCKER;
+            return unknown.contains(pos) ? UNKNOWN : air.contains(pos) ? AIR
+                : solidLamps.contains(pos) ? VoxelTransport.DIFFUSE : BLOCKER;
         }
         @Override public boolean openSky(int x, int y, int z) { return sky.contains(new Pos(x, y, z)); }
         @Override public int emission(int x, int y, int z) { return lamps.contains(new Pos(x, y, z)) ? 15 : 0; }
@@ -67,7 +69,10 @@ final class EditLightRegionsTest {
         room.sky(1, 1, 1);
         assertTrue(EditLightRegions.afterPlacement(room, DOMAIN, -1, 0, 0).cells().isEmpty());
         room.sky.clear();
-        room.lamps.add(new Pos(0, -1, 0)); // Exposed emitting face of a solid lamp
+        room.lamps.add(new Pos(0, -1, 0));
+        // A non-solid source inside a transport blocker has no clear ray to the room.
+        assertTrue(includes(EditLightRegions.afterPlacement(room, DOMAIN, -1, 0, 0), 0, 0, 0));
+        room.solidLamps.add(new Pos(0, -1, 0)); // Exposed emitting face of a solid lamp
         assertTrue(EditLightRegions.afterPlacement(room, DOMAIN, -1, 0, 0).cells().isEmpty());
         room.lamps.clear();
         room.held = List.of(new HeldLight(0.6, 0.5, 0.1, 1, 1, 1, 12));
@@ -86,7 +91,7 @@ final class EditLightRegionsTest {
         room.lamps.add(new Pos(0, 1, 0));
         room.lamps.add(new Pos(0, 1, 3));
         room.sky(0, 1, 6);
-        var result = EditLightRegions.sourceRemoved(room, DOMAIN, 0, 1, 0);
+        var result = EditLightRegions.sourceInfluence(room, DOMAIN, 0, 1, 0);
         assertEquals(Fallback.NONE, result.fallback());
         assertTrue(includes(result, -4, 0, 0));
         assertTrue(includes(result, 4, 2, 0));
@@ -99,7 +104,7 @@ final class EditLightRegionsTest {
         var room = new Room();
         room.air(0, 0, 0);
         room.unknown.add(new Pos(1, 0, 0));
-        var unknown = EditLightRegions.sourceRemoved(room, DOMAIN, 0, 0, 0);
+        var unknown = EditLightRegions.sourceInfluence(room, DOMAIN, 0, 0, 0);
         assertEquals(Fallback.UNKNOWN, unknown.fallback());
         assertEquals(32 * 32 * 32, unknown.cells().cardinality());
         room.unknown.clear();
@@ -116,7 +121,7 @@ final class EditLightRegionsTest {
             room.air(x, 0, 3);
         }
         for (int z = -3; z <= 3; z++) room.air(18, 0, z);
-        var result = EditLightRegions.sourceRemoved(room, DOMAIN, 13, 0, -3);
+        var result = EditLightRegions.sourceInfluence(room, DOMAIN, 13, 0, -3);
         assertEquals(Fallback.NONE, result.fallback());
         assertTrue(includes(result, 13, -1, 3));
         assertFalse(includes(result, -14, -1, 3));
@@ -204,7 +209,7 @@ final class EditLightRegionsTest {
         var lamps = new TwoRooms(false, true);
         var dark = new TwoRooms(false, false);
         var close = EditLightRegions.afterPlacement(dark, domain, 3, 7, 4);
-        var remove = EditLightRegions.sourceRemoved(lamps, domain, 3, 4, 4);
+        var remove = EditLightRegions.sourceInfluence(lamps, domain, 3, 4, 4);
         for (var result : List.of(close, remove)) {
             assertEquals(Fallback.NONE, result.fallback());
             assertTrue(result.cells().get(domain.face(8, 1, 4, 1) / 6));

@@ -70,8 +70,8 @@ public final class EditLightRegions {
         }
     }
 
-    /** Use the capture from which the departing emitter could have lit the displayed faces. */
-    public static Result sourceRemoved(Scene before, Domain domain, int x, int y, int z) {
+    /** Use the capture containing the source whose direct and bounced contribution is being bounded. */
+    public static Result sourceInfluence(Scene before, Domain domain, int x, int y, int z) {
         var search = new Search(before, domain, x, y, z, false);
         search.receiver(x, y, z);
         int material = before.cell(x, y, z);
@@ -143,7 +143,10 @@ public final class EditLightRegions {
             }
             for (int face = 0; face < 6; face++) {
                 int nx = x + VoxelTransport.DX[face], ny = y + VoxelTransport.DY[face], nz = z + VoxelTransport.DZ[face];
-                if (scene.emission(nx, ny, nz) != 0) return true;
+                // The client emits into a neighboring air voxel only from a solid
+                // diffuse block. A non-solid source inside an absorbing material
+                // has no clear point-source ray crossing that material.
+                if (scene.emission(nx, ny, nz) != 0 && VoxelTransport.diffuse(scene.cell(nx, ny, nz))) return true;
             }
             return false;
         }
