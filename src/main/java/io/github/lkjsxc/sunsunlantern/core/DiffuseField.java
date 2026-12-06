@@ -230,6 +230,7 @@ public final class DiffuseField {
             publishedRows.clear();
             return;
         }
+        if (domain.y() == bounds.y() && domain.z() == bounds.z()) return;
         for (int y = domain.y(); y < domain.y() + size; y++) {
             for (int z = domain.z(); z < domain.z() + size; z++) {
                 if (y < bounds.y() || y >= bounds.y() + size || z < bounds.z() || z >= bounds.z() + size) {
@@ -256,6 +257,16 @@ public final class DiffuseField {
         if (x0 >= x1 || domain.y() + size <= bounds.y() || bounds.y() + size <= domain.y()
             || domain.z() + size <= bounds.z() || bounds.z() + size <= domain.z()) {
             Arrays.fill(states, null);
+            return;
+        }
+        if (complete() && domain.y() == bounds.y() && domain.z() == bounds.z()) {
+            // Every live face of a finished solve has an encoded row. Previously encoded empty
+            // rows are harmless. An interrupted primary scan can hold a face before its first band.
+            for (int row = publishedRows.nextSetBit(0); row >= 0; row = publishedRows.nextSetBit(row + 1)) {
+                int base = row * facesPerRow;
+                clearRange(base, domain.x(), x0);
+                clearRange(base, x1, domain.x() + size);
+            }
             return;
         }
         for (int y = domain.y(); y < domain.y() + size; y++) {

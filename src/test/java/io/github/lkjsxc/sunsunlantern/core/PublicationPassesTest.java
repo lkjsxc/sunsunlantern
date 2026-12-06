@@ -125,6 +125,48 @@ final class PublicationPassesTest {
         }
     }
 
+    @Test void recenterEvictsAliasedFacesAndPreservesEncodedBandsAcrossPasses() {
+        var scene = new VoxelTransportPacing.Rooms();
+        // The three world faces share one wrapped slot across an X shift, a mixed shift and a disjoint move.
+        for (int x : List.of(-2, 3, 8)) scene.set(x, -1, -2, VoxelTransportPacing.WALL);
+        var start = new Domain(-2, -3, -4, 5);
+        var shifts = List.of(new Domain(-1, -3, -4, 5), new Domain(-2, -2, -3, 5), new Domain(8, -2, -3, 5));
+        for (var quality : Quality.values()) {
+            for (var initial : PublicationPasses.values()) {
+                var field = new DiffuseField(scene, start, VoxelTransportPacing.SUN, quality);
+                var original = complete(field, quality, initial, start.size()).last.values().iterator().next();
+                var saved = original.clone();
+                for (var next : shifts) {
+                    int entering = next.x() == -1 ? 3 : next.x();
+                    field.recenter(scene, next, VoxelTransportPacing.SUN, DirtyRegions.empty());
+                    assertEquals(-1, field.visibilityVersion(entering, -1, -2, 1));
+                    var fresh = new DiffuseField(scene, next, VoxelTransportPacing.SUN, quality);
+                    sameEndpoints(complete(fresh, quality, WARM, next.size()), complete(field, quality, WARM, next.size()));
+                }
+                assertArrayEquals(saved, original);
+            }
+        }
+    }
+
+    @Test void interruptedWarmPrimaryEvictsFacesWhoseRowsHaveNeverBeenEncoded() {
+        var scene = new VoxelTransportPacing.Rooms();
+        scene.set(-2, -1, -2, VoxelTransportPacing.WALL);
+        scene.set(3, -1, -2, VoxelTransportPacing.WALL);
+        var start = new Domain(-2, -3, -4, 5);
+        var next = new Domain(-1, -3, -4, 5);
+        for (var quality : Quality.values()) {
+            var field = new DiffuseField(scene, start, VoxelTransportPacing.SUN, quality);
+            while (field.visibilityVersion(-2, -1, -2, 1) < 0) {
+                assertFalse(field.complete());
+                assertTrue(field.advance(0, WARM).isEmpty());
+            }
+            field.recenter(scene, next, VoxelTransportPacing.SUN, DirtyRegions.empty());
+            assertEquals(-1, field.visibilityVersion(3, -1, -2, 1));
+            var fresh = new DiffuseField(scene, next, VoxelTransportPacing.SUN, quality);
+            sameEndpoints(complete(fresh, quality, WARM, next.size()), complete(field, quality, WARM, next.size()));
+        }
+    }
+
     @Test void newlyCapturedReceiversSolveNormallyAfterAnEmptySnapshot() {
         for (var quality : Quality.values()) {
             var scene = new Single();
