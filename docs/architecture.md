@@ -487,6 +487,11 @@ of the same quad use the same receiver and the same upward lighting direction.
 An inset horizontal top uses the upward receiver in its own voxel. A dry,
 already-occluding shape consisting of one full-footprint cuboid from the base
 to a fractional height can receive light on that top. It continues to absorb
-incoming rays and contributes no new donor light. The incident field still has
-one sample per exposed face. The texture, tint, distance taper, interpolation,
+incoming rays and contributes no new donor light. The emitted-light texel's spare alpha
+certifies this footprint. For a horizontal top at fractional height h, the shader gives
+up to 1 − h of the incident light to the average of connected cardinal up-facing
+receivers one voxel lower, matching the directional-beam class. If none are available
+the top uses its own field. In displayed colour, retained and incoming references use
+their admitted phase weights. The source/direct/bounce inspection layers apply the same
+spatial rule to their target components. The incident field still has one sample per exposed face. The texture, tint, distance taper, interpolation,
 inspection layers and immediate revocation use the existing near-terrain path.

@@ -656,6 +656,8 @@ public final class DiffuseField {
         // faces and [3, 4] for beam-lit faces. The offset preserves sky visibility.
         pendingTexels[to + 3] = Float.floatToFloat16((state.sunlit ? 3 : 1) + state.sky);
         pendingTexels[to + 7] = Float.floatToFloat16(1);
+        // The emitted RGB is unchanged. Its spare alpha certifies a dry full-footprint inset top.
+        if (state.material == VoxelTransport.INSET_TOP) pendingTexels[to + 19] = Float.floatToFloat16(1);
     }
 
     public float[] incident(int x, int y, int z, int normal) {

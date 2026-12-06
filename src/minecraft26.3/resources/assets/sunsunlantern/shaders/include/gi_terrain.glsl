@@ -34,7 +34,11 @@ float lanternProgress(float validity) {
 }
 #endif
 
-vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility) {
+bool lanternGiMatches(float candidate, float owner, bool matchBeamOnly) {
+    return matchBeamOnly ? candidate >= 1.0 && (candidate >= 3.0) == (owner >= 3.0) : candidate == owner;
+}
+
+vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility, bool matchBeamOnly, int layer) {
     if (!lanternGiContains(cell, size)) return vec4(0.0);
     ivec3 slot = lanternGiSlot(cell, size);
     int row = slot.y * size + slot.z;
@@ -42,7 +46,11 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility) {
     if (validity < 1.5 / 255.0) return vec4(0.0);
     ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
     vec4 target = texelFetch(LanternRadiance, texel, 0);
-    float eligible = float(target.a == visibility);
+    float eligible = float(lanternGiMatches(target.a, visibility, matchBeamOnly));
+    // Inspection layers describe the accepted target's component decomposition.
+    if (layer != 0) {
+        return eligible > 0.0 ? vec4(texelFetch(LanternRadiance, texel + ivec2(layer, 0), 0).rgb, 1.0) : vec4(0.0);
+    }
 #ifdef LANTERN_GI_SETTLED
     return vec4(target.rgb, eligible);
 #else
@@ -50,7 +58,7 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility) {
     float t = lanternProgress(validity);
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
-    float a = oldVisibility == visibility ? (1.0 - t) * prior.a : 0.0;
+    float a = lanternGiMatches(oldVisibility, visibility, matchBeamOnly) ? (1.0 - t) * prior.a : 0.0;
     float b = t * eligible;
     return a + b > 0.0 ? vec4((a * prior.rgb + b * target.rgb) / (a + b), a + b) : vec4(0.0);
 #endif
@@ -67,15 +75,36 @@ vec3 lanternGiInterpolate(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int 
     u *= delta.x < 0.0 ? -1 : 1;
     v *= delta.y < 0.0 ? -1 : 1;
     vec2 w = abs(delta);
-    vec4 sideU = lanternGiNeighbor(cell + u, face, size, incident.a);
-    vec4 sideV = lanternGiNeighbor(cell + v, face, size, incident.a);
+    vec4 sideU = lanternGiNeighbor(cell + u, face, size, incident.a, false, 0);
+    vec4 sideV = lanternGiNeighbor(cell + v, face, size, incident.a, false, 0);
     vec3 left = mix(incident.rgb, sideV.rgb, w.y * sideV.a);
     vec3 right = sideU.rgb;
     if (sideU.a * sideV.a > 0.0) {
-        vec4 diagonal = lanternGiNeighbor(cell + u + v, face, size, incident.a);
+        vec4 diagonal = lanternGiNeighbor(cell + u + v, face, size, incident.a, false, 0);
         right = mix(right, diagonal.rgb, w.y * sideV.a * diagonal.a);
     }
     return mix(left, right, w.x * sideU.a);
+}
+
+// A lower up-face in a cardinal neighbor certifies that the voxel above it is air.
+vec3 lanternInsetHeight(vec3 own, float visibility, ivec3 cell, int size, float lowerWeight, int layer) {
+    const ivec3 lower[4] = ivec3[4](ivec3(-1, -1, 0), ivec3(1, -1, 0), ivec3(0, -1, -1), ivec3(0, -1, 1));
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    float strongest = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        vec4 sampleValue = lanternGiNeighbor(cell + lower[i], 1, size, visibility, true, layer);
+        sum += sampleValue.rgb * sampleValue.a;
+        total += sampleValue.a;
+        strongest = max(strongest, sampleValue.a);
+    }
+    // A reference that is still entering publication cannot pull the whole surface to its target.
+    return total > 0.0 ? mix(own, sum / total, lowerWeight * strongest) : own;
+}
+
+vec3 lanternGiSurface(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int face, int size, float lowerWeight) {
+    vec3 own = lanternGiInterpolate(incident, world, axis, cell, face, size);
+    return lowerWeight > 0.0 ? lanternInsetHeight(own, incident.a, cell, size, lowerWeight, 0) : own;
 }
 
 vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
@@ -126,11 +155,18 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         vec3 facing = 0.35 + 0.35 * axis + 0.10 * normal;
         return float(incident.a >= 1.0) * facing * (1.0 - smoothstep(0.0, float(size), length(lanternGiPosition)));
     }
-    if (GiOptions.y == 1) return giToDisplay(giToLinear(albedo) * texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb
-        + texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb);
-    if (GiOptions.y == 2) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb);
-    if (GiOptions.y == 3) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).rgb);
-    if (GiOptions.y == 4) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).rgb);
+    float lowerWeight = 0.0;
+    if (!fullFace && !crossed && texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).a > 0.5) {
+        lowerWeight = 1.0 - fract(world.y);
+    }
+    if (GiOptions.y >= 1 && GiOptions.y <= 4) {
+        int layer = max(1, GiOptions.y - 1);
+        vec3 component = texelFetch(LanternRadiance, texel + ivec2(layer, 0), 0).rgb;
+        if (lowerWeight > 0.0) component = lanternInsetHeight(component, incident.a, cell, size, lowerWeight, layer);
+        if (GiOptions.y == 1) component = giToLinear(albedo) * component
+            + texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
+        return giToDisplay(component);
+    }
     if (GiOptions.y == 5) return vec3(incident.a - (incident.a >= 3.0 ? 3.0 : 1.0));
 
     vec3 edge = min(world, float(size) - world);
@@ -146,10 +182,10 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
     vec3 reflectance = giToLinear(albedo);
 #ifdef LANTERN_GI_SETTLED
-    return reflectance * lanternGiInterpolate(incident, world, axis, cell, face, size) + emitted;
+    return reflectance * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + emitted;
 #else
     if (validity == 1.0) {
-        return reflectance * lanternGiInterpolate(incident, world, axis, cell, face, size) + emitted;
+        return reflectance * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + emitted;
     }
     float t = lanternProgress(validity);
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
@@ -160,11 +196,11 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 result;
     if (oldVisibility == incident.a) {
         incident.rgb = (a * prior.rgb + t * incident.rgb) / max(k, 0.000001);
-        result = lanternGiInterpolate(incident, world, axis, cell, face, size);
+        result = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
     } else {
         vec3 before = a > 0.0 && oldVisibility > 0.0
-            ? lanternGiInterpolate(vec4(prior.rgb, oldVisibility), world, axis, cell, face, size) : vec3(0.0);
-        vec3 after = lanternGiInterpolate(incident, world, axis, cell, face, size);
+            ? lanternGiSurface(vec4(prior.rgb, oldVisibility), world, axis, cell, face, size, lowerWeight) : vec3(0.0);
+        vec3 after = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
         result = (a * before + t * after) / max(k, 0.000001);
     }
     return reflectance * result + emitted;

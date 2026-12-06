@@ -41,6 +41,29 @@ final class InsetReceiverTest {
         }
     }
 
+    @Test void emissionAlphaCertifiesOnlyAnExposedInsetReceiver() {
+        for (var quality : DiffuseField.Quality.values()) {
+            var rooms = new VoxelTransportPacing.Rooms();
+            rooms.set(7, 3, 7, VoxelTransport.INSET_TOP);
+            var field = new DiffuseField(rooms, VoxelTransportPacing.START, VoxelTransportPacing.SUN, quality);
+            boolean found = false;
+            while (!field.complete()) {
+                for (var band : field.advance(Long.MAX_VALUE)) {
+                    if (band.y() != 3 || band.z() != 7) continue;
+                    for (int x = 0; x < VoxelTransportPacing.START.size(); x++) {
+                        for (int face = 0; face < 6; face++) {
+                            int start = (x * 6 + face) * DiffuseField.LAYERS * 4;
+                            assertEquals(x == 7 && face == 1 ? 1f : 0f,
+                                Float.float16ToFloat(band.texels()[start + 19]));
+                        }
+                    }
+                    found = true;
+                }
+            }
+            assertTrue(found);
+        }
+    }
+
     @Test void closingTheApertureAndRemovingTheOnlyLightReturnTheInsetToBlack() {
         for (var quality : DiffuseField.Quality.values()) {
             var rooms = new VoxelTransportPacing.Rooms();
