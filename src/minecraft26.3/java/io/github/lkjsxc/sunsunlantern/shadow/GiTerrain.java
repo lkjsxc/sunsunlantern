@@ -25,6 +25,8 @@ import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.GiPublication;
+import io.github.lkjsxc.sunsunlantern.core.GiDisplayHistory;
+import io.github.lkjsxc.sunsunlantern.core.DiffuseField.PublicationPasses;
 import io.github.lkjsxc.sunsunlantern.core.GiPublication.Ticket;
 import io.github.lkjsxc.sunsunlantern.settings.LanternOptions;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
@@ -55,9 +57,11 @@ import org.lwjgl.system.MemoryUtil;
 public final class GiTerrain extends RenderPipeline {
     public static final Identifier STOCK = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_terrain");
     public static final Identifier SODIUM = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_sodium");
-    private static final int SIZE = 32, TEXELS_PER_CELL = 6 * DiffuseField.LAYERS;
+    private static final int SIZE = 32, TEXELS_PER_CELL = 6 * GiDisplayHistory.LAYERS;
     private static final int ROW_WIDTH = SIZE * TEXELS_PER_CELL;
     private static final GiPublication PUBLICATION = new GiPublication(SIZE);
+    private static GiDisplayHistory history;
+    private static PublicationPasses workerPasses;
     private static final GiFrameTrace TRACE = GiFrameTrace.open(SIZE);
     private static final Map<Long, GiScene.CapturedHeight> CAPTURED_COLUMNS = new HashMap<>();
     private static final String QUALITY_OVERRIDE = System.getProperty("sunsunlantern.giQuality", "");
@@ -233,10 +237,13 @@ public final class GiTerrain extends RenderPipeline {
                 GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
                 GpuFormat.R8_UNORM, SIZE, SIZE * SIZE, 1, 1);
             validityView = device.createTextureView(validity);
+            history = new GiDisplayHistory(SIZE);
             staging = MemoryUtil.memAlloc(ROW_WIDTH * 8);
             mask = MemoryUtil.memAlloc(SIZE * SIZE * SIZE);
         }
         long now = System.nanoTime();
+        history.frame(now);
+        if (trace != null) trace.displayClock = history.shaderClock();
         boolean reset = world != level || domain == null || nextQuality != quality;
         boolean recenter = !next.equals(domain);
         boolean changedScene = !nextScene.sameCapture(scene);
@@ -328,10 +335,12 @@ public final class GiTerrain extends RenderPipeline {
                             (offset, x, y, width) -> {
                                 int texels = width * TEXELS_PER_CELL;
                                 staging.clear();
-                                staging.asShortBuffer().put(band.texels(), offset * TEXELS_PER_CELL * 4, texels * 4);
+                                var packed = staging.asShortBuffer();
+                                history.pack(band, offset, y * SIZE + x, width, PUBLICATION, packed);
+                                packed.flip();
                                 staging.limit(texels * 8);
                                 TextureUpload.write(encoder, field, staging, x * TEXELS_PER_CELL, y, texels, 1);
-                                if (trace != null) TRACE.radiance(band, offset, x, y, width);
+                                if (trace != null) TRACE.radiance(packed, x, y, width);
                             });
                         if (trace != null && cells > 0) {
                             trace.bands++;
@@ -385,7 +394,7 @@ public final class GiTerrain extends RenderPipeline {
             }
         }
         mask.clear();
-        if (PUBLICATION.writeMask(mask)) {
+        if (PUBLICATION.writeMask(mask, history)) {
             TextureUpload.write(encoder, validity, mask, 0, 0, SIZE, SIZE * SIZE);
             if (trace != null) TRACE.mask(mask);
         }
@@ -404,7 +413,7 @@ public final class GiTerrain extends RenderPipeline {
         try (var stack = MemoryStack.stackPush()) {
             var bytes = stack.malloc(32 + CelestialUniforms.PRIMARY_BYTES);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
-                .putFloat((float) (camera.pos.z - domain.z())).putFloat(0);
+                .putFloat((float) (camera.pos.z - domain.z())).putFloat(history.shaderClock());
             int atlasOrigin = (domain.x() & 31) | (domain.y() & 31) << 5 | (domain.z() & 31) << 10;
             bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(atlasOrigin).putInt(skylitCamera ? 1 : 0);
             CelestialUniforms.primary(bytes, ViewCelestial.state(), ViewCelestial.gain());
@@ -419,12 +428,14 @@ public final class GiTerrain extends RenderPipeline {
         var priorScene = solverScene;
         var priorTicket = solverTicket;
         if (priorTicket != ticket) {
+            workerPasses = PUBLICATION.needsEarlyLight() ? PublicationPasses.COLD : PublicationPasses.WARM;
             complete = false;
             revokeMeter();
             captured.rememberColumns(CAPTURED_COLUMNS);
             if (TIMING) LanternClient.LOGGER.info("GI solve ns={} visibility={} source={}",
                 System.nanoTime(), ticket.visibility(), ticket.source());
         }
+        var passes = workerPasses;
         pending = CompletableFuture.supplyAsync(() -> {
             long start = System.nanoTime();
             var task = previous;
@@ -438,7 +449,7 @@ public final class GiTerrain extends RenderPipeline {
                 }
             }
             long rebuilds = task.visibilityRebuilds();
-            var bands = task.advance(Math.max(0, preset.sliceNs - (System.nanoTime() - start)));
+            var bands = task.advance(Math.max(0, preset.sliceNs - (System.nanoTime() - start)), passes);
             long elapsed = System.nanoTime() - start;
             return new Update(level, ticket, task, prepared, preset, bands, elapsed,
                 task.visibilityRebuilds() - rebuilds, task.completedSweeps());

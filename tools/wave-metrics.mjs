@@ -109,7 +109,11 @@ export async function readTrace(path) {
     const n = cell * CHANNELS;
     frame.samples[n + MEAN] = known ? num("mean_y") : NaN;
     frame.samples[n + CENTER] = known ? num("center_y") : NaN;
-    frame.samples[n + INDIRECT] = known ? num("bounce1_y") + num("bounce2_y") : NaN;
+    // The packed bounce layers describe the target even on its zero-weight launch frame.
+    // Historical traces published that target immediately. New traces record its drawn share.
+    frame.samples[n + INDIRECT] = known
+      ? ("displayed_target_indirect_y" in col ? num("displayed_target_indirect_y") : num("bounce1_y") + num("bounce2_y"))
+      : NaN;
     frame.samples[n + COVERAGE] = val("coverage") === "" ? 0 : num("coverage");
   }
   if (frames.length < 2 || !coords.length) throw new Error("Need at least two frames and one cell");

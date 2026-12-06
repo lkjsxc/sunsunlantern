@@ -15,6 +15,19 @@ import java.util.function.LongSupplier;
  * propagation speed is independent of traversal order and camera orientation. */
 public final class DiffuseField {
     public static final int LAYERS = 5;
+
+    /** Renderer submissions carry six texels per face. Six 32-cell bands fit in the 60 KiB upload cap. */
+    public enum PublicationPasses {
+        ALL(8), COLD(6), WARM(6);
+
+        private final int maxBands;
+        PublicationPasses(int maxBands) { this.maxBands = maxBands; }
+
+        private boolean encodes(int sweep, Quality quality) {
+            return this == ALL || sweep == quality.sweeps || this == COLD
+                && (sweep <= 1 || quality == Quality.FAST && sweep == 2);
+        }
+    }
     public enum Quality {
         // Ordinary, nearby, immediate-corner and one-air-voxel gap sample counts,
         // then reach, sweeps and cooperative deadline.
@@ -92,7 +105,9 @@ public final class DiffuseField {
     private final SectionDependencies dependencies;
     private final SectionDependencies.Recorder recorder;
     private final FaceState[] states;
-    private final BitSet activeRows, activeFaces, publishedRows, primaryChanges;
+    private final BitSet activeRows, activeFaces, publishedRows, finalRows, primaryChanges;
+    private PublicationPasses passes;
+    private int[] rowOrder;
     private BitSet previousChanges, nextChanges;
     private Sun sun;
     private List<HeldLight> heldLights;
@@ -141,6 +156,7 @@ public final class DiffuseField {
         activeRows = new BitSet(size * size);
         activeFaces = new BitSet(faceCount);
         publishedRows = new BitSet(size * size);
+        finalRows = new BitSet(size * size);
         primaryChanges = new BitSet(faceCount);
         previousChanges = new BitSet(faceCount);
         nextChanges = new BitSet(faceCount);
@@ -170,9 +186,10 @@ public final class DiffuseField {
         epoch++;
         if (!bounds.equals(domain)) {
             clearLeaving(bounds);
+            if (passes == PublicationPasses.ALL) publishedRows.clear();
+            else retainPublishedRows(bounds);
             domain = bounds;
             dependencies.bounds(domain);
-            publishedRows.clear();
         }
         dependencies.invalidate(dirty, epoch);
         // A partial link batch is resumable if none of its observed sections
@@ -180,12 +197,41 @@ public final class DiffuseField {
         ray.dependencies = null;
         current = null;
         pendingTexels = null;
+        passes = null;
         activeRows.clear();
+        finalRows.clear();
         activeFaces.clear();
         primaryChanges.clear();
         previousChanges.clear();
         nextChanges.clear();
         sweep = face = phase = 0;
+    }
+
+    private void retainPublishedRows(Domain bounds) {
+        // Radiance is wrapped by world coordinates; the client retains the overlapping published cells.
+        if (domain.x() + size <= bounds.x() || bounds.x() + size <= domain.x()) {
+            publishedRows.clear();
+            return;
+        }
+        for (int y = domain.y(); y < domain.y() + size; y++) {
+            for (int z = domain.z(); z < domain.z() + size; z++) {
+                if (y < bounds.y() || y >= bounds.y() + size || z < bounds.z() || z >= bounds.z() + size) {
+                    publishedRows.clear(atlasRow(y, z));
+                }
+            }
+        }
+    }
+
+    private int atlasRow(int y, int z) {
+        return Math.floorMod(y, size) * size + Math.floorMod(z, size);
+    }
+
+    private int localRow(int ordinal) {
+        return passes == PublicationPasses.ALL ? ordinal : rowOrder[ordinal];
+    }
+
+    private int atlasRow(int localRow) {
+        return atlasRow(domain.y() + localRow / size, domain.z() + localRow % size);
     }
 
     private void clearLeaving(Domain bounds) {
@@ -222,8 +268,9 @@ public final class DiffuseField {
 
     private int localSlot(int index) {
         int block = index / 6;
-        return slot(domain.x() + block % size, domain.y() + block / (size * size),
-            domain.z() + block / size % size, index % 6);
+        int row = localRow(block / size);
+        return slot(domain.x() + block % size, domain.y() + row / size,
+            domain.z() + row % size, index % 6);
     }
 
     public boolean complete() {
@@ -234,13 +281,36 @@ public final class DiffuseField {
      * deadline checks. No deadline can preempt a JVM pause or a Scene callback.
      * Even a zero budget advances one work quantum. */
     public List<Band> advance(long budgetNs) {
-        return advance(budgetNs, System::nanoTime);
+        return advance(budgetNs, PublicationPasses.ALL);
+    }
+
+    public List<Band> advance(long budgetNs, PublicationPasses output) {
+        return advance(budgetNs, output, System::nanoTime);
     }
 
     List<Band> advance(long budgetNs, LongSupplier clock) {
+        return advance(budgetNs, PublicationPasses.ALL, clock);
+    }
+
+    List<Band> advance(long budgetNs, PublicationPasses output, LongSupplier clock) {
         long start = clock.getAsLong();
-        List<Band> bands = new ArrayList<>(8);
-        while (!complete() && bands.size() < 8) {
+        if (passes == null) {
+            passes = java.util.Objects.requireNonNull(output);
+            if (passes != PublicationPasses.ALL && rowOrder == null) {
+                int rows = size * size;
+                rowOrder = new int[rows];
+                int bits = Integer.SIZE - Integer.numberOfLeadingZeros(rows - 1);
+                // Enumerating a padded radix-two range and omitting out-of-domain rows also works for odd sizes.
+                for (int i = 0, n = 0; n < rows; i++) {
+                    int row = Integer.reverse(i) >>> (Integer.SIZE - bits);
+                    if (row < rows) rowOrder[n++] = row;
+                }
+            }
+        } else if (passes != output) {
+            throw new IllegalArgumentException("Cannot change publication passes during a solve");
+        }
+        List<Band> bands = new ArrayList<>(passes.maxBands);
+        while (!complete() && bands.size() < passes.maxBands) {
             if (pendingTexels != null) {
                 int rowStart = pendingRow * facesPerRow;
                 int rowEnd = rowStart + facesPerRow;
@@ -249,8 +319,12 @@ public final class DiffuseField {
                     pendingFace = activeFaces.nextSetBit(pendingFace + 1);
                 }
                 if (pendingFace < 0 || pendingFace >= rowEnd) {
-                    bands.add(new Band(pendingRow / size, pendingRow % size, sweep, pendingTexels));
-                    publishedRows.set(pendingRow, activeRows.get(pendingRow));
+                    int row = localRow(pendingRow);
+                    bands.add(new Band(row / size, row % size, sweep, pendingTexels));
+                    // A later ticket can supersede even a returned clear band before the render thread accepts it.
+                    // Remember the potentially published receiver row until it leaves the world overlap.
+                    if (passes == PublicationPasses.ALL) publishedRows.set(atlasRow(row), activeRows.get(pendingRow));
+                    else if (activeRows.get(pendingRow)) publishedRows.set(atlasRow(row));
                     pendingTexels = null;
                     if (face == faceCount) {
                         finishSweep();
@@ -259,7 +333,8 @@ public final class DiffuseField {
                 }
             } else {
                 if (sweep > 0 && face % facesPerRow == 0) {
-                    int row = activeRows.nextSetBit(face / facesPerRow);
+                    var rows = sweep == quality.sweeps && passes != PublicationPasses.ALL ? finalRows : activeRows;
+                    int row = rows.nextSetBit(face / facesPerRow);
                     if (row < 0) {
                         finishSweep();
                         break;
@@ -281,7 +356,10 @@ public final class DiffuseField {
                 }
                 if (face != before && face % facesPerRow == 0) {
                     int row = before / facesPerRow;
-                    if (activeRows.get(row) || sweep == 0 && publishedRows.get(row)) {
+                    boolean active = activeRows.get(row);
+                    boolean clear = sweep == 0 && publishedRows.get(atlasRow(localRow(row)));
+                    if (passes != PublicationPasses.ALL && sweep == 0 && (active || clear)) finalRows.set(row);
+                    if (passes.encodes(sweep, quality) && (active || clear || sweep == quality.sweeps && finalRows.get(row))) {
                         pendingRow = row;
                         pendingFace = activeFaces.nextSetBit(row * facesPerRow);
                         pendingTexels = new short[facesPerRow * LAYERS * 4];
@@ -313,8 +391,9 @@ public final class DiffuseField {
             if (normal == 0) {
                 int block = face / 6;
                 blockX = domain.x() + block % size;
-                blockY = domain.y() + block / (size * size);
-                blockZ = domain.z() + block / size % size;
+                int row = localRow(block / size);
+                blockY = domain.y() + row / size;
+                blockZ = domain.z() + row % size;
                 blockSlot = slot(blockX, blockY, blockZ, 0);
                 surface = scene.cell(blockX, blockY, blockZ);
                 if (!VoxelTransport.diffuse(surface) && surface != VoxelTransport.INSET_TOP) {
@@ -594,7 +673,8 @@ public final class DiffuseField {
      * headers with compressed references. Excludes transient returned bands. */
     public long bufferBytes() {
         long base = 16L + (long) faceCount * 4 + dependencies.bufferBytes();
-        base += (long) (activeRows.size() + activeFaces.size() + publishedRows.size() + primaryChanges.size()
+        if (rowOrder != null) base += 16L + (long) rowOrder.length * Integer.BYTES;
+        base += (long) (activeRows.size() + activeFaces.size() + publishedRows.size() + finalRows.size() + primaryChanges.size()
             + previousChanges.size() + nextChanges.size()) / 8;
         for (var state : states) {
             if (state != null) base += state.bufferBytes();

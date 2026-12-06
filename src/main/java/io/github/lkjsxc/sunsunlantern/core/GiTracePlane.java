@@ -2,20 +2,30 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import java.nio.ByteBuffer;
+import java.nio.ShortBuffer;
 
 /** The upward face of one world-space plane in the submitted radiance and validity textures. */
 public final class GiTracePlane {
     public enum State { valid, revoked, pending, absent, outside }
 
+    /** Center/mean are the presented GI contribution before the existing camera and domain taper. */
     public record Sample(State state, float red, float green, float blue, float centerY, float meanY,
-                         float bounce1Y, float bounce2Y, double coverage) {
+                         float bounce1Y, float bounce2Y, double coverage, float targetCenterY, float targetMeanY,
+                         float localCenterY, float localMeanY, float transitionCoverage, float transitionWeight,
+                         float displayedTargetIndirectY) {
         private static Sample empty(State state) {
             float value = state == State.revoked ? 0 : Float.NaN;
-            return new Sample(state, value, value, value, value, value, value, value, state == State.revoked ? 1 : 0);
+            return new Sample(state, value, value, value, value, value, value, value, state == State.revoked ? 1 : 0,
+                value, value, value, value, 0, 0, value);
         }
     }
 
-    private static final int FACE_WORDS = DiffuseField.LAYERS * 4;
+    private record Neighbor(float y, float weight) {
+        static final Neighbor NONE = new Neighbor(0, 0);
+    }
+
+    private static final int HISTORY = 4 * DiffuseField.LAYERS;
+    private static final int FACE_WORDS = HISTORY + 4;
     private final int size, worldY;
     private final byte[] validity;
     private final short[] faces;
@@ -31,22 +41,26 @@ public final class GiTracePlane {
         return atlasRow / size == Math.floorMod(worldY, size);
     }
 
-    /** Only the ranges passed to the GPU upload callback may enter the mirror. */
-    public void radiance(DiffuseField.Band band, int offset, int atlasX, int atlasRow, int width) {
-        if (!includesRow(atlasRow)) return;
+    /** Take just the upward faces from the real staging span before that buffer is reused. */
+    public short[] capture(ShortBuffer packed, int atlasRow, int width) {
+        if (!includesRow(atlasRow)) return null;
+        short[] upward = new short[width * FACE_WORDS];
         for (int i = 0; i < width; i++) {
-            int source = ((offset + i) * 6 + 1) * FACE_WORDS;
-            int target = (atlasRow % size * size + atlasX + i) * FACE_WORDS;
-            System.arraycopy(band.texels(), source, faces, target, FACE_WORDS);
+            int source = packed.position() + (6 * i + 1) * FACE_WORDS;
+            packed.get(source, upward, i * FACE_WORDS, FACE_WORDS);
         }
+        return upward;
     }
 
-    /** Copies the submitted R8 validity slice; absolute reads leave the upload buffer alone. */
+    public void radiance(short[] upward, int atlasX, int atlasRow) {
+        int offset = (atlasRow % size * size + atlasX) * FACE_WORDS;
+        System.arraycopy(upward, 0, faces, offset, upward.length);
+    }
+
     public void mask(ByteBuffer fullMask) {
         fullMask.get(Math.floorMod(worldY, size) * size * size, validity);
     }
 
-    /** A previously copied R8 slice in atlas z, x order. */
     public void maskSlice(byte[] slice) {
         if (slice.length != validity.length) throw new IllegalArgumentException("Wrong validity slice size");
         System.arraycopy(slice, 0, validity, 0, validity.length);
@@ -68,56 +82,93 @@ public final class GiTracePlane {
         return 0.2126f * r + 0.7152f * g + 0.0722f * b;
     }
 
-    private float neighbor(Domain domain, int x, int z, short visibility) {
-        if (domain.face(x, worldY, z, 1) < 0) return -1;
+    private static float mix(float a, float b, float w) {
+        return a + w * (b - a);
+    }
+
+    private float weight(int slot, float clock) {
+        if (Byte.toUnsignedInt(validity[slot]) == 255) return 1;
+        int at = slot * FACE_WORDS;
+        float elapsed = clock - (channel(at + 11) + channel(at + 15));
+        if (elapsed < -512) elapsed += 1024;
+        return Math.clamp(elapsed, 0, 1);
+    }
+
+    private Neighbor neighbor(Domain domain, int x, int z, short visibility, float clock, boolean target) {
+        if (domain.face(x, worldY, z, 1) < 0) return Neighbor.NONE;
         int slot = slot(x, z);
         int at = slot * FACE_WORDS;
-        if (validity[slot] != (byte) 255 || faces[at + 3] != visibility) return -1;
-        float y = luminance(at);
-        return y > 0 ? y : -1;
+        if (Byte.toUnsignedInt(validity[slot]) < 128) return Neighbor.NONE;
+        float targetY = luminance(at);
+        boolean acceptsTarget = faces[at + 3] == visibility && targetY > 0;
+        if (target) return acceptsTarget ? new Neighbor(targetY, 1) : Neighbor.NONE;
+
+        float w = weight(slot, clock);
+        float priorY = luminance(at + HISTORY);
+        float a = faces[at + 7] == visibility && priorY > 0 ? (1 - w) * channel(at + HISTORY + 3) : 0;
+        float b = acceptsTarget ? w : 0;
+        float eligible = a + b;
+        return eligible > 0 ? new Neighbor((a * priorY + b * targetY) / eligible, eligible) : Neighbor.NONE;
     }
 
-    // The shader's bilinear interpolant has a constant set of eligible neighbors in each
-    // quadrant, so its area mean equals the value at the quadrant midpoint.
-    private float quadrant(Domain domain, int x, int z, int dx, int dz, short visibility, float center) {
-        float u = neighbor(domain, x + dx, z, visibility);
-        float v = neighbor(domain, x, z + dz, visibility);
-        float left = v < 0 ? center : center + 0.25f * (v - center);
-        if (u < 0) return left;
-        float right = u;
-        if (v >= 0) {
-            float diagonal = neighbor(domain, x + dx, z + dz, visibility);
-            if (diagonal >= 0) right += 0.25f * (diagonal - right);
+    // Neighbor eligibility is constant within each quadrant. The bilinear area's
+    // mean equals the four midpoint values, including fractional neighbor weights.
+    private float mean(Domain domain, int x, int z, short visibility, float center, float clock, boolean target) {
+        if (Float.float16ToFloat(visibility) >= 3 || center == 0) return center;
+        float total = 0;
+        for (int dx = -1; dx <= 1; dx += 2) {
+            for (int dz = -1; dz <= 1; dz += 2) {
+                var u = neighbor(domain, x + dx, z, visibility, clock, target);
+                var v = neighbor(domain, x, z + dz, visibility, clock, target);
+                float left = mix(center, v.y, 0.25f * v.weight);
+                float right = u.y;
+                if (u.weight * v.weight > 0) {
+                    var diagonal = neighbor(domain, x + dx, z + dz, visibility, clock, target);
+                    right = mix(right, diagonal.y, 0.25f * v.weight * diagonal.weight);
+                }
+                total += 0.25f * mix(left, right, 0.25f * u.weight);
+            }
         }
-        return left + 0.25f * (right - left);
+        return total;
     }
 
-    public Sample sample(Domain domain, int x, int z, double cameraX, double cameraY, double cameraZ) {
+    public Sample sample(Domain domain, int x, int z, double cameraX, double cameraY, double cameraZ, float clock) {
         if (domain == null) return Sample.empty(State.pending);
         if (domain.face(x, worldY, z, 1) < 0) return Sample.empty(State.outside);
         int slot = slot(x, z);
-        if (validity[slot] == 0) return Sample.empty(State.pending);
-        if (validity[slot] != (byte) 255) return Sample.empty(State.revoked);
+        int valid = Byte.toUnsignedInt(validity[slot]);
+        if (valid == 0) return Sample.empty(State.pending);
+        if (valid < 128) return Sample.empty(State.revoked);
         int at = slot * FACE_WORDS;
-        float visibility = channel(at + 3);
-        if (visibility < 1) return Sample.empty(State.absent);
+        if (channel(at + 3) < 1) return Sample.empty(State.absent);
 
-        float r = channel(at), g = channel(at + 1), b = channel(at + 2);
-        float center = luminance(r, g, b);
-        float mean = center;
-        if (visibility < 3 && center != 0) {
-            mean = 0;
-            for (int dx = -1; dx <= 1; dx += 2) {
-                for (int dz = -1; dz <= 1; dz += 2) {
-                    mean += 0.25f * quadrant(domain, x, z, dx, dz, faces[at + 3], center);
-                }
-            }
+        float w = weight(slot, clock);
+        float oldWeight = (1 - w) * channel(at + HISTORY + 3);
+        float k = oldWeight + w;
+        float normalization = Math.max(0.000001f, k);
+        float oldLight = channel(at + 7) > 0 ? oldWeight : 0;
+        float r = (oldLight * channel(at + HISTORY) + w * channel(at)) / normalization;
+        float g = (oldLight * channel(at + HISTORY + 1) + w * channel(at + 1)) / normalization;
+        float b = (oldLight * channel(at + HISTORY + 2) + w * channel(at + 2)) / normalization;
+        float local = luminance(r, g, b);
+        float target = luminance(at), prior = luminance(at + HISTORY);
+        float targetMean = mean(domain, x, z, faces[at + 3], target, clock, true);
+        float localMean;
+        if (w < 1 && (faces[at + 3] != faces[at + 7] || (prior == 0) != (target == 0))) {
+            float before = oldLight > 0 ? mean(domain, x, z, faces[at + 7], prior, clock, false) : 0;
+            float after = mean(domain, x, z, faces[at + 3], target, clock, false);
+            localMean = (oldLight * before + w * after) / normalization;
+        } else {
+            localMean = mean(domain, x, z, faces[at + 3], local, clock, false);
         }
+        float bounce1 = luminance(at + 8), bounce2 = luminance(at + 12);
         double lx = x + 0.5 - domain.x(), ly = worldY + 1.0 - domain.y(), lz = z + 0.5 - domain.z();
         double edge = Math.min(Math.min(lx, size - lx), Math.min(Math.min(ly, size - ly), Math.min(lz, size - lz)));
         double radius = Math.max(Math.max(Math.abs(x + 0.5 - cameraX), Math.abs(worldY + 1.0 - cameraY)),
             Math.abs(z + 0.5 - cameraZ));
-        return new Sample(State.valid, r, g, b, center, mean, luminance(at + 8), luminance(at + 12),
-            FarOptics.coverage(size, edge, radius));
+        double spatialCoverage = FarOptics.coverage(size, edge, radius);
+        return new Sample(State.valid, k * r, k * g, k * b, k * local, k * localMean, bounce1, bounce2,
+            k * spatialCoverage, target, targetMean, local, localMean, k, w,
+            (float)(spatialCoverage * k * w * (bounce1 + bounce2) / normalization));
     }
 }

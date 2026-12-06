@@ -1,13 +1,13 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.LanternClient;
-import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Band;
 import io.github.lkjsxc.sunsunlantern.core.FarOptics.DiffuseTier;
 import io.github.lkjsxc.sunsunlantern.core.GiTracePlane;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ShortBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -15,9 +15,9 @@ import java.util.ArrayList;
 import java.util.concurrent.ArrayBlockingQueue;
 import net.minecraft.client.multiplayer.ClientLevel;
 
-/** Opt-in proof harness. The writer replays accepted immutable bands in submission order. */
+/** Opt-in proof harness. The writer replays accepted packed texture ranges in submission order. */
 final class GiFrameTrace {
-    private record Span(Band band, int offset, int x, int row, int width) {}
+    private record Span(short[] upward, int x, int row) {}
 
     static final class Frame {
         long number, time, interval, workerNs = -1, uploadNs = -1, visibility = -1, source = -1;
@@ -26,6 +26,7 @@ final class GiFrameTrace {
         DiffuseTier tier;
         Domain domain;
         double cameraX, cameraY, cameraZ;
+        float displayClock;
         boolean bound, sunChange, geometryChange, recentered, complete;
         ArrayList<Span> spans;
         byte[] mask;
@@ -94,10 +95,12 @@ final class GiFrameTrace {
         return frame;
     }
 
-    void radiance(Band band, int offset, int atlasX, int row, int width) {
-        if (!plane.includesRow(row) || frame == null) return;
+    void radiance(ShortBuffer packed, int atlasX, int row, int width) {
+        if (frame == null) return;
+        short[] upward = plane.capture(packed, row, width);
+        if (upward == null) return;
         if (frame.spans == null) frame.spans = new ArrayList<>();
-        frame.spans.add(new Span(band, offset, atlasX, row, width));
+        frame.spans.add(new Span(upward, atlasX, row));
     }
 
     void mask(ByteBuffer pixels) {
@@ -123,12 +126,13 @@ final class GiFrameTrace {
             try (BufferedWriter out = Files.newBufferedWriter(partial, StandardOpenOption.CREATE_NEW)) {
                 out.write("frame,time_ns,interval_ns,event,quality,domain_x,domain_y,domain_z,bands,sweep,worker_ns,upload_ns,"
                     + "x,y,z,state,center_y,mean_y,coverage,bounce1_y,bounce2_y,center_r,center_g,center_b,"
+                    + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,display_clock,"
                     + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete\n");
                 while (true) {
                     Frame f = queue.take();
                     if (f == STOP) break;
                     if (f.spans != null) for (Span span : f.spans) {
-                        plane.radiance(span.band(), span.offset(), span.x(), span.row(), span.width());
+                        plane.radiance(span.upward(), span.x(), span.row());
                     }
                     if (f.mask != null) plane.maskSlice(f.mask);
                     writeFrame(out, f);
@@ -149,19 +153,22 @@ final class GiFrameTrace {
         String origin = f.domain == null ? ",," : f.domain.x() + "," + f.domain.y() + "," + f.domain.z();
         String prefix = f.number + "," + f.time + "," + f.interval + "," + f.event + "," + f.tier + "," + origin
             + "," + f.bands + "," + f.sweep + "," + f.workerNs + "," + f.uploadNs + ",";
-        String suffix = "," + f.bound + "," + f.sunChange + "," + f.geometryChange + "," + f.emitterChange + ","
+        String suffix = "," + f.displayClock + "," + f.bound + "," + f.sunChange + "," + f.geometryChange + "," + f.emitterChange + ","
             + f.recentered + "," + f.visibility + "," + f.source + "," + f.cells + "," + f.workerSweeps + "," + f.complete + "\n";
         for (int dz = 0; dz < depth; dz++) {
             for (int dx = 0; dx < width; dx++) {
                 int x = x0 + dx, z = z0 + dz;
-                var s = plane.sample(f.domain, x, z, f.cameraX, f.cameraY, f.cameraZ);
+                var s = plane.sample(f.domain, x, z, f.cameraX, f.cameraY, f.cameraZ, f.displayClock);
                 out.write(prefix);
                 out.write(x + "," + y + "," + z + "," + s.state() + ",");
                 if (Float.isNaN(s.centerY())) {
-                    out.write(",,0,,,,,");
+                    out.write(",,0,,,,,"); // unavailable legacy samples, coverage zero
+                    out.write(",".repeat(7)); // unavailable presentation/target fields
                 } else {
                     out.write(s.centerY() + "," + s.meanY() + "," + s.coverage() + "," + s.bounce1Y()
-                        + "," + s.bounce2Y() + "," + s.red() + "," + s.green() + "," + s.blue());
+                        + "," + s.bounce2Y() + "," + s.red() + "," + s.green() + "," + s.blue()
+                        + "," + s.targetCenterY() + "," + s.targetMeanY() + "," + s.localCenterY() + "," + s.localMeanY()
+                        + "," + s.transitionCoverage() + "," + s.transitionWeight() + "," + s.displayedTargetIndirectY());
                 }
                 out.write(suffix);
             }

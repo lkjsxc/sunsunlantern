@@ -106,6 +106,14 @@ test("parse recorder CSV including unavailable receivers, absolute timestamps an
     assert.ok(Number.isNaN(run.frames[0].samples[0]));
     close(run.frames[1].samples[4],.5);
     close(run.frames[1].samples[6],.35);
+    const faded = [header + ",displayed_target_indirect_y",
+      "1,0,0,join,FAST,1,1,3,4,10,4,9,valid,0,0,0.04,0.31,0,0",
+      "2,100000000,100000000,,FAST,0,-1,-1,-1,10,4,9,valid,.05,.05,.04,.31,.1,.035",
+      "3,200000000,100000000,,FAST,0,-1,-1,-1,10,4,9,valid,.1,.1,.04,.31,.2,.07"];
+    await writeFile(file, faded.join("\n"));
+    const blended = await readTrace(file);
+    close(blended.frames[0].samples[2], 0);
+    close(blended.frames[1].samples[2], .035);
     await writeFile(file,body.slice(0,-1).join("\n"));
     await assert.rejects(readTrace(file),/Incomplete final grid/);
   } finally { await rm(dir,{recursive:true,force:true}); }

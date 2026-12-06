@@ -181,10 +181,21 @@ public final class GiPublication {
         return cells[slot] == null || solving.addedEmitter && dark.get(slot);
     }
 
-    public boolean writeMask(ByteBuffer pixels) {
-        if (!maskDirty) return false;
+    public boolean needsEarlyLight() {
+        return coverage == 0 || solving.addedEmitter;
+    }
+
+    public int validity(int slot) {
+        return cells[slot] != null ? 255 : revoked.get(slot) ? 127 : 0;
+    }
+
+    public boolean writeMask(ByteBuffer pixels) { return writeMask(pixels, null); }
+
+    public boolean writeMask(ByteBuffer pixels, GiDisplayHistory history) {
+        boolean fadeChanged = history != null && history.takeMaskChange();
+        if (!maskDirty && !fadeChanged) return false;
         for (int i = 0; i < cells.length; i++) {
-            if (cells[i] != null) pixels.put((byte) 255);
+            if (cells[i] != null) pixels.put((byte) (history != null && history.fading(i) ? 128 : 255));
             else pixels.put((byte) (revoked.get(i) ? 127 : 0));
         }
         pixels.flip();
