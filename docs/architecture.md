@@ -311,7 +311,10 @@ limit after a stall. The shader reads the blend weight quantized to 253 interval
 determine which neighbor contributions can cross a face edge as the change
 progresses. An unseen receiver can fade from coarse lighting. A revoked receiver
 starts from confirmed black. Removal of the sole emitter or an occluding edit
-immediately masks both endpoints. Source estimates still expire after 20 seconds.
+immediately masks both endpoints. A displayed blend retains the original supersession
+time of its oldest contributing source. At 20 seconds a released replacement takes
+over immediately, while a still-staged receiver returns to pending until refreshed.
+The render thread scans the atlas for expired sources only when a supersession reaches its deadline.
 
 The toroidal atlas grows from 7.5 to 9 MiB. A row is 9,216 bytes and at most six
 rows (55,296 bytes) plus a single 32 KiB validity mask may be submitted per

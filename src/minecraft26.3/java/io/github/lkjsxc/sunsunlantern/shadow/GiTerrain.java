@@ -297,7 +297,7 @@ public final class GiTerrain extends RenderPipeline {
         } else if (changedSun || changedEmitters) {
             PUBLICATION.sourceChanged(now);
         }
-        PUBLICATION.expire(now);
+        PUBLICATION.expire(now, history);
         if (TIMING && (reset || visibilityChanged || recenter || changedSun || changedScene)) {
             LanternClient.LOGGER.info("GI transition ns={} reset={} recenter={} geometry={} sun={} capture={} emitter={} removedEmitter={} before={} retained={}",
                 now, reset, recenter, visibilityChanged, changedSun, changedScene, changedEmitters, removedEmitter,

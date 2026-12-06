@@ -11,6 +11,7 @@ public final class GiDisplayHistory {
     private final double[] started;
     private final BitSet fading = new BitSet(), held = new BitSet(), batch = new BitSet();
     private final byte[] progress;
+    private final GiPublication.Source[] previousSources;
     private GiPublication.Ticket warm;
     private boolean maskChanged;
     private long lastTime;
@@ -21,6 +22,7 @@ public final class GiDisplayHistory {
         int slots = Math.multiplyExact(size, Math.multiplyExact(size, size));
         started = new double[slots];
         progress = new byte[slots];
+        previousSources = new GiPublication.Source[slots];
         previous = new short[slots * FACES * 4];
         target = new short[previous.length];
         previousVisibility = new short[slots * FACES];
@@ -35,7 +37,10 @@ public final class GiDisplayHistory {
             if (held.get(i)) continue;
             int code = 2 + (int) Math.round(253 * Math.clamp(clock - started[i], 0, 1));
             setProgress(i, code);
-            if (code == 255) fading.clear(i);
+            if (code == 255) {
+                fading.clear(i);
+                previousSources[i] = null;
+            }
         }
     }
 
@@ -48,6 +53,18 @@ public final class GiDisplayHistory {
         fading.clear(slot);
         held.clear(slot);
         batch.clear(slot);
+        previousSources[slot] = null;
+    }
+
+    /** A released, certified target can replace an expired previous endpoint immediately.
+     * A frozen target must remain hidden until its whole ticket is ready. */
+    boolean expirePrevious(int slot, long now) {
+        var origin = previousSources[slot];
+        if (origin == null || !origin.expired(now)) return false;
+        boolean frozen = held.get(slot);
+        forget(slot);
+        setProgress(slot, 255);
+        return frozen;
     }
 
     /** R8 encodes both publication status and the blend presented on this frame. */
@@ -93,7 +110,7 @@ public final class GiDisplayHistory {
             short[] data = band.texels();
             int state = publication.validity(slot);
             if (state != 255 || changed(data, input, base)) {
-                retarget(slot, data, input, base, state);
+                retarget(slot, data, input, base, state, publication.sourceAt(slot));
                 if (warm != null && fading.get(slot)) {
                     held.set(slot);
                     batch.set(slot);
@@ -123,10 +140,16 @@ public final class GiDisplayHistory {
         return false;
     }
 
-    private void retarget(int slot, short[] data, int input, int base, int state) {
+    private void retarget(int slot, short[] data, int input, int base, int state, GiPublication.Source oldTarget) {
         boolean wasFading = fading.get(slot);
         // Reconstruct exactly the last quantized blend sent to the shader, including a frozen warm target.
         float w = (progressCode(slot) - 2) / 253f;
+        // A retargeted blend still contains the oldest nonzero-weight source. Staging newer
+        // data cannot renew that source's 20-second lifetime while its old appearance is visible.
+        var oldest = wasFading && state == 255 ? previousSources[slot] : null;
+        if (oldTarget != null && w > 0 && (oldest == null || oldTarget.revision < oldest.revision)) {
+            oldest = oldTarget;
+        }
         boolean transition = false;
         for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
             boolean known = state == 255 && target[base + 3] != 0;
@@ -156,6 +179,7 @@ public final class GiDisplayHistory {
         held.clear(slot);
         batch.clear(slot);
         fading.set(slot, transition);
+        previousSources[slot] = transition ? oldest : null;
         setProgress(slot, transition ? 2 : 255);
     }
 }

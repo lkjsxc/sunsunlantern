@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.function.IntPredicate;
@@ -23,12 +24,13 @@ public final class GiPublication {
     private long visibility;
     private Source latest = new Source(0, false);
     private Source solving;
+    private final ArrayDeque<Source> retiring = new ArrayDeque<>();
     private Ticket ticket;
     private boolean capturePending;
     private boolean maskDirty;
     private int coverage;
 
-    private static final class Source {
+    static final class Source {
         final long revision;
         final boolean addedEmitter;
         long supersededAt;
@@ -100,6 +102,7 @@ public final class GiPublication {
     private void sourceChanged(long now, boolean addedEmitter) {
         latest.supersededAt = now;
         latest.superseded = true;
+        retiring.addLast(latest);
         latest = new Source(latest.revision + 1, addedEmitter);
     }
 
@@ -134,11 +137,23 @@ public final class GiPublication {
         return result != null && accepts(result) && !solving.expired(now);
     }
 
-    public void expire(long now) {
+    public void expire(long now) { expire(now, null); }
+
+    public void expire(long now, GiDisplayHistory history) {
+        boolean checkPrevious = history != null && history.transitioning();
         for (int i = 0; i < cells.length; i++) {
-            if (cells[i] != null && cells[i].expired(now)) remove(i);
+            if (cells[i] == null) continue;
+            if (cells[i].expired(now)) remove(i);
+            else if (checkPrevious && history.expirePrevious(i, now)) {
+                // A staged ticket has no authority to display its new endpoint yet. Retire the
+                // expired old contribution and revisit this slot even if its final row was already sent.
+                remove(i);
+                capturePending = true;
+            }
         }
     }
+
+    Source sourceAt(int slot) { return cells[slot]; }
 
     public int publish(Ticket result, int y, int z, int sweep, long now, Upload upload) {
         return publish(result, y, z, sweep, now, cell -> true, upload);

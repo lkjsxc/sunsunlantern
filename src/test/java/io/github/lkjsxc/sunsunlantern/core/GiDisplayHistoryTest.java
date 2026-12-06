@@ -150,6 +150,60 @@ final class GiDisplayHistoryTest {
         assertFalse(publications.writeMask(mask.clear(), history));
     }
 
+    @Test void interruptedWarmTargetsCannotRenewTheOldVisibleSourcesDeadline() {
+        publish(1);
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        frame(60_000_000_000L);
+        publications.expire(time, history);
+        assertEquals(255, publications.validity(0), "a current source has no age limit");
+
+        publications.sourceChanged(time);
+        var abandoned = publications.solve(true);
+        history.begin(abandoned, true);
+        publish(abandoned, 0, 8);
+        frame(10_000_000_000L);
+        publications.sourceChanged(time);
+        var replacement = publications.solve(true);
+        history.begin(replacement, true);
+        publish(replacement, 0, 4);
+        assertEquals(1, value(20));
+        frame(9_999_999_999L);
+        publications.expire(time, history);
+        assertEquals(255, publications.validity(0));
+        assertEquals(2, history.progressCode(0));
+        frame(1);
+        publications.expire(time, history);
+        var mask = ByteBuffer.allocate(SIZE * SIZE * SIZE);
+        assertTrue(publications.writeMask(mask, history));
+        assertEquals(0, mask.get(0), "expired retained light becomes a pending receiver exactly at 20 seconds");
+        history.finish(abandoned);
+        history.finish(replacement);
+        assertFalse(history.transitioning());
+        var refresh = publications.solve(true);
+        assertNotSame(replacement, refresh, "the already submitted row needs fresh publication");
+        publish(refresh, 0, 4);
+        assertEquals(0, value(23), "the new display starts from coarse light");
+    }
+
+    @Test void releasedTargetCanReplaceAnExpiredPreviousSourceImmediately() {
+        publish(1);
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        publications.sourceChanged(time);
+        frame(19_999_999_999L);
+        var ticket = publications.solve(true);
+        history.begin(ticket, true);
+        publish(ticket, 0, 8);
+        history.finish(ticket);
+        publications.expire(time, history);
+        assertEquals(2, history.progressCode(0));
+        frame(1);
+        publications.expire(time, history);
+        assertEquals(255, publications.validity(0));
+        assertEquals(255, history.progressCode(0));
+        assertSame(ticket, publications.solve(true));
+        assertFalse(history.transitioning());
+    }
+
     @Test void quantizedMaskTracksHighRefreshAcrossClockWraps() {
         for (int i = 0; i < 11377; i++) frame(1_000_000_000);
         publish(1);
