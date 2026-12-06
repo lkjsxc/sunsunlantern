@@ -37,12 +37,13 @@ starting at one. A resumed sparse transfer retains the original packet number. R
 boundaries, so the draw's accepted sweep identifies the band within that packet. Equal-value copies
 leave no observable transition. The `rule` column identifies the receiver's route through REOPEN.
 The separate `observed_release` column checks its actual tick against the upload and completion clocks.
+When those clocks coincide, it records both.
 
 `series.tsv` puts the composed center, incoming endpoint and outgoing contribution on each draw.
 Its local indirect columns use unattenuated center luminance. The native `displayed_target_indirect_y`
 column includes spatial coverage. The old texel carries combined light. The reducer reports outgoing
 indirect when the predecessor contains no bounce or the fixture supplies zero primary. It otherwise
 leaves that field empty. Separate half-float rounding of the endpoint and its bounce layers can give
-small differences. `cells.tsv` reports the first positive composed center, its largest absolute step,
+small differences. `cells.tsv` uses `center_y`, which includes primary. It reports the first positive composed center, its largest absolute step,
 and the first draw that stays within 2% of its settled value. Onsets and peaks can occur on different
 clocks. Inspect the target sweep and compare the tail populations before interpreting a percentile.

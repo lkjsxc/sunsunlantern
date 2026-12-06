@@ -31,8 +31,8 @@ test("an early retarget follows its resumed upload and its largest displayed ste
 
 test("final-only receivers submitted on different draws start together at completion", () => {
   const w = 9.6 / 252;
-  const frames = [draw(-1), draw(0, 6), draw(1, 6), draw(2, -1, true), draw(3, -1, true), draw(4, -1, true)];
-  for (const upload of [0,1]) {
+  const frames = [draw(-1), draw(0, 6), draw(1, 6), draw(2, 6, true), draw(3, -1, true), draw(4, -1, true)];
+  for (const upload of [0,1,2]) {
     const samples = frames.map(f => {
       if (f.relative < upload) return at(0,0,1);
       if (f.relative < 3) return at(0,1,0);
@@ -40,7 +40,7 @@ test("final-only receivers submitted on different draws start together at comple
     });
     const {rows, result} = analyzeCell(cell, samples, frames);
     assert.deepEqual([rows[0].upload_draw, rows[0].first_possible_release_draw, rows[0].start_tick,
-      rows[0].observed_release, result.first_draw], [upload,2,41,"completion-tick",3]);
+      rows[0].observed_release, result.first_draw], [upload,2,41,upload === 2 ? "upload-and-completion-tick" : "completion-tick",3]);
   }
 });
 

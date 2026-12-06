@@ -90,8 +90,10 @@ export function analyzeCell(cell, samples, frames) {
     const uploadTick = f.tick + Number(f.phase > 0);
     let release = "unobserved";
     if (start !== null) {
-      if (start === uploadTick) release = "upload-tick";
-      else if (possible.some(draw => draw.complete)) release = "completion-tick";
+      const onCompletion = possible.some(draw => draw.complete);
+      if (start === uploadTick && onCompletion) release = "upload-and-completion-tick";
+      else if (start === uploadTick) release = "upload-tick";
+      else if (onCompletion) release = "completion-tick";
       else release = "delayed-tick";
     }
     return { x: cell.x, y: cell.y, z: cell.z, sweep: f.sweep, band_y: cell.y - f.domainY,
@@ -187,7 +189,10 @@ async function writeTrace(capture, event, selection, output) {
       const prior = cell.samples.at(-1);
       if (!prior) cell.historyWithoutBounce = sample.center === 0 && sample.target === 0;
       else if (retargeted(prior, sample) && sample.weight === 0) {
-        cell.historyWithoutBounce &&= prior.b1 === 0 && prior.b2 === 0;
+        // With zero incoming weight a black center certifies an empty outgoing
+        // contribution, even when a superseded packed target had nonzero bounce.
+        cell.historyWithoutBounce = sample.center === 0 ||
+          (cell.historyWithoutBounce && prior.b1 === 0 && prior.b2 === 0);
       }
       cell.samples.push(sample);
       const incoming = sample.weight * sample.target;
