@@ -282,6 +282,7 @@ stop at unknown geometry. Full traces 24 cosine-weighted directions up to 18
 blocks and advances six indirect sweeps with a 1.5 ms slice. Fast traces 12
 directions up to 12 blocks and advances four sweeps with a 0.75 ms slice. Every
 sweep reads the preceding sweep's radiance and skips rows without receivers.
+A primary scan that finds no receivers finishes after any retained rows have been cleared.
 Use `-Dsunsunlantern.giQuality=fast` or `full` to measure the GI tiers with
 other settings held fixed.
 

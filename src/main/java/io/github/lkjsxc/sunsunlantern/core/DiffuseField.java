@@ -376,6 +376,11 @@ public final class DiffuseField {
 
     private void finishSweep() {
         face = 0;
+        if (sweep == 0 && activeRows.isEmpty()) {
+            // An empty gather has no dependencies. Only retained row clears can still need a final upload.
+            sweep = finalRows.isEmpty() ? quality.finalSweep() + 1 : quality.finalSweep();
+            return;
+        }
         sweep++;
         if (sweep > 1) {
             var old = previousChanges;

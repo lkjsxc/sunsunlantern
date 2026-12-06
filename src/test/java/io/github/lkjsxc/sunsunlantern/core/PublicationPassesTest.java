@@ -25,7 +25,11 @@ final class PublicationPassesTest {
         while (!field.complete()) {
             int before = field.completedSweeps();
             List<Band> bands = passes == ALL ? field.advance(Long.MAX_VALUE) : field.advance(Long.MAX_VALUE, passes);
-            assertTrue(field.completedSweeps() <= before + 1, "yield at every sweep barrier");
+            if (field.completedSweeps() > before + 1) {
+                assertEquals(0, before);
+                // Only a scan with no exposed receiver may skip a gather barrier.
+                for (var band : bands) assertArrayEquals(new short[band.texels().length], band.texels());
+            }
             if (passes != ALL) assertTrue((long) bands.size() * size * 6 * 6 * 8 <= 60 * 1024);
             assertTrue(bands.size() <= (passes == ALL ? 8 : 6));
             for (var b : bands) {
@@ -101,16 +105,30 @@ final class PublicationPassesTest {
         }
     }
 
-    @Test void zeroBudgetProgressesWithoutSkippingOrRestartingASweep() {
+    @Test void newlyCapturedReceiversSolveNormallyAfterAnEmptySnapshot() {
+        for (var quality : Quality.values()) {
+            var scene = new Single();
+            scene.present = false;
+            var domain = new Domain(0, -3, -4, 5);
+            var field = new DiffuseField(scene, domain, VoxelTransportPacing.SUN, quality);
+            assertTrue(field.advance(Long.MAX_VALUE, COLD).isEmpty());
+            assertTrue(field.complete());
+            scene.present = true;
+            field.restart(scene, VoxelTransportPacing.SUN, DirtyRegions.all());
+            var arrived = complete(field, quality, COLD, domain.size());
+            assertEquals(Set.of(2 * domain.size() + 2), arrived.last.keySet());
+            assertTrue(field.incident(2, -1, -2, 1)[0] > 0);
+        }
+    }
+
+    @Test void zeroBudgetCompletesOneCellEmptySnapshot() {
         var scene = new Single();
         scene.present = false;
-        var field = new DiffuseField(scene, new Domain(0, 0, 0, 1), VoxelTransportPacing.SUN, Quality.FAST);
-        int advances = 0;
-        while (!field.complete() && advances++ < 20) {
-            int before = field.completedSweeps();
+        for (var quality : Quality.values()) {
+            var field = new DiffuseField(scene, new Domain(0, 0, 0, 1), VoxelTransportPacing.SUN, quality);
             assertTrue(field.advance(0, WARM).isEmpty());
-            assertTrue(field.completedSweeps() <= before + 1);
+            assertTrue(field.complete(), "a one-cell empty primary scan needs only one quantum");
+            assertEquals(quality.finalSweep() + 1, field.completedSweeps());
         }
-        assertTrue(field.complete());
     }
 }
