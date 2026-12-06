@@ -285,7 +285,14 @@ world-space, six-face cache. Directional daylight, diffuse sky
 and placed lights inject primary illumination into the same linear RGB field
 and share material, visibility and indirect transport. One bounded worker
 slice can run per render frame. Rays use conservative voxel visibility and
-stop at unknown geometry. Full gathers 24 ordinary donor directions up to 18 blocks and advances six
+stop at unknown geometry. A sun-facing face averages five fixed directional
+visibility samples, the center and four quarter turns. The worker casts at most
+one ray per step. A center ray can certify all five when the cells it traverses
+have identical optical occupancy across the tangential 3 × 3 neighborhood and
+the endpoint sky test agrees. Unknown exits and near-range-limit normal-plane
+contacts take all five samples. Geometry edits clear the worker's neighborhood
+cache. Any positive beam fraction uses the beam-lit visibility class, which
+preserves the face's own incident value at a partially shaded edge. Full gathers 24 ordinary donor directions up to 18 blocks and advances six
 indirect sweeps with a 1.5 ms slice. Fast gathers 12 ordinary directions up to 12
 blocks and advances four sweeps with a 0.75 ms slice. Nearby geometry has its own
 donor budgets, including 24 directions for a planar upward Fast face under cover.

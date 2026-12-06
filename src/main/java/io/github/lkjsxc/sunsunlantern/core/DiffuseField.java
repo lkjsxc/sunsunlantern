@@ -258,6 +258,7 @@ public final class DiffuseField {
             dependencies.bounds(domain);
         }
         dependencies.invalidate(dirty, epoch);
+        ray.primary.footprint.bind(scene, dirty.isEmpty());
         // A partial link batch is resumable if none of its observed sections
         // changed. Primary and Jacobi work are generation-specific.
         ray.dependencies = null;
@@ -879,7 +880,7 @@ public final class DiffuseField {
     /** Accounted cache storage, including sparse arrays and approximate object
      * headers with compressed references. Excludes transient returned bands. */
     public long bufferBytes() {
-        long base = 16L + (long) faceCount * 4 + dependencies.bufferBytes();
+        long base = 16L + (long) faceCount * 4 + dependencies.bufferBytes() + ray.primary.footprint.bufferBytes();
         if (rowOrder != null) base += 16L + (long) rowOrder.length * Integer.BYTES;
         base += (long) (activeRows.size() + activeFaces.size() + publishedRows.size() + finalRows.size() + primaryChanges.size()
             + previousChanges.size() + nextChanges.size()) / 8;

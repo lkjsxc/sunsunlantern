@@ -181,10 +181,18 @@ public final class VoxelTransport {
         }
     }
 
-    /** Resumable primary injection: one directional ray, then at most one point
+    /** Resumable primary injection: at most one directional ray or one point
      * source per step. Reference and runtime use identical arithmetic and ordering. */
     static final class Primary {
+        // Center plus a quarter-turn orbit. The projected positions on each
+        // tangent stratify the face into five equal-width intervals.
+        private static final double[] U = {0, -.4, -.2, .4, .2};
+        private static final double[] V = {0, .2, -.4, -.2, .4};
+        final SunFootprint footprint = new SunFootprint();
         private double px, py, pz;
+        private Sun sun;
+        private float beam, sky;
+        private int sample, visible;
         private int nx, ny, nz;
         private float red, green, blue;
         private boolean sunlit;
@@ -201,24 +209,54 @@ public final class VoxelTransport {
             ny = DY[normal];
             nz = DZ[normal];
             double cosine = nx * sun.x + ny * sun.y + nz * sun.z;
-            sunlit = sun.power > 0 && cosine > 0
-                && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY;
-            float solar = sunlit ? (float) cosine * sun.power : 0;
-            float sky = sun.skyPower * skyVisibility;
-            red = solar * sun.red + sky * sun.skyRed;
-            green = solar * sun.green + sky * sun.skyGreen;
-            blue = solar * sun.blue + sky * sun.skyBlue;
+            this.sun = sun;
+            beam = (float) cosine * sun.power;
+            sky = sun.skyPower * skyVisibility;
+            visible = 0;
+            sample = U.length;
+            if (sun.power > 0 && cosine > 0) {
+                footprint.begin(scene, normal);
+                // DDA admits side contacts within 1e-10 of a crossing. At the
+                // range limit, a translated lane can trigger that contact on
+                // the opposite side of the cutoff on the normal slab.
+                double endNormal = nx != 0 ? px + 56 * sun.x : ny != 0 ? py + 56 * sun.y : pz + 56 * sun.z;
+                boolean certify = ray.dependencies == null
+                    && Math.abs(endNormal - Math.rint(endNormal)) > 1e-8 + 4 * Math.ulp(endNormal);
+                boolean center = ray.cast(certify ? footprint : scene, px, py, pz,
+                    sun.x, sun.y, sun.z, 56, true) == SKY;
+                if (certify && footprint.uniform) visible = center ? U.length : 0;
+                else {
+                    visible = center ? 1 : 0;
+                    sample = 1;
+                }
+            }
+            if (sample == U.length) finishSun();
             lights = scene.emitters((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz));
             this.held = held;
             emitter = heldEmitter = 0;
         }
 
-        boolean complete() { return emitter == lights.size() && heldEmitter == held.size(); }
+        private void finishSun() {
+            sunlit = visible != 0;
+            float solar = visible == 0 ? 0 : visible == U.length ? beam : beam * ((float) visible / U.length);
+            red = solar * sun.red + sky * sun.skyRed;
+            green = solar * sun.green + sky * sun.skyGreen;
+            blue = solar * sun.blue + sky * sun.skyBlue;
+        }
+
+        boolean complete() { return sample == U.length && emitter == lights.size() && heldEmitter == held.size(); }
 
         boolean sunlit() { return sunlit; }
 
         void step(Scene scene, Ray ray) {
-            if (emitter < lights.size()) {
+            if (sample < U.length) {
+                double u = U[sample], v = V[sample];
+                double x = px + (nx == 0 ? u : 0);
+                double y = py + (ny != 0 ? 0 : nx != 0 ? u : v);
+                double z = pz + (nz == 0 ? v : 0);
+                if (ray.cast(scene, x, y, z, sun.x, sun.y, sun.z, 56, true) == SKY) visible++;
+                if (++sample == U.length) finishSun();
+            } else if (emitter < lights.size()) {
                 Emitter light = lights.get(emitter++);
                 inject(scene, ray, light.x, light.y, light.z, light.red, light.green, light.blue, 144);
             } else {
