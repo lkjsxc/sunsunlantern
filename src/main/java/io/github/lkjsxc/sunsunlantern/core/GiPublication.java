@@ -140,6 +140,11 @@ public final class GiPublication {
     public void expire(long now) { expire(now, null); }
 
     public void expire(long now, GiDisplayHistory history) {
+        // Supersession times are monotonic. Scan only on the first render at or after a deadline.
+        if (retiring.isEmpty() || !retiring.getFirst().expired(now)) return;
+        do {
+            retiring.removeFirst();
+        } while (!retiring.isEmpty() && retiring.getFirst().expired(now));
         boolean checkPrevious = history != null && history.transitioning();
         for (int i = 0; i < cells.length; i++) {
             if (cells[i] == null) continue;
