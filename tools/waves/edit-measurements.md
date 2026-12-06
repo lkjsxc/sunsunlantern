@@ -22,3 +22,27 @@ A cell is unaffected when its absolute endpoint change is under 1% of its pre-ed
 For a closure or source removal, `closed_first_black` checks every registered closed receiver on the first confirmed atlas sample. The stable-black delay also checks all subsequent atlas frames for renewed light. Use the integration harness's `verify-capture.py CAPTURE FIXTURE VIEW` alongside this reducer. Its `registered-rgb.tsv` gives plant/floor pixel counts and per-channel maxima before, at the first completed render and later. Its `first-render-atlas.tsv` pairs that render with exactly one atlas sample after confirmation. Check that the registered primary pixels started lit and then reached exact RGB 0/0/0, while the controls retained light. A missing atlas value cannot certify a dark rendered pixel.
 
 Keep counters from the packed texture writer paired by event, host and tier. Worker time counts received slices once. The integration no-edit window records idle rendering. The edit window includes proof screenshots, so software frame comparisons share that observation overhead only across the matched edit replays. The Phase 1 changes touch offline tools only. For recorder-off identity, compare decoded pixels of registered, settled open, closed and sealed captures of the original and candidate jars with the same camera and exposure.
+
+### Tracing a dark receiver through restoration
+
+Run `node tools/waves/release-trace.mjs CAPTURE EVENT INDIRECT_CELLS_TSV NEW_OUTPUT` on a registered
+dark-to-positive restoration. Use the same world-coordinate affected-cell selection in each take.
+The capture must include one pre-edit draw, a render-observed event, and a settled marker. An optional
+`restored_primary_y` column in the selection supplies an independently measured primary term at the
+upward face. That value must apply throughout the solve.
+
+The reducer joins each observable transition to its worker packet, domain-local band row, accepted draw
+and display start tick. Draw zero first observes the edit. The packet number counts worker receipts
+starting at one. A resumed sparse transfer retains the original packet number. REOPEN yields at sweep
+boundaries, so the draw's accepted sweep identifies the band within that packet. Equal-value copies
+leave no observable transition. The `rule` column identifies the receiver's route through REOPEN.
+The separate `observed_release` column checks its actual tick against the upload and completion clocks.
+
+`series.tsv` puts the composed center, incoming endpoint and outgoing contribution on each draw.
+Its local indirect columns use unattenuated center luminance. The native `displayed_target_indirect_y`
+column includes spatial coverage. The old texel carries combined light. The reducer reports outgoing
+indirect when the predecessor contains no bounce or the fixture supplies zero primary. It otherwise
+leaves that field empty. Separate half-float rounding of the endpoint and its bounce layers can give
+small differences. `cells.tsv` reports the first positive composed center, its largest absolute step,
+and the first draw that stays within 2% of its settled value. Onsets and peaks can occur on different
+clocks. Inspect the target sweep and compare the tail populations before interpreting a percentile.
