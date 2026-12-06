@@ -67,8 +67,8 @@ public final class GiTerrain extends RenderPipeline {
     private static final Map<Long, GiScene.CapturedHeight> CAPTURED_COLUMNS = new HashMap<>();
     private static final String QUALITY_OVERRIDE = System.getProperty("sunsunlantern.giQuality", "");
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
-    private static final Map<RenderPipeline, GiTerrain> VARIANTS = new IdentityHashMap<>();
-    private static final Map<RenderPipeline, GiTerrain> TINT_VARIANTS = new IdentityHashMap<>();
+    private static final Map<RenderPipeline, Variants> VARIANTS = new IdentityHashMap<>();
+    private static final Map<RenderPipeline, Variants> TINT_VARIANTS = new IdentityHashMap<>();
     private static final BindGroupLayout LAYOUT = BindGroupLayout.builder()
         .withUniform("LanternGi", UniformType.UNIFORM_BUFFER)
         .withUniform("LanternRadiance", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -113,10 +113,18 @@ public final class GiTerrain extends RenderPipeline {
     private record Update(ClientLevel world, Ticket ticket, DiffuseField field, GiScene snapshot, Quality quality,
                           List<DiffuseField.Band> bands, long elapsedNs, long rebuilds, int sweeps) {}
 
-    private GiTerrain(RenderPipeline original, Identifier shader) {
-        super(Identifier.fromNamespaceAndPath("sunsunlantern", "gi/" + original.getLocation().getNamespace()
+    private record Variants(GiTerrain changing, GiTerrain settled) {
+        Variants(RenderPipeline original, Identifier shader) {
+            this(new GiTerrain(original, shader, false), new GiTerrain(original, shader, true));
+        }
+    }
+
+    private GiTerrain(RenderPipeline original, Identifier shader, boolean settled) {
+        super(Identifier.fromNamespaceAndPath("sunsunlantern", "gi/" + shader.getPath()
+                + (settled ? "/settled/" : "/changing/") + original.getLocation().getNamespace()
                 + "/" + original.getLocation().getPath()),
-            Map.of(ShaderType.VERTEX, shader, ShaderType.FRAGMENT, shader), original.getShaderDefines().withOverrides(DiffuseShaderDefines.LIGHT),
+            Map.of(ShaderType.VERTEX, shader, ShaderType.FRAGMENT, shader),
+            original.getShaderDefines().withOverrides(settled ? DiffuseShaderDefines.SETTLED : DiffuseShaderDefines.LIGHT),
             layouts(original), original.getColorTargetStates().toArray(ColorTargetState[]::new),
             original.getDepthStencilState(), original.getPolygonMode(), original.isCull(),
             original.getVertexFormatBindings().toArray(VertexFormat[]::new), original.getPrimitiveTopology(),
@@ -133,9 +141,10 @@ public final class GiTerrain extends RenderPipeline {
         // The saved setting can change after these variants are registered.
         for (var original : List.of(RenderPipelines.SOLID_TERRAIN, RenderPipelines.SOLID_TERRAIN_MULTIDRAW,
             RenderPipelines.CUTOUT_TERRAIN, RenderPipelines.CUTOUT_TERRAIN_MULTIDRAW)) {
-            var variant = new GiTerrain(original, STOCK);
-            VARIANTS.put(original, variant);
-            register.accept(variant);
+            var pair = new Variants(original, STOCK);
+            VARIANTS.put(original, pair);
+            register.accept(pair.changing());
+            register.accept(pair.settled());
         }
     }
 
@@ -173,14 +182,14 @@ public final class GiTerrain extends RenderPipeline {
     public static boolean bind(RenderPass pass, RenderPipeline original, Identifier shader) {
         if (frame == null || original == null || !DiffuseShaderDefines.sdrTarget(original)) return false;
         var variants = shader.equals(SODIUM_TINT) ? TINT_VARIANTS : VARIANTS;
-        var variant = variants.get(original);
-        if (variant == null) {
+        var pair = variants.get(original);
+        if (pair == null) {
             if (shader.equals(STOCK) || !WaterPipelines.SODIUM_SOURCE.equals(original.getShaders().get(ShaderType.VERTEX))
                 || !WaterPipelines.SODIUM_SOURCE.equals(original.getShaders().get(ShaderType.FRAGMENT))) return false;
-            variant = new GiTerrain(original, shader);
-            variants.put(original, variant);
+            pair = new Variants(original, shader);
+            variants.put(original, pair);
         }
-        var compiled = RenderSystem.getCompiledPipelineNullable(variant);
+        var compiled = RenderSystem.getCompiledPipelineNullable(history.transitioning() ? pair.changing() : pair.settled());
         if (compiled == null) return false;
         bound = true;
         if (!loggedPipeline) {
@@ -358,6 +367,7 @@ public final class GiTerrain extends RenderPipeline {
                         PUBLICATION.finishPrimary(update.ticket, now);
                     }
                     complete = solver.complete();
+                    if (complete && PUBLICATION.fresh(update.ticket, now)) history.finish(update.ticket);
                     if (trace != null) trace.uploadNs = System.nanoTime() - uploadStart;
                     if (complete) METER.complete(meterCohort);
                     if (TIMING) {
@@ -416,7 +426,7 @@ public final class GiTerrain extends RenderPipeline {
         try (var stack = MemoryStack.stackPush()) {
             var bytes = stack.malloc(32 + CelestialUniforms.PRIMARY_BYTES);
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
-                .putFloat((float) (camera.pos.z - domain.z())).putFloat(history.shaderClock());
+                .putFloat((float) (camera.pos.z - domain.z())).putFloat(0);
             int atlasOrigin = (domain.x() & 31) | (domain.y() & 31) << 5 | (domain.z() & 31) << 10;
             bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(atlasOrigin).putInt(skylitCamera ? 1 : 0);
             CelestialUniforms.primary(bytes, ViewCelestial.state(), ViewCelestial.gain());
@@ -432,6 +442,7 @@ public final class GiTerrain extends RenderPipeline {
         var priorTicket = solverTicket;
         if (priorTicket != ticket) {
             workerPasses = PUBLICATION.needsEarlyLight() ? PublicationPasses.COLD : PublicationPasses.WARM;
+            history.begin(ticket, workerPasses == PublicationPasses.WARM);
             complete = false;
             revokeMeter();
             captured.rememberColumns(CAPTURED_COLUMNS);

@@ -296,16 +296,18 @@ copy. Camera rotation needs no transport work.
 
 Sun and rain updates coalesce while a compatible solve completes. An empty
 publication or a newly added emitter can show primary and early indirect results.
-A warm source update or overlapping recenter publishes the final target for each
-row. The worker computes every Jacobi order and skips encoding intermediate
-targets that the renderer would immediately replace. Bit-reversed traversal
-distributes partial updates over the domain without changing their final values.
+A warm source update or overlapping recenter stages final rows while the old
+light remains visible. After the last accepted upload for that solve, all changed
+cells begin their transition together. A superseded batch stays at its old
+appearance until a current result confirms or replaces it. The worker computes
+the nonempty Jacobi orders and skips encoding intermediate warm targets.
+Bit-reversed traversal distributes early cold updates across the domain.
 
 A sixth RGBA16F texel per face stores the previous displayed incident color and
 its local coverage. When a target changes during a transition, the render thread
 takes the current blended color and coverage as the new starting point. The
-shader mixes toward the accepted target at 0.54 of the transition per second,
-with a maximum of 0.09 per frame after a stall. The old and new sky visibility
+render clock advances at 0.54 of the transition per second with a 0.09 per-frame
+limit after a stall. The shader reads the blend weight quantized to 253 intervals. The old and new sky visibility
 determine which neighbor contributions can cross a face edge as the change
 progresses. An unseen receiver can fade from coarse lighting. A revoked receiver
 starts from confirmed black. Removal of the sole emitter or an occluding edit
@@ -315,8 +317,10 @@ The toroidal atlas grows from 7.5 to 9 MiB. A row is 9,216 bytes and at most six
 rows (55,296 bytes) plus a single 32 KiB validity mask may be submitted per
 frame. Recenter retains overlapping world slots without a radiance texture copy.
 The render thread retains two four-component half-float endpoints, previous
-visibility and a transition clock for each active slot. The R8 validity value
-also identifies transitions, so a settled draw can skip history sampling.
+visibility and a transition clock for each active slot. The R8 mask holds pending
+(0), revoked (1), in-progress (2–254) or settled (255) state. Progress, staging,
+completion and revocation share one mask upload per frame. A settled pipeline
+omits the history texture reads from both the receiver and its neighbors.
 Frame intervals, first visible indirect, completion of worker sweeps, and the
 time at which a displayed transition settles are separate measurements.
 

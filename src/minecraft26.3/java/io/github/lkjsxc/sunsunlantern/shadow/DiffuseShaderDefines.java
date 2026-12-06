@@ -14,6 +14,10 @@ public final class DiffuseShaderDefines {
         .define("LANTERN_FAR_RADIUS", FarOptics.FAR_RADIUS)
         .build();
 
+    /** Omit the complete transition branch, including previous-face fetches, on settled draws. */
+    public static final ShaderDefines SETTLED = LIGHT.withOverrides(
+        ShaderDefines.builder().define("LANTERN_GI_SETTLED").build());
+
     /** The manual OETF must never write into an sRGB or scene-linear HDR target. */
     public static boolean sdrTarget(RenderPipeline pipeline) {
         var targets = pipeline.getColorTargetStates();

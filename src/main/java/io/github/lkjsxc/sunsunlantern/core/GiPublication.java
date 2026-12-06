@@ -195,8 +195,11 @@ public final class GiPublication {
         boolean fadeChanged = history != null && history.takeMaskChange();
         if (!maskDirty && !fadeChanged) return false;
         for (int i = 0; i < cells.length; i++) {
-            if (cells[i] != null) pixels.put((byte) (history != null && history.fading(i) ? 128 : 255));
-            else pixels.put((byte) (revoked.get(i) ? 127 : 0));
+            if (cells[i] != null) pixels.put((byte) (history == null ? 255 : history.progressCode(i)));
+            else {
+                if (history != null) history.forget(i);
+                pixels.put((byte) (revoked.get(i) ? 1 : 0));
+            }
         }
         pixels.flip();
         maskDirty = false;

@@ -22,13 +22,17 @@ final class GiDisplayHistoryTest {
         history.frame(time);
     }
 
-    private void publish(float red) {
+    private void publish(float red) { publish(publications.solve(true), 0, red); }
+
+    private void publish(GiPublication.Ticket ticket, int z, float red) {
         short[] values = new short[SIZE * 6 * DiffuseField.LAYERS * 4];
-        values[0] = Float.floatToFloat16(red);
-        values[3] = Float.floatToFloat16(1);
-        var band = new DiffuseField.Band(0, 0, 1, values);
-        var ticket = publications.solve(true);
-        publications.publish(ticket, 0, 0, 1, time, (offset, x, y, width) -> {
+        for (int x = 0; x < SIZE; x++) {
+            int face = x * 6 * DiffuseField.LAYERS * 4;
+            values[face] = Float.floatToFloat16(red);
+            values[face + 3] = Float.floatToFloat16(1);
+        }
+        var band = new DiffuseField.Band(0, z, 1, values);
+        publications.publish(ticket, 0, z, 1, time, (offset, x, y, width) -> {
             packed = ShortBuffer.allocate(width * 6 * GiDisplayHistory.LAYERS * 4);
             history.pack(band, offset, y * SIZE + x, width, publications, packed);
             packed.flip();
@@ -39,8 +43,7 @@ final class GiDisplayHistoryTest {
 
     private float value(int word) { return Float.float16ToFloat(packed.get(word)); }
     private float weight() {
-        float age = history.shaderClock() - value(11) - value(15);
-        return Math.clamp(age < -512 ? age + 1024 : age, 0, 1);
+        return (history.progressCode(0) - 2) / 253f;
     }
 
     @Test void restartFromDisplayedContributionAndPreserveCameraFallbackWeight() {
@@ -79,7 +82,7 @@ final class GiDisplayHistoryTest {
         publish(1);
         mask.clear();
         assertTrue(publications.writeMask(mask, history));
-        assertEquals(128, Byte.toUnsignedInt(mask.get(0)));
+        assertEquals(2, Byte.toUnsignedInt(mask.get(0)));
         for (int i = 0; i < 14; i++) frame(200_000_000);
         mask.clear();
         assertTrue(publications.writeMask(mask, history));
@@ -87,7 +90,67 @@ final class GiDisplayHistoryTest {
         assertFalse(publications.writeMask(mask, history));
     }
 
-    @Test void wrappedClockAdvancesContinuouslyAtHighAndLowFrameRates() {
+    @Test void warmRowsShareAStartAndSupersededSubmissionsStayHidden() {
+        var original = publications.solve(false);
+        publish(original, 0, 1);
+        publish(original, 1, 1);
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        assertFalse(history.transitioning());
+        publications.sourceChanged(time);
+        var superseded = publications.solve(true);
+        history.begin(superseded, true);
+        publish(superseded, 0, 8);
+        assertEquals(1, value(20), "staged target retains the old incident");
+        frame(200_000_000);
+        assertEquals(2, history.progressCode(0));
+        assertEquals(255, history.progressCode(SIZE));
+        publications.sourceChanged(time);
+        var replacement = publications.solve(true);
+        history.begin(replacement, true);
+        history.finish(superseded);
+        frame(200_000_000);
+        assertEquals(2, history.progressCode(0));
+        publish(replacement, 1, 4);
+        publish(replacement, 0, 8); // same target as the superseded batch; it must be enrolled again
+        for (int i = 0; i < 3; i++) frame(200_000_000);
+        assertEquals(2, history.progressCode(0));
+        assertEquals(2, history.progressCode(SIZE));
+        history.finish(replacement);
+        frame(100_000_000);
+        assertEquals(16, history.progressCode(0));
+        assertEquals(16, history.progressCode(SIZE));
+        var mask = ByteBuffer.allocate(SIZE*SIZE*SIZE);
+        assertTrue(publications.writeMask(mask, history));
+        assertEquals(16, Byte.toUnsignedInt(mask.get(0)));
+        assertEquals(0, mask.get(SIZE*SIZE));
+        assertFalse(publications.writeMask(mask.clear(), history));
+    }
+
+    @Test void aRecenterDropsUncoveredSlotsAndRevocationMasksStagedTargets() {
+        publish(2);
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        publications.domain(new VoxelTransport.Domain(1, 0, 0, SIZE));
+        var moved = publications.solve(false);
+        history.begin(moved, true);
+        var mask = ByteBuffer.allocate(SIZE*SIZE*SIZE);
+        assertTrue(publications.writeMask(mask, history));
+        assertEquals(0, mask.get(0), "new world x=2 aliases the retired row's slot");
+        assertEquals(255, Byte.toUnsignedInt(mask.get(1)));
+        publish(moved, 0, 5);
+        assertEquals(0, value(23), "new receiver stays on coarse light while staged");
+        assertEquals(2, history.progressCode(0));
+        assertEquals(2, history.progressCode(1));
+        publications.invalidate(true);
+        assertTrue(publications.writeMask(mask.clear(), history));
+        assertEquals(1, mask.get(0));
+        assertEquals(1, mask.get(1));
+        assertFalse(history.transitioning());
+        history.finish(moved);
+        frame(200_000_000);
+        assertFalse(publications.writeMask(mask.clear(), history));
+    }
+
+    @Test void quantizedMaskTracksHighRefreshAcrossClockWraps() {
         for (int i = 0; i < 11377; i++) frame(1_000_000_000);
         publish(1);
         float last = weight();
@@ -95,7 +158,8 @@ final class GiDisplayHistoryTest {
             frame(8_000_000);
             float current = weight();
             assertTrue(current >= last);
-            assertTrue(current - last < .6f * .008f);
+            assertEquals((i+1) * .54f * .008f, current, 0.5f/253 + .00001f);
+            assertTrue(current - last <= .54f * .008f + 1f/253);
             last = current;
         }
         assertTrue(history.shaderClock() < 1, "crossed 1024-unit wrap");

@@ -27,29 +27,32 @@ bool lanternGiContains(ivec3 cell, int size) {
 // A source/visibility ticket has already admitted the target. The sixth texel
 // carries the previous local contribution. A missing receiver used coarse light,
 // while a revoked receiver was black before any replacement could be drawn.
-float lanternProgress(ivec2 texel) {
-    float start = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a
-        + texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a;
-    float age = GiCameraInDomain.w - start;
-    return clamp(age < -512.0 ? age + 1024.0 : age, 0.0, 1.0);
+#ifndef LANTERN_GI_SETTLED
+float lanternProgress(float validity) {
+    return clamp((validity * 255.0 - 2.0) / 253.0, 0.0, 1.0);
 }
+#endif
 
 vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility) {
     if (!lanternGiContains(cell, size)) return vec4(0.0);
     ivec3 slot = lanternGiSlot(cell, size);
     int row = slot.y * size + slot.z;
     float validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
-    if (validity < 0.5) return vec4(0.0);
+    if (validity < 1.5 / 255.0) return vec4(0.0);
     ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
     vec4 target = texelFetch(LanternRadiance, texel, 0);
     float eligible = float(target.a == visibility && any(notEqual(target.rgb, vec3(0.0))));
+#ifdef LANTERN_GI_SETTLED
+    return vec4(target.rgb, eligible);
+#else
     if (validity == 1.0) return vec4(target.rgb, eligible);
-    float t = lanternProgress(texel);
+    float t = lanternProgress(validity);
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
     float a = oldVisibility == visibility && any(notEqual(prior.rgb, vec3(0.0))) ? (1.0 - t) * prior.a : 0.0;
     float b = t * eligible;
     return a + b > 0.0 ? vec4((a * prior.rgb + b * target.rgb) / (a + b), a + b) : vec4(0.0);
+#endif
 }
 
 vec3 lanternGiInterpolate(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int face, int size) {
@@ -102,13 +105,13 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         ivec3 slot = lanternGiSlot(cell, size);
         int row = slot.y * size + slot.z;
         validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
-        if (validity > 0.0 && validity < 0.5) {
+        if (validity > 0.0 && validity < 1.5 / 255.0) {
             // An edit can leave a brightly lit mesh until its light update arrives.
             coverage = 1.0;
             return vec3(0.0);
         }
         texel = ivec2(6 * (6 * slot.x + face), row);
-        incident = validity >= 0.5 ? texelFetch(LanternRadiance, texel, 0) : vec4(0.0);
+        incident = validity >= 1.5 / 255.0 ? texelFetch(LanternRadiance, texel, 0) : vec4(0.0);
         if (incident.a >= 1.0) break;
         if (!crossed || depth == 1) return vec3(0.0);
         cell.y--;
@@ -122,9 +125,8 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         vec3 facing = 0.35 + 0.35 * axis + 0.10 * normal;
         return float(incident.a >= 1.0) * facing * (1.0 - smoothstep(0.0, float(size), length(lanternGiPosition)));
     }
-    vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
-    vec3 reflectance = giToLinear(albedo);
-    if (GiOptions.y == 1) return giToDisplay(reflectance * texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb + emitted);
+    if (GiOptions.y == 1) return giToDisplay(giToLinear(albedo) * texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb
+        + texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb);
     if (GiOptions.y == 2) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb);
     if (GiOptions.y == 3) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).rgb);
     if (GiOptions.y == 4) return giToDisplay(texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).rgb);
@@ -138,10 +140,17 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 distanceToEye = abs(lanternGiPosition);
     float radius = max(distanceToEye.x, max(distanceToEye.y, distanceToEye.z));
     coverage *= 1.0 - smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius);
+    // The revocation check above still owns newly closed geometry, even outside the handoff radius.
+    if (coverage == 0.0) return vec3(0.0);
+    vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
+    vec3 reflectance = giToLinear(albedo);
+#ifdef LANTERN_GI_SETTLED
+    return reflectance * lanternGiInterpolate(incident, world, axis, cell, face, size) + emitted;
+#else
     if (validity == 1.0) {
         return reflectance * lanternGiInterpolate(incident, world, axis, cell, face, size) + emitted;
     }
-    float t = lanternProgress(texel);
+    float t = lanternProgress(validity);
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
     float a = (1.0 - t) * prior.a;
     float k = a + t;
@@ -158,4 +167,5 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         result = (a * before + t * after) / max(k, 0.000001);
     }
     return reflectance * result + emitted;
+#endif
 }

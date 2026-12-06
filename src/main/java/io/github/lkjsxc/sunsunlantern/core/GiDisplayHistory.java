@@ -9,7 +9,9 @@ public final class GiDisplayHistory {
     private static final int FACES = 6, WORDS = DiffuseField.LAYERS * 4;
     private final short[] target, previous, previousVisibility;
     private final double[] started;
-    private final BitSet fading = new BitSet();
+    private final BitSet fading = new BitSet(), held = new BitSet(), batch = new BitSet();
+    private final byte[] progress;
+    private GiPublication.Ticket warm;
     private boolean maskChanged;
     private long lastTime;
     private boolean ticking;
@@ -18,6 +20,7 @@ public final class GiDisplayHistory {
     public GiDisplayHistory(int size) {
         int slots = Math.multiplyExact(size, Math.multiplyExact(size, size));
         started = new double[slots];
+        progress = new byte[slots];
         previous = new short[slots * FACES * 4];
         target = new short[previous.length];
         previousVisibility = new short[slots * FACES];
@@ -29,15 +32,50 @@ public final class GiDisplayHistory {
         lastTime = now;
         ticking = true;
         for (int i = fading.nextSetBit(0); i >= 0; i = fading.nextSetBit(i + 1)) {
-            if (clock - started[i] >= 1) {
-                fading.clear(i);
-                maskChanged = true;
-            }
+            if (held.get(i)) continue;
+            int code = 2 + (int) Math.round(253 * Math.clamp(clock - started[i], 0, 1));
+            setProgress(i, code);
+            if (code == 255) fading.clear(i);
         }
     }
 
     public float shaderClock() { return (float) (clock % 1024); }
     public boolean fading(int slot) { return fading.get(slot); }
+    public boolean transitioning() { return !fading.isEmpty(); }
+
+    void forget(int slot) {
+        if (!fading.get(slot)) return;
+        fading.clear(slot);
+        held.clear(slot);
+        batch.clear(slot);
+    }
+
+    /** R8 encodes both publication status and the blend presented on this frame. */
+    public int progressCode(int slot) { return fading.get(slot) ? Byte.toUnsignedInt(progress[slot]) : 255; }
+
+    private void setProgress(int slot, int code) {
+        if (Byte.toUnsignedInt(progress[slot]) != code) {
+            progress[slot] = (byte) code;
+            maskChanged = true;
+        }
+    }
+
+    /** A superseded batch stays frozen at its prior appearance until a newer accepted band replaces it. */
+    public void begin(GiPublication.Ticket ticket, boolean stageFinal) {
+        warm = stageFinal ? ticket : null;
+        batch.clear();
+    }
+
+    /** Commit only after the accepted final ranges have been submitted for this exact ticket. */
+    public void finish(GiPublication.Ticket ticket) {
+        if (warm == null || warm != ticket) return;
+        for (int slot = batch.nextSetBit(0); slot >= 0; slot = batch.nextSetBit(slot + 1)) {
+            held.clear(slot);
+            started[slot] = clock;
+        }
+        batch.clear();
+        warm = null;
+    }
 
     public boolean takeMaskChange() {
         boolean changed = maskChanged;
@@ -54,17 +92,25 @@ public final class GiDisplayHistory {
             int base = slot * FACES * 4;
             short[] data = band.texels();
             int state = publication.validity(slot);
-            if (state != 255 || changed(data, input, base)) retarget(slot, data, input, base, state);
-            int whole = (int) (started[slot] % 1024);
-            short startWhole = Float.floatToFloat16(whole);
-            short startFraction = Float.floatToFloat16((float) (started[slot] - Math.floor(started[slot])));
+            if (state != 255 || changed(data, input, base)) {
+                retarget(slot, data, input, base, state);
+                if (warm != null && fading.get(slot)) {
+                    held.set(slot);
+                    batch.set(slot);
+                }
+            } else if (held.get(slot)) {
+                // The new solve confirms the same target as a canceled earlier submission.
+                if (warm != null) batch.set(slot);
+                else {
+                    held.clear(slot);
+                    started[slot] = clock;
+                }
+            }
             for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
                 int pos = out.position();
                 out.put(data, input, WORDS);
                 // These debug-layer alpha components are unused by the shader and by emitted light.
                 out.put(pos + 7, previousVisibility[base / 4]);
-                out.put(pos + 11, startWhole);
-                out.put(pos + 15, startFraction);
                 out.put(previous, base, 4);
             }
         }
@@ -79,7 +125,8 @@ public final class GiDisplayHistory {
 
     private void retarget(int slot, short[] data, int input, int base, int state) {
         boolean wasFading = fading.get(slot);
-        float w = wasFading ? (float) Math.clamp(clock - started[slot], 0, 1) : 1;
+        // Reconstruct exactly the last quantized blend sent to the shader, including a frozen warm target.
+        float w = (progressCode(slot) - 2) / 253f;
         boolean transition = false;
         for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
             boolean known = state == 255 && target[base + 3] != 0;
@@ -101,11 +148,14 @@ public final class GiDisplayHistory {
                 previousVisibility[base/4] = target[base+3];
             }
             previous[base+3] = Float.floatToFloat16(coverage);
-            if (data[input+3] != 0 && coverage < 1) transition = true;
+            boolean lit = (target[base] | target[base+1] | target[base+2]) != 0;
+            if (data[input+3] != 0 && (coverage < 1 || lit && previousVisibility[base/4] != data[input+3])) transition = true;
             target[base+3] = data[input+3];
         }
         started[slot] = clock;
+        held.clear(slot);
+        batch.clear(slot);
         fading.set(slot, transition);
-        if (wasFading != transition) maskChanged = true;
+        setProgress(slot, transition ? 2 : 255);
     }
 }

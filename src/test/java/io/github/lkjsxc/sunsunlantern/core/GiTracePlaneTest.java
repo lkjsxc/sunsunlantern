@@ -14,12 +14,12 @@ final class GiTracePlaneTest {
     private final byte[] mask = new byte[SIZE * SIZE];
     private Domain domain = new Domain(-2, -2, -2, SIZE);
 
-    private void upload(int x, int z, float visibility, float target, float previous, float oldCoverage, float start) {
-        upload(x, z, visibility, target, previous, oldCoverage, start, visibility);
+    private void upload(int x, int z, float visibility, float target, float previous, float oldCoverage) {
+        upload(x, z, visibility, target, previous, oldCoverage, visibility);
     }
 
     private void upload(int x, int z, float visibility, float target, float previous, float oldCoverage,
-                        float start, float oldVisibility) {
+                        float oldVisibility) {
         var staging = ShortBuffer.allocate(7 + 6 * WORDS);
         staging.position(7);
         int face = staging.position() + WORDS;
@@ -31,8 +31,6 @@ final class GiTracePlaneTest {
         }
         staging.put(face + 3, Float.floatToFloat16(visibility));
         staging.put(face + 7, Float.floatToFloat16(oldVisibility));
-        staging.put(face + 11, Float.floatToFloat16((float)Math.floor(start)));
-        staging.put(face + 15, Float.floatToFloat16(start - (float)Math.floor(start)));
         staging.put(face + 23, Float.floatToFloat16(oldCoverage));
         int row = (SIZE - 1) * SIZE + Math.floorMod(z, SIZE);
         var saved = plane.capture(staging, row, 1);
@@ -47,106 +45,122 @@ final class GiTracePlaneTest {
         plane.maskSlice(mask);
     }
 
-    private GiTracePlane.Sample at(int x, int z, float clock) {
-        return plane.sample(domain, x, z, -0.5, 0, -0.5, clock);
+    private GiTracePlane.Sample at(int x, int z) {
+        return plane.sample(domain, x, z, -0.5, 0, -0.5);
     }
 
     @Test void onlySubmittedRowsAndValidityAreVisibleAcrossWrappedWorldSlots() {
-        assertEquals(State.pending, at(-2, -1, 0).state());
-        assertTrue(Float.isNaN(at(-2, -1, 0).centerY()));
-        upload(-1, -1, 3, 2, 0, 0, 0);
+        assertEquals(State.pending, at(-2, -1).state());
+        assertTrue(Float.isNaN(at(-2, -1).centerY()));
+        upload(-1, -1, 3, 2, 0, 0);
         var full = ByteBuffer.allocate(SIZE * SIZE * SIZE);
         int slot = (SIZE - 1) * SIZE * SIZE + (SIZE - 1) * SIZE + SIZE - 1;
         full.put(slot, (byte)255);
         plane.mask(full);
         assertEquals(0, full.position());
-        assertEquals(2, at(-1, -1, 10).centerY());
-        assertEquals(0.5f, at(-1, -1, 10).bounce1Y());
+        assertEquals(2, at(-1, -1).centerY());
+        assertEquals(0.5f, at(-1, -1).bounce1Y());
         domain = new Domain(-1, -2, -2, SIZE);
-        assertEquals(State.outside, at(-2, -1, 10).state());
-        assertEquals(2, at(-1, -1, 10).red());
-        assertEquals(State.pending, at(2, -1, 10).state());
-        valid(-1, -1, 127);
-        assertEquals(State.revoked, at(-1, -1, 10).state());
-        assertEquals(0, at(-1, -1, 10).centerY());
-        assertEquals(1, at(-1, -1, 10).coverage());
+        assertEquals(State.outside, at(-2, -1).state());
+        assertEquals(2, at(-1, -1).red());
+        assertEquals(State.pending, at(2, -1).state());
+        valid(-1, -1, 1);
+        assertEquals(State.revoked, at(-1, -1).state());
+        assertEquals(0, at(-1, -1).centerY());
+        assertEquals(1, at(-1, -1).coverage());
     }
 
-    @Test void distinguishesPackedTargetFromDisplayedLightAcrossClockWrapAndRevocation() {
-        upload(-1, -1, 3, 4, 2, 0.5f, 1023.75f);
+    @Test void distinguishesStagedTargetFromDisplayedLightThroughSubmittedMaskChanges() {
+        upload(-1, -1, 3, 4, 2, 0.5f);
         valid(-1, -1, 128);
-        var midpoint = at(-1, -1, 0.25f);
-        assertEquals(0.5, midpoint.transitionWeight());
-        assertEquals(0.75, midpoint.transitionCoverage());
+        float w = 126 / 253f;
+        float coverage = (1 - w) * 0.5f + w;
+        float displayed = (1 - w) + 4 * w;
+        var midpoint = at(-1, -1);
+        assertEquals(w, midpoint.transitionWeight());
+        assertEquals(coverage, midpoint.transitionCoverage());
         assertEquals(4, midpoint.targetCenterY());
-        assertEquals(2.5, midpoint.centerY());
-        assertEquals(2.5, midpoint.meanY());
-        assertEquals(2.5 / 0.75, midpoint.localCenterY(), 1e-5);
-        assertEquals(0.75 * FarOptics.coverage(SIZE, 1.5, 0), midpoint.displayedTargetIndirectY(), 1e-6);
-        assertEquals(0, plane.sample(domain, -1, -1, 100, 0, -0.5, 0.25f).displayedTargetIndirectY());
-        assertEquals(0, at(-1, -1, 1023.749f).transitionWeight()); // tiny negative at rounded start
-        assertEquals(1, at(-1, -1, 1.0f).transitionWeight());
-        upload(-1, -1, 3, 4, 0, 0, 1.25f);
-        var first = at(-1, -1, 1.25f);
+        assertEquals(displayed, midpoint.centerY(), 1e-6);
+        assertEquals(displayed, midpoint.meanY(), 1e-6);
+        assertEquals(displayed / coverage, midpoint.localCenterY(), 1e-5);
+        assertEquals(1.5 * w * FarOptics.coverage(SIZE, 1.5, 0), midpoint.displayedTargetIndirectY(), 1e-6);
+        assertEquals(0, plane.sample(domain, -1, -1, 100, 0, -0.5).displayedTargetIndirectY());
+
+        upload(-1, -1, 3, 4, 0, 0);
+        valid(-1, -1, 2);
+        var first = at(-1, -1);
         assertEquals(0, first.centerY());
         assertEquals(0, first.localCenterY());
         assertEquals(0, first.coverage());
         assertEquals(0, first.displayedTargetIndirectY());
         assertEquals(1.5, first.bounce1Y() + first.bounce2Y());
-        assertTrue(at(-1, -1, 1.251f).displayedTargetIndirectY() > 0);
-        valid(-1, -1, 127);
-        assertEquals(0, at(-1, -1, 1.251f).meanY()); // revocation never retains history
+        valid(-1, -1, 3);
+        assertTrue(at(-1, -1).displayedTargetIndirectY() > 0);
+        valid(-1, -1, 1);
+        assertEquals(0, at(-1, -1).meanY());
     }
 
     @Test void oldAndNewVisibilityClassifyTheSameFadingNeighborIndependently() {
-        upload(-1, -1, 1.5f, 1, 0, 0, 0);
+        upload(-1, -1, 1.5f, 1, 0, 0);
         valid(-1, -1, 255);
-        upload(0, -1, 2, 5, 3, 1, 0, 1.5f);
+        upload(0, -1, 2, 5, 3, 1, 1.5f);
+        float w = 126 / 253f;
+        valid(0, -1, 2);
+        assertEquals(1.25, at(-1, -1).meanY(), 1e-6);
         valid(0, -1, 128);
-        // One of two horizontal neighbors, weighted by 1/4 at quadrant centers.
-        assertEquals(1.25, at(-1, -1, 0).meanY(), 1e-6);
-        assertEquals(1.125, at(-1, -1, 0.5f).meanY(), 1e-6);
-        assertEquals(1, at(-1, -1, 1).meanY(), 1e-6);
-        assertEquals(1, at(-1, -1, 0).targetMeanY());
+        float oldMean = 1 + 0.25f * (1 - w);
+        assertEquals(oldMean, at(-1, -1).meanY(), 1e-6);
+        valid(0, -1, 255);
+        assertEquals(1, at(-1, -1).meanY(), 1e-6);
+        assertEquals(1, at(-1, -1).targetMeanY());
 
-        // Center changes class too. Its old and new endpoints borrow from
-        // different neighbor components before the two results are combined.
-        upload(-1, -1, 2, 2, 1, 1, 0, 1.5f);
+        upload(-1, -1, 2, 2, 1, 1, 1.5f);
+        valid(0, -1, 2);
+        valid(-1, -1, 2);
+        assertEquals(1.25, at(-1, -1).meanY(), 1e-6);
+        valid(0, -1, 128);
         valid(-1, -1, 128);
-        assertEquals(1.25, at(-1, -1, 0).meanY(), 1e-6);
-        assertEquals((1.125 + 2.1875) / 2, at(-1, -1, 0.5f).meanY(), 1e-6);
-        assertEquals(2.375, at(-1, -1, 1).meanY(), 1e-6);
+        float newMean = 2 + 0.375f * w;
+        assertEquals((1 - w) * oldMean + w * newMean, at(-1, -1).meanY(), 1e-6);
+        valid(0, -1, 255);
+        valid(-1, -1, 255);
+        assertEquals(2.375, at(-1, -1).meanY(), 1e-6);
     }
 
     @Test void fractionalNeighborsWeightBothBilinearAxesAndTheDiagonal() {
-        upload(-1, -1, 1.5f, 1, 0, 0, 0);
+        upload(-1, -1, 1.5f, 1, 0, 0);
         valid(-1, -1, 255);
-        upload(0, -1, 1.5f, 3, 0, 0, 0);
-        upload(-1, 0, 1.5f, 5, 0, 0, 0);
-        upload(0, 0, 1.5f, 9, 0, 0, 0);
+        upload(0, -1, 1.5f, 3, 0, 0);
+        upload(-1, 0, 1.5f, 5, 0, 0);
+        upload(0, 0, 1.5f, 9, 0, 0);
         valid(0, -1, 128);
         valid(-1, 0, 128);
         valid(0, 0, 128);
-        // The positive-X/Z quadrant has left=1.5, right=3.375 and weightX=0.125.
-        assertEquals((1.734375 + 1.25 + 1.5 + 1.0) / 4, at(-1, -1, 0.5f).meanY(), 1e-6);
+        float w = 126 / 253f;
+        float left = 1 + w;
+        float right = 3 + 1.5f * w * w;
+        float quadrant = left + 0.25f * w * (right - left);
+        assertEquals((quadrant + (1 + 0.5f * w) + left + 1) / 4f, at(-1, -1).meanY(), 1e-6);
     }
 
     @Test void neighborEntersFractionallyAndBeamAndVisibilityRemainIndependent() {
-        upload(-1, -1, 1.5f, 1, 0, 0, 0);
-        upload(0, -1, 1.5f, 3, 0, 0, 0);
+        upload(-1, -1, 1.5f, 1, 0, 0);
+        upload(0, -1, 1.5f, 3, 0, 0);
         valid(-1, -1, 255);
+        valid(0, -1, 2);
+        assertEquals(1, at(-1, -1).meanY());
         valid(0, -1, 128);
-        assertEquals(1, at(-1, -1, 0).meanY());
-        assertEquals(1.125, at(-1, -1, 0.5f).meanY(), 1e-6);
-        assertEquals(1.25, at(-1, -1, 0.5f).targetMeanY(), 1e-6);
-        upload(-1, 0, 2, 8, 0, 0, 0);
+        float expected = 1 + 0.25f * 126 / 253f;
+        assertEquals(expected, at(-1, -1).meanY(), 1e-6);
+        assertEquals(1.25, at(-1, -1).targetMeanY(), 1e-6);
+        upload(-1, 0, 2, 8, 0, 0);
         valid(-1, 0, 255);
-        assertEquals(1.125, at(-1, -1, 0.5f).meanY(), 1e-6);
-        upload(-1, -1, 3, 1, 0, 0, 0);
-        assertEquals(1, at(-1, -1, 0.5f).meanY());
-        upload(-1, -1, 1.5f, 0, 0, 0, 0);
-        assertEquals(0, at(-1, -1, 0.5f).meanY());
-        upload(-1, -1, 0, 0, 0, 0, 0);
-        assertEquals(State.absent, at(-1, -1, 0.5f).state());
+        assertEquals(expected, at(-1, -1).meanY(), 1e-6);
+        upload(-1, -1, 3, 1, 0, 0);
+        assertEquals(1, at(-1, -1).meanY());
+        upload(-1, -1, 1.5f, 0, 0, 0);
+        assertEquals(0, at(-1, -1).meanY());
+        upload(-1, -1, 0, 0, 0, 0);
+        assertEquals(State.absent, at(-1, -1).state());
     }
 }

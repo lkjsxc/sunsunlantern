@@ -158,7 +158,7 @@ final class GiFrameTrace {
         for (int dz = 0; dz < depth; dz++) {
             for (int dx = 0; dx < width; dx++) {
                 int x = x0 + dx, z = z0 + dz;
-                var s = plane.sample(f.domain, x, z, f.cameraX, f.cameraY, f.cameraZ, f.displayClock);
+                var s = plane.sample(f.domain, x, z, f.cameraX, f.cameraY, f.cameraZ);
                 out.write(prefix);
                 out.write(x + "," + y + "," + z + "," + s.state() + ",");
                 if (Float.isNaN(s.centerY())) {

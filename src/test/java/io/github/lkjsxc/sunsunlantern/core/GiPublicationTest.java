@@ -91,7 +91,7 @@ final class GiPublicationTest {
         assertNotSame(lit, after);
         assertFalse(publication.accepts(lit));
         assertEquals(0, publication.coverage());
-        assertEquals(127, bytes(publication).get(0));
+        assertEquals(1, bytes(publication).get(0));
 
         assertEquals(SIZE, publication.publish(after, 0, 0, 0, 2, NO_UPLOAD));
         assertEquals(255, Byte.toUnsignedInt(bytes(publication).get(0)));
@@ -148,7 +148,7 @@ final class GiPublicationTest {
         publication.invalidate(true);
         assertEquals(0, publication.coverage());
         var mask = bytes(publication);
-        while (mask.hasRemaining()) assertEquals(127, mask.get());
+        while (mask.hasRemaining()) assertEquals(1, mask.get());
 
         var closed = publication.solve(false);
         assertTrue(closed.visibility() > open.visibility());
