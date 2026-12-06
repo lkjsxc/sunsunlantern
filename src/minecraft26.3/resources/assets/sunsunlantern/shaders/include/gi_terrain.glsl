@@ -1,6 +1,7 @@
 layout(location = 5) in vec3 lanternGiPosition;
 layout(location = 6) in vec2 lanternBlockSky;
 layout(location = 7) in vec3 lanternMaterialTint;
+layout(location = 8) in float lanternAuthoredPeak;
 
 layout(std140) uniform LanternGi {
     vec4 GiCameraInDomain;

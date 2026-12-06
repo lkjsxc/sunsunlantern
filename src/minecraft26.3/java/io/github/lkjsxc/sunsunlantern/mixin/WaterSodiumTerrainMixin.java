@@ -7,7 +7,9 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
 import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
+import io.github.lkjsxc.sunsunlantern.SodiumCompactTint;
 import net.caffeinemc.mods.sodium.client.render.chunk.DefaultChunkRenderer;
+import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.impl.CompactChunkVertex;
 import net.caffeinemc.mods.sodium.client.render.chunk.ShaderChunkRenderer;
 import net.caffeinemc.mods.sodium.client.render.chunk.terrain.TerrainRenderPass;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexType;
@@ -26,7 +28,9 @@ abstract class WaterSodiumTerrainMixin extends ShaderChunkRenderer {
     private void lantern$waterPipeline(RenderPass pass, CompiledRenderPipeline compiled, Operation<Void> original,
         @Local(argsOnly = true) TerrainRenderPass terrain, @Local(argsOnly = true) OitStage stage) {
         boolean bound = terrain.isTranslucent()
-            ? WaterPipelines.bindSodium(pass, activeProgram, stage) : GiTerrain.bind(pass, activeProgram, true);
+            ? WaterPipelines.bindSodium(pass, activeProgram, stage) : GiTerrain.bind(pass, activeProgram,
+                SodiumCompactTint.SUPPORTED && vertexType.getClass() == CompactChunkVertex.class
+                    ? GiTerrain.SODIUM_TINT : GiTerrain.SODIUM);
         if (!bound) {
             original.call(pass, compiled);
         }

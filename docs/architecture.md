@@ -397,11 +397,20 @@ The SDR display boundary preserves exposed linear RGB up to a peak of 0.8 and
 uses a continuous, unit-slope highlight shoulder above it; one scale per RGB
 triplet preserves chromaticity. At the near/coarse transition an exactly unlit
 surface in a sky-occluded view does not receive additive native fog.
-The local solved field uses sampled albedo and normalized vertex-tint
-chromaticity: Sodium packs tint multiplied by baked AO, and reapplying that
-scalar would duplicate solved visibility. The coarse route keeps the original
-packed mesh colour. This normalization cannot recover independent authored
-tint magnitude; exact tinted-material radiometry requires a separate signal.
+The local solved field uses sampled albedo and the chromaticity of the baked mesh colour.
+On Minecraft 26.3 with Sodium 0.9.2's compact terrain encoder, the mesh also carries
+the maximum channel of its authored vertex RGB, captured before Sodium multiplies it by
+scalar baked AO and directional shade. The shader interpolates that 8-bit magnitude and
+restores it to the local receiver tint. This preserves biome magnitude on uniform tints.
+Baked RGB quantization still limits hue at very deep AO. A completely black baked colour
+contains no recoverable hue. The coarse route continues using the original baked RGB.
+
+The native 20-byte stride and attribute locations stay intact. The payload uses bits 30–31
+of both compressed position words and bits 3–7 of the material byte. The pinned native
+shader masks those bits out. A marker in the first word identifies encoded vertices.
+Materials already using upper flags, other encoders, other Sodium versions and stock
+terrain retain the previous normalized tint. Iris and Vitrail own their renderer and
+skip the hooks. This extension adds no GPU allocation, upload or texture lookup.
 Source changes restart primary radiance without discarding certified links;
 capture/domain/quality/world changes invalidate the atlas generation.
 

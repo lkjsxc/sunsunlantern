@@ -16,8 +16,9 @@ abstract class WaterShaderSourceMixin {
 
     @Inject(method = "getShader", at = @At("HEAD"), cancellable = true)
     private void lantern$waterSource(Identifier id, ShaderType type, CallbackInfoReturnable<String> callback) {
-        boolean diffuse = id.equals(GiTerrain.STOCK) || id.equals(GiTerrain.SODIUM);
-        boolean sodium = id.equals(WaterPipelines.SODIUM) || id.equals(GiTerrain.SODIUM);
+        boolean compactTint = id.equals(GiTerrain.SODIUM_TINT);
+        boolean diffuse = id.equals(GiTerrain.STOCK) || id.equals(GiTerrain.SODIUM) || compactTint;
+        boolean sodium = id.equals(WaterPipelines.SODIUM) || id.equals(GiTerrain.SODIUM) || compactTint;
         if (!diffuse && !sodium && !id.equals(WaterPipelines.STOCK)) {
             return;
         }
@@ -31,10 +32,15 @@ abstract class WaterShaderSourceMixin {
             String position = sodium ? "vec3 position = _vert_position + translation;"
                 : "vec3 pos = Position + (ChunkPosition - CameraBlockPos) + CameraOffset;";
             if (type == ShaderType.VERTEX && source.contains(position)) {
-                callback.setReturnValue(source.replace("void main() {", "layout(location = 5) out vec3 lanternGiPosition;\nlayout(location = 6) out vec2 lanternBlockSky;\nlayout(location = 7) out vec3 lanternMaterialTint;\nvoid main() {")
+                String magnitude = compactTint ? """
+                    uint authoredPeak = ((a_Position.x >> 30u) & 1u) | ((a_Position.y >> 30u) << 1u)
+                        | (a_LightAndData.z & 248u);
+                    lanternAuthoredPeak = (a_Position.x >> 31u) != 0u ? float(authoredPeak) / 255.0 : 1.0;
+                    """ : "lanternAuthoredPeak = 1.0;";
+                callback.setReturnValue(source.replace("void main() {", "layout(location = 5) out vec3 lanternGiPosition;\nlayout(location = 6) out vec2 lanternBlockSky;\nlayout(location = 7) out vec3 lanternMaterialTint;\nlayout(location = 8) out float lanternAuthoredPeak;\nvoid main() {")
                     .replace(position, position + "\n    lanternGiPosition = " + (sodium
                         ? "position;\n    lanternBlockSky = clamp((_vert_tex_light_coord * 16.0 - 0.5) / 15.0, 0.0, 1.0);\n    lanternMaterialTint = _vert_color.rgb;"
-                        : "pos;\n    lanternBlockSky = clamp(vec2(UV2) / 240.0, 0.0, 1.0);\n    lanternMaterialTint = Color.rgb;")));
+                        : "pos;\n    lanternBlockSky = clamp(vec2(UV2) / 240.0, 0.0, 1.0);\n    lanternMaterialTint = Color.rgb;") + "\n    " + magnitude));
             } else if (type == ShaderType.FRAGMENT) {
                 String shaded = sodium ? "color *= v_Color; // Apply per-vertex color modulator" : " * vertexColor;";
                 String finalColor = "fragColor = calculateFinalColor(color);";
@@ -48,10 +54,10 @@ abstract class WaterShaderSourceMixin {
                         vec3 normal;
                         // Mesh RGB includes baked AO/directional shade (Sodium packs
                         // tint * AO). The local field already integrates visibility.
-                        // Retain tint chromaticity without reapplying that scalar;
-                        // the coarse path below still consumes the baked mesh colour.
+                        // Restore the independent pre-AO peak when the mesh supplies it.
+                        // The coarse path still consumes the original baked mesh colour.
                         float tintPeak = max(lanternMaterialTint.r, max(lanternMaterialTint.g, lanternMaterialTint.b));
-                        vec3 localTint = tintPeak > 0.0 ? lanternMaterialTint / tintPeak : vec3(0.0);
+                        vec3 localTint = tintPeak > 0.0 ? (lanternMaterialTint / tintPeak) * lanternAuthoredPeak : vec3(0.0);
                         vec3 gi = lanternDiffuse(lanternAlbedo.rgb * localTint, coverage, normal);
                         if (GiOptions.y == 0) {
                             vec3 radiance = gi;

@@ -1,5 +1,6 @@
 package io.github.lkjsxc.sunsunlantern.mixin;
 
+import io.github.lkjsxc.sunsunlantern.SodiumCompactTint;
 import io.github.lkjsxc.sunsunlantern.far.DistantHorizonsSupport;
 import java.util.List;
 import java.util.Set;
@@ -18,6 +19,7 @@ public final class RendererMixins implements IMixinConfigPlugin {
         if (mixinClassName.contains(".mixin.dh.")) {
             return DistantHorizonsSupport.available();
         }
+        if (mixinClassName.endsWith(".SodiumCompactTintMixin")) return SodiumCompactTint.SUPPORTED;
         if (mixinClassName.endsWith(".SodiumTerrainMixin") || mixinClassName.endsWith(".SodiumMeshTimingMixin")
             || mixinClassName.endsWith(".WaterSodiumTerrainMixin")) {
             return loader.isModLoaded("sodium");

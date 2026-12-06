@@ -57,6 +57,7 @@ import org.lwjgl.system.MemoryUtil;
 public final class GiTerrain extends RenderPipeline {
     public static final Identifier STOCK = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_terrain");
     public static final Identifier SODIUM = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_sodium");
+    public static final Identifier SODIUM_TINT = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_sodium_tint");
     private static final int SIZE = 32, TEXELS_PER_CELL = 6 * GiDisplayHistory.LAYERS;
     private static final int ROW_WIDTH = SIZE * TEXELS_PER_CELL;
     private static final GiPublication PUBLICATION = new GiPublication(SIZE);
@@ -67,6 +68,7 @@ public final class GiTerrain extends RenderPipeline {
     private static final String QUALITY_OVERRIDE = System.getProperty("sunsunlantern.giQuality", "");
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final Map<RenderPipeline, GiTerrain> VARIANTS = new IdentityHashMap<>();
+    private static final Map<RenderPipeline, GiTerrain> TINT_VARIANTS = new IdentityHashMap<>();
     private static final BindGroupLayout LAYOUT = BindGroupLayout.builder()
         .withUniform("LanternGi", UniformType.UNIFORM_BUFFER)
         .withUniform("LanternRadiance", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -168,14 +170,15 @@ public final class GiTerrain extends RenderPipeline {
         if (level == world && CAPTURED_COLUMNS.containsKey(GiScene.columnKey(sx, sz))) geometryDirty = true;
     }
 
-    public static boolean bind(RenderPass pass, RenderPipeline original, boolean sodium) {
+    public static boolean bind(RenderPass pass, RenderPipeline original, Identifier shader) {
         if (frame == null || original == null || !DiffuseShaderDefines.sdrTarget(original)) return false;
-        var variant = VARIANTS.get(original);
+        var variants = shader.equals(SODIUM_TINT) ? TINT_VARIANTS : VARIANTS;
+        var variant = variants.get(original);
         if (variant == null) {
-            if (!sodium || !WaterPipelines.SODIUM_SOURCE.equals(original.getShaders().get(ShaderType.VERTEX))
+            if (shader.equals(STOCK) || !WaterPipelines.SODIUM_SOURCE.equals(original.getShaders().get(ShaderType.VERTEX))
                 || !WaterPipelines.SODIUM_SOURCE.equals(original.getShaders().get(ShaderType.FRAGMENT))) return false;
-            variant = new GiTerrain(original, SODIUM);
-            VARIANTS.put(original, variant);
+            variant = new GiTerrain(original, shader);
+            variants.put(original, variant);
         }
         var compiled = RenderSystem.getCompiledPipelineNullable(variant);
         if (compiled == null) return false;
@@ -183,7 +186,7 @@ public final class GiTerrain extends RenderPipeline {
         if (!loggedPipeline) {
             loggedPipeline = true;
             LanternClient.LOGGER.info("Diffuse terrain ready on {} ({})",
-                RenderSystem.getDevice().getDeviceInfo().backendName(), sodium ? "Sodium" : "stock");
+                RenderSystem.getDevice().getDeviceInfo().backendName(), shader.equals(STOCK) ? "stock" : "Sodium");
         }
         pass.setPipeline(compiled);
         var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);

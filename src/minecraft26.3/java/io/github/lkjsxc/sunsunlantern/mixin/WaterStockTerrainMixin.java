@@ -24,7 +24,7 @@ abstract class WaterStockTerrainMixin {
         var override = multidraw ? indirect : separate;
         var pipeline = override == null ? layer.pipeline(multidraw) : override;
         boolean bound = layer == ChunkSectionLayer.TRANSLUCENT
-            ? WaterPipelines.bindStock(pass, pipeline) : GiTerrain.bind(pass, pipeline, false);
+            ? WaterPipelines.bindStock(pass, pipeline) : GiTerrain.bind(pass, pipeline, GiTerrain.STOCK);
         if (!bound) {
             original.call(pass, compiled);
         }
