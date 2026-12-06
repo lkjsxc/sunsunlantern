@@ -65,7 +65,7 @@ public final class GiSparseTransfers {
                 width = Math.min(width, maxCells - cells);
                 upload.write(band, start, atlasX, atlasY, width);
                 for (int i = 0; i < width; i++) {
-                    if (present.get(start + i)) publication.admit(atlasY * size + atlasX + i, band.lit(start + i));
+                    if (present.get(start + i)) publication.admit(atlasY * size + atlasX + i, band.lit(start + i), band.sweep());
                 }
                 offset = start + width;
                 start = spans.nextSetBit(offset);
@@ -93,17 +93,25 @@ public final class GiSparseTransfers {
         present.clear();
         allowed.clear();
         spans.clear();
+        boolean early = publication.reopeningPass(band.sweep());
         for (int x = offset; x < size; x++) {
             int slot = atlasY * size + (firstX + x) % size;
             if (!publication.acceptsCell(slot, band.sweep())) continue;
+            // Unselected words in a reopening band may be all-zero placeholders. They cannot
+            // clear validity, enter coalesced spans, or replace a retained surface during primary.
+            if (early && (!band.requiresUpload(x) || !band.lit(x))) continue;
             if (band.present(x)) {
-                if (ticket.selective() && !band.requiresUpload(x) && publication.validity(slot) == 255) {
+                if (ticket.selective() && !band.requiresUpload(x) && publication.validity(slot) == 255
+                    && !publication.hasEarlyLight(slot)) {
                     if (history != null) history.confirm(slot);
                     publication.admit(slot, band.lit(x));
                     continue;
                 }
                 present.set(x);
-            } else publication.absent(slot);
+            } else {
+                if (early) continue;
+                publication.absent(slot);
+            }
             allowed.set(x);
         }
         int first = present.nextSetBit(offset);

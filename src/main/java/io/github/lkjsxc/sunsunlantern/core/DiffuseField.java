@@ -18,7 +18,7 @@ public final class DiffuseField {
 
     /** Fixed-row callers cap output here. The sparse renderer caps physical spans at submission. */
     public enum PublicationPasses {
-        ALL(8), COLD(6), WARM(6);
+        ALL(8), COLD(6), WARM(6), REOPEN(6);
 
         private final int maxBands;
         PublicationPasses(int maxBands) { this.maxBands = maxBands; }
@@ -29,7 +29,7 @@ public final class DiffuseField {
         }
 
         private boolean encodes(int sweep, Quality quality) {
-            return this == ALL || sweep == quality.sweeps || this == COLD
+            return this == ALL || sweep == quality.sweeps || (this == COLD || this == REOPEN)
                 && (sweep <= 1 || quality == Quality.FAST && sweep == 2);
         }
     }
@@ -118,7 +118,8 @@ public final class DiffuseField {
     // records any channel that could differ, including face presence and inspection layers.
     private BitSet editedCells, evidenceRows;
     private PublicationPasses passes;
-    private int[] rowOrder;
+    private int[] rowOrder, reopeningOrder;
+    private final BitSet reopeningCells = new BitSet(), reopeningRows = new BitSet();
     private BitSet previousChanges, nextChanges;
     private Sun sun;
     private List<HeldLight> heldLights;
@@ -224,6 +225,9 @@ public final class DiffuseField {
         pendingTexels = null;
         passes = null;
         editedCells = evidenceRows = null;
+        reopeningCells.clear();
+        reopeningRows.clear();
+        reopeningOrder = null;
         activeRows.clear();
         finalRows.clear();
         freshColdRows.clear();
@@ -244,6 +248,24 @@ public final class DiffuseField {
         editedCells = (BitSet) refresh.clone();
         evidenceRows = (BitSet) rowsForMeter.clone();
     }
+
+    /** Domain-local receivers known to have been dark on screen. Their primary and
+     * early indirect rows may be shown while the rest of the edit waits for convergence.
+     * This display selection is valid even when the preceding solve was interrupted. */
+    public void enableReopening(BitSet domainLocalCells) {
+        if (passes != null) throw new IllegalStateException("reopening must precede the first worker slice");
+        if (domainLocalCells.length() > faceCount / 6) throw new IllegalArgumentException("reopening cell outside domain");
+        reopeningCells.clear();
+        reopeningCells.or(domainLocalCells);
+        reopeningRows.clear();
+        for (int i = reopeningCells.nextSetBit(0); i >= 0;) {
+            int row = i / size;
+            reopeningRows.set(row);
+            i = reopeningCells.nextSetBit((row + 1) * size);
+        }
+    }
+
+    private boolean earlyReopening() { return passes == PublicationPasses.REOPEN && sweep < quality.sweeps; }
 
     private void changedOutput(int ordinal) {
         if (editedCells != null) {
@@ -273,7 +295,8 @@ public final class DiffuseField {
     }
 
     private int localRow(int ordinal) {
-        return passes == PublicationPasses.ALL ? ordinal : rowOrder[ordinal];
+        if (passes == PublicationPasses.ALL) return ordinal;
+        return reopeningOrder == null ? rowOrder[ordinal] : reopeningOrder[ordinal];
     }
 
     private int atlasRow(int localRow) {
@@ -372,6 +395,19 @@ public final class DiffuseField {
                     if (row < rows) rowOrder[n++] = row;
                 }
             }
+            if (passes == PublicationPasses.REOPEN && !reopeningRows.isEmpty()) {
+                // Preserve the distributed scan order within each group. Visiting the
+                // reopening rows first lets primary light reach them within a slice.
+                reopeningOrder = new int[rowOrder.length];
+                int first = 0, rest = reopeningRows.cardinality();
+                for (int row : rowOrder) {
+                    if (reopeningRows.get(row)) reopeningOrder[first++] = row;
+                    else reopeningOrder[rest++] = row;
+                }
+                // A temporary early target always needs its final value, including
+                // when that value equals the prior generation's converged target.
+                if (editedCells != null) editedCells.or(reopeningCells);
+            }
         } else if (passes != output) {
             throw new IllegalArgumentException("Cannot change publication passes during a solve");
         }
@@ -380,13 +416,15 @@ public final class DiffuseField {
             if (pendingTexels != null) {
                 int rowStart = pendingRow * facesPerRow;
                 int rowEnd = rowStart + facesPerRow;
+                int row = localRow(pendingRow);
                 for (int work = 0; work < 8 && pendingFace >= 0 && pendingFace < rowEnd; work++) {
-                    encodeFace(pendingFace - rowStart);
+                    int index = pendingFace - rowStart;
+                    if (!earlyReopening() || reopeningCells.get(row * size + index / 6)) encodeFace(index);
                     pendingFace = activeFaces.nextSetBit(pendingFace + 1);
                 }
                 if (pendingFace < 0 || pendingFace >= rowEnd) {
-                    int row = localRow(pendingRow);
-                    var changed = editedCells == null ? null : editedCells.get(row * size, (row + 1) * size);
+                    var cells = earlyReopening() ? reopeningCells : editedCells;
+                    var changed = cells == null ? null : cells.get(row * size, (row + 1) * size);
                     bands.add(new Band(row / size, row % size, sweep, pendingTexels, changed));
                     // A later ticket can supersede even a returned clear band before the render thread accepts it.
                     // Remember the potentially published receiver row until it leaves the world overlap.
@@ -422,7 +460,9 @@ public final class DiffuseField {
                     } else {
                         int slot = localSlot(nextFace);
                         gather(slot, nextFace);
-                        if (!rowNeedsUpload && addedIndirect(states[slot])) rowNeedsUpload = true;
+                        if (!rowNeedsUpload && (!earlyReopening()
+                            || reopeningCells.get(localRow(nextFace / facesPerRow) * size + nextFace % facesPerRow / 6))
+                            && addedIndirect(states[slot])) rowNeedsUpload = true;
                         face = nextFace + 1;
                     }
                 }
@@ -431,11 +471,13 @@ public final class DiffuseField {
                     boolean active = activeRows.get(row);
                     boolean clear = sweep == 0 && publishedRows.get(atlasRow(localRow(row)));
                     if (passes != PublicationPasses.ALL && sweep == 0 && (active || clear)) finalRows.set(row);
-                    if (passes == PublicationPasses.COLD && sweep == 0 && active && !clear) freshColdRows.set(row);
+                    if (sweep == 0 && active && (passes == PublicationPasses.COLD && !clear
+                        || earlyReopening() && reopeningRows.get(localRow(row)))) freshColdRows.set(row);
                     int firstCell = localRow(row) * size;
                     int nextEdit = editedCells == null ? -1 : editedCells.nextSetBit(firstCell);
-                    boolean needsBand = editedCells == null || evidenceRows.get(firstCell / size)
-                        || nextEdit >= firstCell && nextEdit < firstCell + size;
+                    boolean needsBand = earlyReopening() ? reopeningRows.get(firstCell / size)
+                        : editedCells == null || evidenceRows.get(firstCell / size)
+                            || nextEdit >= firstCell && nextEdit < firstCell + size;
                     if (needsBand && passes.encodes(sweep, quality) && (sweep == 0 || rowNeedsUpload)
                         && (active || clear || sweep == quality.sweeps && finalRows.get(row))) {
                         pendingRow = row;

@@ -104,7 +104,7 @@ public final class GiTerrain extends RenderPipeline {
     private static final Set<Long> EDIT_HEIGHTS = new HashSet<>();
     private static boolean chunkLost;
     private static Ticket fullySubmitted;
-    private static BitSet lastEditMask;
+    private static BitSet lastEditMask, lastReopening;
     private static CompletableFuture<Update> pending;
     private static Update submitting;
     private static GiSparseTransfers transfers;
@@ -191,13 +191,13 @@ public final class GiTerrain extends RenderPipeline {
         if (edit.height()) EDIT_HEIGHTS.add(GiScene.columnKey(pos.getX(), pos.getZ()));
     }
 
-    private record EditMask(BitSet cells, String fallback) {
-        static EditMask uncertain(String cause) { return new EditMask(null, cause); }
+    private record EditMask(BitSet cells, BitSet opening, String fallback) {
+        static EditMask uncertain(String cause) { return new EditMask(null, null, cause); }
     }
 
-    private static EditMask classifyEdits(GiScene captured, Domain next, boolean removed, long now) {
+    private static EditMask classifyEdits(GiScene captured, Domain next, boolean removed, boolean settledSource) {
         var origins = new HashSet<BlockPos>();
-        EditLightRegions.Placements placements = null;
+        EditLightRegions.Placements placements = null, oldClosures = null;
         for (var entry : EDITS.entrySet()) {
             var pos = entry.getKey();
             var edit = entry.getValue();
@@ -208,6 +208,12 @@ public final class GiTerrain extends RenderPipeline {
             if (edit.before() == VoxelTransport.AIR && edit.after() != VoxelTransport.AIR) {
                 if (placements == null) placements = new EditLightRegions.Placements(captured, next);
                 placements.add(x, y, z);
+            } else if (edit.before() != VoxelTransport.AIR && edit.after() == VoxelTransport.AIR
+                && !(edit.height() && edit.raised()) && scene.cell(x, y, z) == edit.before()) {
+                // Only an old source-less component can use early light after a break.
+                // A formerly open field follows the regular warm final transition.
+                if (oldClosures == null) oldClosures = new EditLightRegions.Placements(scene, next);
+                oldClosures.add(x, y, z);
             } else if (edit.height() && edit.raised()) {
                 return EditMask.uncertain("height change without transport blocker");
             }
@@ -225,9 +231,7 @@ public final class GiTerrain extends RenderPipeline {
             // A displayed blend can contain light from a previous source position or a geometry
             // in which two now-separated rooms communicated. Only a fully submitted, settled
             // predecessor certifies which components could contain the old source.
-            if (origins.isEmpty() || fullySubmitted == null || !PUBLICATION.fresh(fullySubmitted, now)
-                || history.transitioning() || solverScene == null || !solverScene.sameCapture(scene)
-                || !solverScene.heldLights().equals(scene.heldLights())) return EditMask.uncertain("unsettled source history");
+            if (origins.isEmpty() || !settledSource) return EditMask.uncertain("unsettled source history");
             for (var pos : origins) {
                 var influence = EditLightRegions.sourceRemoved(solverScene, next, pos.getX(), pos.getY(), pos.getZ());
                 if (influence.fallback() != EditLightRegions.Fallback.NONE)
@@ -235,7 +239,9 @@ public final class GiTerrain extends RenderPipeline {
                 cells.or(influence.cells());
             }
         }
-        return new EditMask(cells, null);
+        var prior = oldClosures == null ? null : oldClosures.result();
+        var opening = prior != null && prior.fallback() == EditLightRegions.Fallback.NONE ? prior.cells() : null;
+        return new EditMask(cells, opening, null);
     }
 
     static void chunkUnloaded(ClientLevel level, int sx, int sz) {
@@ -342,6 +348,11 @@ public final class GiTerrain extends RenderPipeline {
             trace.emitterChange = emitterChange.name();
         }
         int before = PUBLICATION.coverage();
+        // Check the original ticket while it still addresses its previous domain.
+        // The source flood uses that geometry and intersects the receivers with the new domain.
+        boolean settledSource = removal && fullySubmitted != null && PUBLICATION.fresh(fullySubmitted, now)
+            && !history.transitioning() && solverScene != null && solverScene.sameCapture(scene)
+            && solverScene.heldLights().equals(scene.heldLights());
         if (recenter) {
             revokeMeter();
             PUBLICATION.domain(next);
@@ -353,16 +364,17 @@ public final class GiTerrain extends RenderPipeline {
         EditMask editMask = null;
         if (!reset) {
             if (unlocated) editMask = EditMask.uncertain(chunkLost ? "chunk unloaded" : "unlocated capture change");
-            else if (edited || removal) editMask = classifyEdits(nextScene, next, removedEmitter, now);
+            else if (edited || removal) editMask = classifyEdits(nextScene, next, removedEmitter, settledSource);
         }
         if (reset || editMask != null && editMask.fallback() != null) {
             PUBLICATION.invalidate(!reset);
             revokeMeter();
             CAPTURED_COLUMNS.clear();
             fullySubmitted = null;
-            lastEditMask = null;
+            lastEditMask = lastReopening = null;
         } else if (editMask != null) {
             lastEditMask = editMask.cells();
+            lastReopening = editMask.opening();
             if (removal) PUBLICATION.sourceRemoved(now, next, lastEditMask);
             else PUBLICATION.geometryEdited(next, lastEditMask);
             revokeMeter();
@@ -544,7 +556,7 @@ public final class GiTerrain extends RenderPipeline {
         var previous = solverWorld == level && preset == solverQuality ? solver : null;
         var priorScene = solverScene;
         var priorTicket = solverTicket;
-        BitSet evidenceRows = null;
+        BitSet evidenceRows = null, early = null;
         if (priorTicket != ticket) {
             workerPasses = PUBLICATION.needsEarlyLight() ? PublicationPasses.COLD : PublicationPasses.WARM;
             if (workerPasses == PublicationPasses.WARM && ticket.selective() && priorTicket != null
@@ -552,7 +564,16 @@ public final class GiTerrain extends RenderPipeline {
                 && priorTicket.visibility() + 1 == ticket.visibility() && priorTicket.domain().equals(ticket.domain())) {
                 evidenceRows = METER.selectedRows();
             }
-            history.begin(ticket, workerPasses == PublicationPasses.WARM);
+            if (workerPasses == PublicationPasses.WARM && ticket.selective() && lastReopening != null
+                && !lastReopening.isEmpty()) {
+                early = PUBLICATION.beginReopening(ticket, lastReopening, preset.finalSweep(), history);
+                if (!early.isEmpty()) {
+                    workerPasses = PublicationPasses.REOPEN;
+                    if (TIMING || TRACE != null) LanternClient.LOGGER.info("GI reopening visibility={} earlyCells={}",
+                        ticket.visibility(), early.cardinality());
+                }
+            }
+            history.begin(ticket, workerPasses == PublicationPasses.WARM || workerPasses == PublicationPasses.REOPEN);
             complete = false;
             revokeMeter();
             captured.rememberColumns(CAPTURED_COLUMNS);
@@ -563,6 +584,7 @@ public final class GiTerrain extends RenderPipeline {
         var editEvidence = evidenceRows;
         // Capture the mask for this immutable ticket; a subsequent edit assigns a different BitSet.
         var editRefresh = lastEditMask;
+        var earlyCells = early;
         pending = CompletableFuture.supplyAsync(() -> {
             long start = System.nanoTime();
             var task = previous;
@@ -575,6 +597,7 @@ public final class GiTerrain extends RenderPipeline {
                     task.recenter(prepared, ticket.domain(), lighting, captured.dirtySince(priorScene));
                     if (editEvidence != null) task.restrictEditOutput(editRefresh, editEvidence);
                 }
+                if (passes == PublicationPasses.REOPEN) task.enableReopening(earlyCells);
             }
             long rebuilds = task.visibilityRebuilds();
             var bands = task.advanceSparse(Math.max(0, passes.sliceBudgetNs(preset) - (System.nanoTime() - start)), passes);

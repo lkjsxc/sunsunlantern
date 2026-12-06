@@ -27,7 +27,9 @@ public final class GiPublication {
     private Source latest = new Source(0, false);
     private Source solving;
     private final ArrayDeque<Source> retiring = new ArrayDeque<>();
-    private Ticket ticket;
+    private Ticket ticket, reopening;
+    private int reopeningFinal;
+    private final BitSet earlySlots = new BitSet(), earlyWritten = new BitSet();
     private boolean capturePending;
     private boolean maskDirty;
     private int coverage;
@@ -84,8 +86,7 @@ public final class GiPublication {
         visibility++;
         selectivePending = true;
         for (int cell = localCells.nextSetBit(0); cell >= 0; cell = localCells.nextSetBit(cell + 1)) {
-            int slot = index(bounds.x() + cell % size, bounds.y() + cell / (size * size),
-                bounds.z() + cell / size % size);
+            int slot = worldSlot(bounds, cell);
             remove(slot);
             revoked.set(slot);
             localRevocations.set(slot);
@@ -175,12 +176,41 @@ public final class GiPublication {
         if (ticket == null || ticket.visibility != visibility || !ticket.domain.equals(domain)
             || complete && (solving != latest || capturePending)) {
             capturePending = false;
+            reopening = null;
             solving = latest;
             ticket = new Ticket(domain, visibility, latest.revision, selectivePending);
             selectivePending = false;
         }
         return ticket;
     }
+
+    /** Select only receivers that actually drew black before a passage reopened. A cell owns
+     * all six faces; even one lit exterior face excludes that whole cell from intermediate writes.
+     * A fading endpoint may still display an older source or mesh light. Return domain-local cells
+     * so the worker can restrict its intermediate rows and include these receivers in its final. */
+    public BitSet beginReopening(Ticket result, BitSet localRegion, int finalSweep, GiDisplayHistory history) {
+        if (result == null || !accepts(result) || finalSweep <= 0 || localRegion.length() > cells.length) {
+            throw new IllegalArgumentException("invalid reopening ticket, sweep or region");
+        }
+        if (reopening == result) throw new IllegalStateException("reopening already selected for this ticket");
+        var selected = new BitSet();
+        earlySlots.clear();
+        earlyWritten.clear();
+        for (int cell = localRegion.nextSetBit(0); cell >= 0; cell = localRegion.nextSetBit(cell + 1)) {
+            int slot = worldSlot(result.domain(), cell);
+            if (revoked.get(slot) || cells[slot] != null && dark.get(slot) && !absent.get(slot) && !history.fading(slot)) {
+                earlySlots.set(slot);
+                selected.set(cell);
+            }
+        }
+        reopeningFinal = finalSweep;
+        reopening = selected.isEmpty() ? null : result;
+        return selected;
+    }
+
+    boolean reopeningPass(int sweep) { return reopening != null && sweep < reopeningFinal; }
+
+    boolean hasEarlyLight(int slot) { return reopening != null && earlyWritten.get(slot); }
 
     public boolean accepts(Ticket result) {
         return result == ticket && result.visibility == visibility && result.domain.equals(domain);
@@ -227,16 +257,17 @@ public final class GiPublication {
         for (int offset = 0; offset < size;) {
             int atlasX = (firstX + offset) % size;
             int slot = atlasY * size + atlasX;
-            if (sweep == 0 && !acceptsPrimary(slot)) {
+            if (!acceptsCell(slot, sweep) || reopeningPass(sweep) && !lit.test(offset)) {
                 offset++;
                 continue;
             }
             int limit = Math.min(size - offset, size - atlasX);
             int width = 1;
-            while (width < limit && (sweep > 0 || acceptsPrimary(slot + width))) width++;
+            while (width < limit && acceptsCell(slot + width, sweep)
+                && (!reopeningPass(sweep) || lit.test(offset + width))) width++;
             upload.write(offset, atlasX, atlasY, width);
             for (int i = slot; i < slot + width; i++) {
-                admit(i, lit.test(offset + i - slot));
+                admit(i, lit.test(offset + i - slot), sweep);
             }
             uploaded += width;
             offset += width;
@@ -244,7 +275,16 @@ public final class GiPublication {
         return uploaded;
     }
 
-    boolean acceptsCell(int slot, int sweep) { return sweep > 0 || acceptsPrimary(slot); }
+    boolean acceptsCell(int slot, int sweep) {
+        if (reopeningPass(sweep)) return earlySlots.get(slot) && !earlyWritten.get(slot)
+            && (revoked.get(slot) || cells[slot] != null && dark.get(slot) && !absent.get(slot));
+        return sweep > 0 || acceptsPrimary(slot);
+    }
+
+    void admit(int slot, boolean lit, int sweep) {
+        if (reopeningPass(sweep)) earlyWritten.set(slot);
+        admit(slot, lit);
+    }
 
     void admit(int slot, boolean lit) { record(slot, lit, false); }
 
@@ -296,6 +336,11 @@ public final class GiPublication {
     }
 
     public int coverage() { return coverage; }
+
+    private int worldSlot(Domain bounds, int cell) {
+        return index(bounds.x() + cell % size, bounds.y() + cell / (size * size),
+            bounds.z() + cell / size % size);
+    }
 
     private int index(int x, int y, int z) {
         return (Math.floorMod(y, size) * size + Math.floorMod(z, size)) * size + Math.floorMod(x, size);

@@ -307,7 +307,12 @@ before converting to atlas slots. A diagonal air connection counts as open.
 For a removed source, every direct ray and every donor-to-receiver ray stays in
 the air component of an emitting outlet. The flood from the old air position or the
 exposed cardinal sides of a solid source therefore covers all its bounce orders.
-A settled, fully submitted source snapshot is required for that proof. A blend or
+When a break opens a previously source-less component, settled dark receivers in that
+component can show their first positive primary or early indirect estimate. The worker
+visits those rows first, reads the same complete preceding bounce order, and confirms
+each early recipient with the final result. Previously lit and mixed-face receivers keep
+their warm batch. Old or unproved bounds select the ordinary final update. A settled,
+fully submitted source snapshot is required for the source-removal proof. A blend or
 unfinished predecessor may still carry light from an older opening. In that case,
 or when a search reaches unknown terrain or its budget, the renderer revokes the
 whole publication. The optional GI timing log records the reason and the number

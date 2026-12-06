@@ -83,4 +83,85 @@ final class EditOutputTest {
             assertArrayEquals(original, actual);
         }
     }
+
+    @Test void reopeningPublishesEarlyLightOnlyToSelectedReceiversAndConvergesExactly() {
+        for (var quality : Quality.values()) {
+            assertEquals(quality.sliceNs, PublicationPasses.REOPEN.sliceBudgetNs(quality));
+            for (boolean interrupted : new boolean[] {false, true}) {
+                var rooms = new VoxelTransportPacing.Rooms();
+                rooms.shutter(true);
+                rooms.lights(List.of(new Emitter(25.5, 5.5, 23.5, 1.4f, 0.7f, 0.25f)));
+                var field = new DiffuseField(rooms, DOMAIN, SUN, quality);
+                var image = image();
+                replay(field, quality, image);
+                int witness = cell(7, 3, 7);
+                assertEquals(0, image[witness * WORDS + DiffuseField.LAYERS * 4]);
+                if (interrupted) {
+                    // Some cells of a previous ticket already show primary. Other cells
+                    // retain their old final value; the next final must restore both.
+                    rooms.set(8, 4, 7, VoxelTransportPacing.WALL);
+                    field.restart(rooms, SUN, new DirtyRegions().block(8, 4, 7));
+                    List<DiffuseField.Band> partial;
+                    do {
+                        partial = field.advanceSparse(quality.sliceNs, PublicationPasses.COLD);
+                    } while (partial.isEmpty() && !field.complete());
+                    assertFalse(partial.isEmpty());
+                    assertFalse(field.complete());
+                    for (var band : partial) {
+                        int start = (band.y() * DOMAIN.size() + band.z()) * DOMAIN.size();
+                        System.arraycopy(band.texels(), 0, image, start * WORDS, DOMAIN.size() * WORDS);
+                    }
+                    rooms.set(8, 4, 7, VoxelTransport.AIR);
+                }
+                if (interrupted) {
+                    rooms.lights(List.of(new Emitter(7.5, 5.5, 7.5, 1.4f, 0.7f, 0.25f),
+                        new Emitter(25.5, 5.5, 23.5, 1.4f, 0.7f, 0.25f)));
+                } else rooms.shutter(false);
+                field.restart(rooms, SUN, new DirtyRegions().blockColumn(7, 7).block(8, 4, 7));
+                var early = new BitSet();
+                early.set(witness);
+                early.set(cell(8, 3, 8));
+                var farEvidence = new BitSet();
+                farEvidence.set(cell(25, 3, 23) / DOMAIN.size());
+                if (!interrupted) field.restrictEditOutput(new BitSet(), farEvidence);
+                field.enableReopening(early);
+
+                var earlySweeps = new BitSet();
+                boolean positiveBeforeFinal = false;
+                while (!field.complete()) {
+                    var bands = field.advanceSparse(quality.sliceNs, PublicationPasses.REOPEN);
+                    assertTrue(bands.size() <= GiSparseTransfers.MAX_WRITES);
+                    for (var band : bands) {
+                        int start = (band.y() * DOMAIN.size() + band.z()) * DOMAIN.size();
+                        boolean intermediate = band.sweep() < quality.finalSweep();
+                        if (intermediate) {
+                            assertEquals(early.get(start, start + DOMAIN.size()), band.changedCells());
+                            assertFalse(band.changedCells().isEmpty());
+                            earlySweeps.set(band.sweep());
+                        } else if (!interrupted) {
+                            assertNotNull(band.changedCells(), "keep certified hints on final output");
+                        } else assertNull(band.changedCells(), "interrupted predecessor needs complete final rows");
+                        for (int x = 0; x < DOMAIN.size(); x++) {
+                            if (band.requiresUpload(x)) {
+                                System.arraycopy(band.texels(), x * WORDS, image, (start + x) * WORDS, WORDS);
+                                positiveBeforeFinal |= intermediate && start + x == witness && band.lit(x);
+                            } else if (intermediate) assertFalse(band.present(x));
+                        }
+                    }
+                }
+                assertTrue(positiveBeforeFinal);
+                assertTrue(earlySweeps.get(0));
+                if (interrupted) {
+                    // The restored lamp lights both intervening donors. The narrow
+                    // sun aperture can give these same cells a zero first bounce.
+                    assertTrue(earlySweeps.get(1));
+                    assertEquals(quality == Quality.FAST, earlySweeps.get(2));
+                }
+                assertTrue(earlySweeps.nextSetBit(quality == Quality.FAST ? 3 : 2) < 0);
+                var expected = image();
+                replay(new DiffuseField(rooms, DOMAIN, SUN, quality), quality, expected);
+                assertArrayEquals(expected, image, "reopen " + quality + " interrupted=" + interrupted);
+            }
+        }
+    }
 }

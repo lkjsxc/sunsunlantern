@@ -117,9 +117,11 @@ public final class GiDisplayHistory {
 
     /** A producer proof covers the complete resident five-layer endpoint. A target frozen by a
      * prior ticket still needs the new ticket's release, even without a physical upload. */
-    void confirm(int slot) {
+    void confirm(int slot) { confirm(slot, warm != null); }
+
+    private void confirm(int slot, boolean synchronize) {
         if (held.get(slot)) {
-            if (warm != null) batch.set(slot);
+            if (synchronize) batch.set(slot);
             else {
                 held.clear(slot);
                 started[slot] = nextTick();
@@ -136,13 +138,14 @@ public final class GiDisplayHistory {
             int base = slot * FACES * 4;
             short[] data = band.texels();
             int state = publication.validity(slot);
+            boolean synchronize = warm != null && !publication.reopeningPass(band.sweep()) && !publication.hasEarlyLight(slot);
             if (state != 255 || changed(data, input, base)) {
                 retarget(slot, data, input, base, state, publication.sourceAt(slot));
-                if (warm != null && fading.get(slot)) {
+                if (synchronize && fading.get(slot)) {
                     held.set(slot);
                     batch.set(slot);
                 }
-            } else confirm(slot);
+            } else confirm(slot, synchronize);
             for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
                 int pos = out.position();
                 out.put(data, input, WORDS);

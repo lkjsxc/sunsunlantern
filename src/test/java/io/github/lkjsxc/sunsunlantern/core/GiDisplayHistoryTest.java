@@ -32,7 +32,7 @@ final class GiDisplayHistoryTest {
             values[face + 3] = Float.floatToFloat16(1);
         }
         var band = new DiffuseField.Band(0, z, 1, values);
-        publications.publish(ticket, 0, z, 1, time, (offset, x, y, width) -> {
+        publications.publish(ticket, 0, z, 1, time, band::lit, (offset, x, y, width) -> {
             packed = ShortBuffer.allocate(width * 6 * GiDisplayHistory.LAYERS * 4);
             history.pack(band, offset, y * SIZE + x, width, publications, packed);
             packed.flip();
@@ -128,6 +128,53 @@ final class GiDisplayHistoryTest {
         assertEquals(16, Byte.toUnsignedInt(mask.get(0)));
         assertEquals(0, mask.get(SIZE*SIZE));
         assertFalse(publications.writeMask(mask.clear(), history));
+    }
+
+    @Test void reopeningLightFadesImmediatelyWhileTheOtherFinalReceiversShareTheirWarmStart() {
+        publish(0);
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        var domain = publications.solve(true).domain();
+        publications.geometryEdited(domain, new java.util.BitSet());
+        var open = publications.solve(false);
+        var region = new java.util.BitSet();
+        region.set(0);
+        assertEquals(region, publications.beginReopening(open, region, 6, history));
+        history.begin(open, true);
+        GiSparseTransfers.Upload upload = (band, offset, x, y, width) -> {
+            packed = ShortBuffer.allocate(width * 6 * GiDisplayHistory.LAYERS * 4);
+            history.pack(band, offset, y * SIZE + x, width, publications, packed);
+            packed.flip();
+        };
+        var early = new short[SIZE * 6 * DiffuseField.LAYERS * 4];
+        early[0] = early[3] = Float.floatToFloat16(1);
+        var first = new DiffuseField.Band(0, 0, 0, early, region);
+        assertEquals(1, new GiSparseTransfers(open, java.util.List.of(first))
+            .drain(publications, time, history, upload, b -> {}).cells());
+        frame(200_000_000);
+        assertTrue(weight() > 0);
+        assertEquals(255, history.progressCode(1));
+        var finalWords = early.clone();
+        finalWords[0] = Float.floatToFloat16(2);
+        int nextCell = 6 * DiffuseField.LAYERS * 4;
+        finalWords[nextCell] = finalWords[nextCell + 3] = Float.floatToFloat16(1);
+        var last = new DiffuseField.Band(0, 0, 6, finalWords);
+        float shown = weight();
+        new GiSparseTransfers(open, java.util.List.of(last)).drain(publications, time, history, upload, b -> {});
+        assertEquals(shown, value(20), .001f, "the final starts at the already displayed early contribution");
+        frame(200_000_000);
+        assertTrue(weight() > 0);
+        assertEquals(2, history.progressCode(1));
+        history.finish(open);
+        frame(200_000_000);
+        assertTrue(history.progressCode(1) > 2);
+
+        // A fading old light can still be visible even when its new target is exactly dark.
+        publications.geometryEdited(domain, new java.util.BitSet());
+        publish(publications.solve(false), 0, 0);
+        assertTrue(history.fading(0));
+        publications.geometryEdited(domain, new java.util.BitSet());
+        var changed = publications.solve(false);
+        assertTrue(publications.beginReopening(changed, region, 6, history).isEmpty());
     }
 
     @Test void aFrozenMatchingTargetJoinsTheNewEditBatchWithoutAnotherRadianceWrite() {
