@@ -1,13 +1,14 @@
-import io
 from pathlib import Path
 import tempfile
 import unittest
+import csv
 from zipfile import ZipFile
 
 import numpy as np
+from PIL import Image
 
 from mask_jar import INCLUDE, write_test_jar
-from measure import LINEAR, mask_codes, stats
+from measure import LINEAR, captures, mask_codes, reduce, stats, tables
 from plan import fixture, plant, poses
 
 
@@ -39,6 +40,43 @@ class GrassFixtureTest(unittest.TestCase):
         np.testing.assert_allclose(measured["shade", "isolated_quad"], a)
         self.assertEqual(measured["sun", "grass_side"][0], 1)
         self.assertEqual(measured["sun", "side_upper"][0], 1)
+
+    def test_registered_captures_reduce_linear_ratios_and_reject_shift(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            colors = np.zeros((100, 120, 3), np.uint8)
+            ids = np.zeros_like(colors)
+            for start, red, green, brightness in ((0, 21, 69, 64), (30, 43, 69, 96),
+                                                  (60, 21, 199, 128), (90, 43, 199, 192)):
+                ids[:, start:start+30] = [red, green, 241]
+                colors[:, start:start+30] = brightness
+            directories = []
+            for arm in ("full", "off"):
+                game = root / arm
+                directories.append(game)
+                game.mkdir()
+                proof = ["1\tcommand\ttp @s 16 164 12 0 49"]
+                log = []
+                layers = ("mask", "color", "mask-repeat") if arm == "full" else ("color",)
+                for layer in layers:
+                    name = f"grass-plains-oblique-meadow-{arm}-{layer}"
+                    proof.append(f"10\tshot\t{name}")
+                    log.append(f"FIELD PROOF {name} eye=(16.0, 165.62, 12.0) domain=X complete=true quality=FULL")
+                    log.append(f"WATER PROOF {name} BlockPos minecraft:plains NONE tick=15")
+                    Image.fromarray(ids if "mask" in layer else colors).save(game / (name + ".png"))
+                (game / "proof.tsv").write_text("\n".join(proof))
+                (game / "client.log").write_text("\n".join(log))
+                (game / "sunsunlantern.properties").write_text("bouncedSunlight=" + ("false" if arm == "off" else "true"))
+            shots = captures(directories)
+            tables(reduce(shots), root / "results", {})
+            with (root / "results/grass-ratios.tsv").open() as handle:
+                rows = list(csv.DictReader(handle, delimiter="\t"))
+            sample, = [r for r in rows if r["pose"] == "oblique" and r["arm"] == "off"
+                       and r["exposure"] == "shade" and r["numerator"] == "short_grass"]
+            self.assertAlmostEqual(float(sample["Y_ratio"]), LINEAR[96] / LINEAR[64], places=7)
+            shots["plains", "oblique-meadow", "off", "color"].eye = (16.1, 165.62, 12.0)
+            with self.assertRaisesRegex(ValueError, "Camera mismatch"):
+                reduce(shots)
 
     def test_test_jar_preserves_ordinary_body_and_precedes_face_gate(self):
         with tempfile.TemporaryDirectory() as directory:

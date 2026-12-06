@@ -3,7 +3,8 @@ import math
 import os
 from pathlib import Path
 
-BIOMES = {"plains": 0, "swamp": 64, "badlands": 128}
+REQUIRED_BIOMES = ("plains", "swamp", "badlands")
+BIOMES = {"plains": 0, "swamp": 64, "badlands": 128, "snowy_plains": 192}
 # Consecutive X strips cross the same roof edge. Their material varies along Z.
 STRIPS = {4: "dirt_path", 5: "brown_terracotta", 6: "farmland[moisture=7]",
           7: "light_gray_terracotta", 8: "stone", 9: "snow_block",
@@ -105,7 +106,7 @@ def main():
     biome = os.environ.get("GRASS_BIOME", "plains")
     arm = os.environ.get("GRASS_ARM", "full")
     if biome not in BIOMES or arm not in ("full", "fast", "off"):
-        raise SystemExit("GRASS_BIOME=plains|swamp|badlands; GRASS_ARM=full|fast|off")
+        raise SystemExit("GRASS_BIOME=plains|swamp|badlands|snowy_plains; GRASS_ARM=full|fast|off")
     selected = os.environ.get("GRASS_POSES", "").split()
     if selected and any(not any(p == s or p.startswith(s + "-") for p, _ in poses()) for s in selected):
         raise SystemExit("GRASS_POSES contains an unknown pose")

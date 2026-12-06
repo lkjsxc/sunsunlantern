@@ -9,7 +9,7 @@ import re
 import numpy as np
 from PIL import Image
 
-from plan import BIOMES, LAYERS, poses
+from plan import REQUIRED_BIOMES, LAYERS, poses
 
 MATERIALS = ("bare_grass", "under_plant", "short_grass", "fern", "poppy", "grass_side",
              "path", "full_path", "farmland", "full_farmland", "snow_layer", "snow_block",
@@ -21,7 +21,7 @@ TO_XYZ = np.array([[.4124564, .3575761, .1804375],
                    [.0193339, .1191920, .9503041]])
 VALUES = np.arange(256, dtype=float) / 255
 LINEAR = np.where(VALUES <= .04045, VALUES / 12.92, ((VALUES + .055) / 1.055) ** 2.4)
-SHOT = re.compile(r"grass-(plains|swamp|badlands)-(.+)-(full|fast|off)-(color|source|direct|bounce1|mask|mask-repeat)")
+SHOT = re.compile(r"grass-(plains|swamp|badlands|snowy_plains)-(.+)-(full|fast|off)-(color|source|direct|bounce1|mask|mask-repeat)")
 FIELD = re.compile(r"FIELD PROOF (grass-[\w-]+) eye=\(([^)]+)\).*?complete=(\w+) quality=(\w+)")
 BIOME = re.compile(r"WATER PROOF (grass-[\w-]+) .+? minecraft:([\w]+) NONE tick=")
 
@@ -31,6 +31,7 @@ class Capture:
     path: Path
     eye: tuple
     command: str
+    verified_controls: frozenset
 
 
 def captures(directories):
@@ -40,6 +41,7 @@ def captures(directories):
         field = {name: (tuple(map(float, eye.split(","))), complete, quality.lower())
                  for name, eye, complete, quality in FIELD.findall(log)}
         biome_proof = dict(BIOME.findall(log))
+        verified = frozenset(re.findall(r"GRASS CONTROL (path|farmland) true ", log))
         settings = (directory / "sunsunlantern.properties").read_text().splitlines()
         command, commands = None, {}
         for line in (directory / "proof.tsv").read_text().splitlines():
@@ -64,7 +66,7 @@ def captures(directories):
                 raise ValueError(f"Expected converged {arm}, saw {complete}/{quality} at {file}")
             if f"bouncedSunlight={'false' if arm == 'off' else 'true'}" not in settings:
                 raise ValueError(f"Unexpected bounce setting in {directory}")
-            found[key] = Capture(file, eye, commands[file.stem])
+            found[key] = Capture(file, eye, commands[file.stem], verified)
     if not found:
         raise ValueError("No grass captures in the supplied directories")
     return found
@@ -120,6 +122,8 @@ def reduce(captures_by_key):
         if np.count_nonzero(mask) < 256:
             raise ValueError(f"Fewer than 256 material-ID pixels at {reference.path}")
         for (exposure, subject), value in stats(image(shot.path), mask).items():
+            if subject.startswith("full_") and subject[5:] not in shot.verified_controls:
+                value = np.zeros(4)  # Never call an unverified terracotta top a material match.
             sums[biome, pose, arm, layer, exposure, subject] += value
             if pose.endswith(("-meadow", "-strips")):
                 sums[biome, pose.split("-")[0], arm, layer, exposure, subject] += value
@@ -161,7 +165,6 @@ def tables(sums, output, baseline):
         for light in ("sun", "shade"):
             def material(name):
                 return rgb(sums[(*group, light, name)])
-            grass = material("bare_grass")
             def brightness(name):
                 return material(name) @ LUMA
             for a, b in (("short_grass", "bare_grass"), ("under_plant", "bare_grass"),
@@ -213,7 +216,10 @@ def main():
     args = parser.parse_args()
     images = captures(args.directories)
     if args.complete:
-        for biome in BIOMES:
+        for shot in images.values():
+            if len(shot.verified_controls) != 2:
+                raise ValueError(f"Missing baked control proof for {shot.path}")
+        for biome in REQUIRED_BIOMES:
             for pose, _ in poses():
                 for arm in ("full", "fast", "off"):
                     for layer in (("color",) if arm == "off" else (*LAYERS, "mask", "mask-repeat")):
