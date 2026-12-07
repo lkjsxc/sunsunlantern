@@ -141,7 +141,11 @@ class CoarseDependenciesTest {
         };
         var topology = new Topology(tiles, new int[][]{{}, {0}, {1}}, shapes,
             new short[][]{{}, {64}, {64}});
-        var proof = new float[]{1, 0, 1, 1, 1, 0, 0.00001f, 0.00001f, 1, 0, 0.00001f, 0.00001f};
+        var proof = new float[]{
+            1, 0, 1, 1, 0,
+            1, 0, 0.00001f, 0.00001f, 0,
+            1, 0, 0.00001f, 0.00001f, 0
+        };
         float[] zero = new float[3];
         var atlas = new CoarseAtlas(List.of(
             new CoarseAtlas.Face(0, 0, 0, 1, zero, zero, zero, 0, false, 0, false),
@@ -182,14 +186,14 @@ class CoarseDependenciesTest {
         var reads = new CoarseDependencies(new World());
         reads.linkGroups(4);
         reads.receiver(0, 0, 0); reads.link(0); reads.cell(8, 8, 8);
-        reads.finishLinkRay(true);
+        reads.finishLinkRay(true, false);
         reads.receiver(0, 1, 0); reads.link(1); reads.cell(8, 8, 9);
-        reads.finishLinkRay(true);
-        reads.cell(8, 8, 8); reads.finishLinkRay(false);
+        reads.finishLinkRay(false, true);
+        reads.cell(8, 8, 8); reads.finishLinkRay(false, false);
         reads.receiver(16, 0, 0); reads.link(2); reads.cell(9, 8, 8);
-        reads.finishLinkRay(true);
+        reads.finishLinkRay(false, true);
         reads.receiver(32, 0, 0); reads.link(3); reads.cell(9, 8, 8);
-        reads.finishLinkRay(true);
+        reads.finishLinkRay(false, true);
         reads.finishLink();
         var topology = new Topology(new Tile[]{Tile.at(0, 0, 0), Tile.at(0, 1, 0),
             Tile.at(16, 0, 0), Tile.at(32, 0, 0)}, new int[][]{{}, {}, {1}, {0}}, new short[4]);
@@ -199,6 +203,46 @@ class CoarseDependenciesTest {
         assertFalse(coverage.validAt(0, 0, 0));
         assertTrue(coverage.validAt(16, 0, 0));
         assertFalse(coverage.validAt(32, 0, 0));
+    }
+
+    @Test void editedDonorRayCanRemoveIndirectLightButKeepsItsReceiversPrimaryContribution() {
+        var reads = new CoarseDependencies(new World());
+        reads.linkGroups(2);
+        reads.receiver(0, 0, 0);
+        reads.link(0);
+        reads.cell(8, 8, 8);
+        reads.finishLinkRay(false, true);
+        reads.cell(9, 8, 8);
+        reads.finishLinkRay(true, false);
+        reads.link(1);
+        reads.finishLink();
+        var tiles = new Tile[]{Tile.at(0, 0, 0), Tile.at(16, 0, 0)};
+        var shapes = new short[]{
+            Topology.groupFaces(CoarseField.key(0, 0, 0, 1), 1),
+            Topology.groupFaces(CoarseField.key(16, 0, 0, 1), 1)
+        };
+        var topology = new Topology(tiles, new int[][]{{}, {0}}, shapes,
+            new short[][]{{}, {(short) 32768}});
+        var proof = new float[]{2, 0, 1, 1, 0.25f, 1, 0, 0.5f, 0.1f, 0};
+        float[] zero = new float[3];
+        var atlas = new CoarseAtlas(List.of(
+            new CoarseAtlas.Face(0, 0, 0, 1, zero, zero, zero, 0, false, 0, false),
+            new CoarseAtlas.Face(16, 0, 0, 1, zero, zero, zero, 0, false, 0, false)));
+
+        var first = reads.snapshot(1, topology, proof);
+        var donorEdit = DirtyRegions.empty().voxel(8, 8, 8);
+        var coverage = first.coverage(atlas);
+        coverage.revoke(donorEdit);
+        assertFalse(coverage.validAt(0, 0, 0, 1));
+        assertTrue(coverage.validAt(16, 0, 0, 1));
+
+        coverage = first.coverage(atlas);
+        coverage.revoke(DirtyRegions.empty().voxel(9, 8, 8));
+        assertFalse(coverage.validAt(16, 0, 0, 1), "losing a sky ray can change primary at the first order");
+
+        coverage = reads.snapshot(2, topology, proof).coverage(atlas);
+        coverage.revoke(donorEdit);
+        assertFalse(coverage.validAt(16, 0, 0, 1), "the lost indirect contribution can reach the following order");
     }
 
     @Test void heldRemovalTracksItsReachBeforeBouncePropagation() {

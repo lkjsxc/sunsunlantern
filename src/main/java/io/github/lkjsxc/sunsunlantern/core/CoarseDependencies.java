@@ -39,11 +39,21 @@ public final class CoarseDependencies implements Scene {
         Set<Section> skyEdges;
         final Set<Section> emitters = new HashSet<>();
     }
-    private record GroupContacts(Footprint cells, Footprint sky) {
+    private record RayContacts(Footprint cells, Footprint sky) {
+        private static final RayContacts EMPTY = new RayContacts(Footprint.EMPTY, Footprint.EMPTY);
+
+        static RayContacts freeze(Contacts reads) {
+            if (reads.cells.isEmpty() && (reads.sky == null || reads.sky.isEmpty())) return EMPTY;
+            return new RayContacts(Footprint.freeze(reads.cells), Footprint.freeze(reads.sky));
+        }
+
         boolean overlaps(long[] materials, long[] heights, BitSet broad) {
             return cells.overlaps(materials, broad) || sky.overlaps(heights, broad);
         }
+
+        long approximateBytes() { return this == EMPTY ? 0 : 24 + cells.approximateBytes() + sky.approximateBytes(); }
     }
+    private record GroupContacts(RayContacts sky, RayContacts donors) {}
     private record Footprint(int[] tiles, long[] masks) {
         private static final Footprint EMPTY = new Footprint(new int[0], new long[0]);
 
@@ -78,7 +88,7 @@ public final class CoarseDependencies implements Scene {
     /** Reverse edges between the actual Jacobi groups. The display tiles
      * are shared by multiple faces but never act as transport edges. */
     static final class Topology {
-        static final int PROOF_FIELDS = 4;
+        static final int PROOF_FIELDS = 5;
         private final Tile[] tiles;
         private final int[] offsets, receivers;
         private final short[] groupFaces, transferWeights;
@@ -146,7 +156,7 @@ public final class CoarseDependencies implements Scene {
             return visited;
         }
 
-        BitSet expand(BitSet seeds, int sweeps, float[] proof) {
+        BitSet expand(BitSet seeds, BitSet primarySeeds, int sweeps, float[] proof) {
             if (proof == null || transferWeights == null || seeds.isEmpty()) return expand(seeds, sweeps);
             var first = new double[tiles.length];
             var incoming = new double[tiles.length];
@@ -156,9 +166,16 @@ public final class CoarseDependencies implements Scene {
                 var reached = new BitSet(tiles.length);
                 for (int group = frontier.nextSetBit(0); group >= 0; group = frontier.nextSetBit(group + 1)) {
                     int base = group * PROOF_FIELDS;
-                    // Discarding an edited producer's entire contribution bounds
-                    // any loss on its old links, even if only one ray was covered.
-                    double loss = seeds.get(group) ? proof[base] : incoming[group];
+                    double loss = incoming[group];
+                    if (primarySeeds.get(group)) loss = proof[base];
+                    else if (seeds.get(group)) {
+                        // A changed donor ray can remove the receiver's own
+                        // indirect light. The receiver still contributes its
+                        // unchanged primary at every order, including the first.
+                        if (order == 1) continue;
+                        loss = proof[base + 4];
+                    }
+                    if (loss == 0) continue;
                     for (int edge = offsets[group]; edge < offsets[group + 1]; edge++) {
                         int receiver = receivers[edge];
                         if (seeds.get(receiver) || transferWeights[edge] == 0) continue;
@@ -200,7 +217,8 @@ public final class CoarseDependencies implements Scene {
     private final Map<Tile, Reads> receivers = new HashMap<>(), primary = new HashMap<>();
     private final Map<Tile, Integer> tileIds = new HashMap<>();
     private final List<Tile> tiles = new ArrayList<>();
-    private final Contacts linkReads = new Contacts();
+    private final Contacts skyLinkReads = new Contacts();
+    private final Contacts donorLinkReads = new Contacts();
     private final Contacts linkRayReads = new Contacts();
     private GroupContacts[] groupContacts;
     private int link = -1;
@@ -243,24 +261,29 @@ public final class CoarseDependencies implements Scene {
 
     void finishLink() {
         if (link < 0) return;
-        groupContacts[link] = new GroupContacts(Footprint.freeze(linkReads.cells), Footprint.freeze(linkReads.sky));
-        linkReads.cells.clear();
-        if (linkReads.sky != null) linkReads.sky.clear();
+        groupContacts[link] = new GroupContacts(RayContacts.freeze(skyLinkReads), RayContacts.freeze(donorLinkReads));
+        clear(skyLinkReads);
+        clear(donorLinkReads);
         link = -1;
     }
 
-    void finishLinkRay(boolean contributes) {
+    void finishLinkRay(boolean sky, boolean donor) {
         flush();
         // A blocked or unsampled ray supplies no retained light to revoke.
-        if (contributes) {
-            merge(linkReads.cells, linkRayReads.cells);
+        if (sky || donor) {
+            Contacts reads = sky ? skyLinkReads : donorLinkReads;
+            merge(reads.cells, linkRayReads.cells);
             if (linkRayReads.sky != null && !linkRayReads.sky.isEmpty()) {
-                if (linkReads.sky == null) linkReads.sky = new Int2LongOpenHashMap(4);
-                merge(linkReads.sky, linkRayReads.sky);
+                if (reads.sky == null) reads.sky = new Int2LongOpenHashMap(4);
+                merge(reads.sky, linkRayReads.sky);
             }
         }
-        linkRayReads.cells.clear();
-        if (linkRayReads.sky != null) linkRayReads.sky.clear();
+        clear(linkRayReads);
+    }
+
+    private static void clear(Contacts reads) {
+        reads.cells.clear();
+        if (reads.sky != null) reads.sky.clear();
     }
 
     private static void merge(Int2LongOpenHashMap into, Int2LongOpenHashMap from) {
@@ -422,7 +445,7 @@ public final class CoarseDependencies implements Scene {
             ownBytes = 64L + 4L * tiles.length + footprintBytes(primary) + (proof == null ? 0 : 16L + 4L * proof.length);
             long size = footprintBytes(geometry) + (topology == null ? 0 : topology.approximateBytes());
             if (groupContacts != null) for (var contacts : groupContacts)
-                size += 28L + contacts.cells.approximateBytes() + contacts.sky.approximateBytes();
+                size += 28L + contacts.sky.approximateBytes() + contacts.donors.approximateBytes();
             sharedBytes = size;
         }
 
@@ -489,11 +512,15 @@ public final class CoarseDependencies implements Scene {
             });
             if (topology != null) {
                 var seeds = new BitSet(topology.tiles.length);
+                var primarySeeds = new BitSet(topology.tiles.length);
                 for (int group = 0; group < topology.tiles.length; group++) {
-                    if (affected.contains(topology.tiles[group]) ||
-                        groupContacts != null && groupContacts[group].overlaps(cells, sky, broad)) seeds.set(group);
+                    GroupContacts contacts = groupContacts == null ? null : groupContacts[group];
+                    if (affected.contains(topology.tiles[group]) || contacts != null && contacts.sky.overlaps(cells, sky, broad)) {
+                        seeds.set(group);
+                        primarySeeds.set(group);
+                    } else if (contacts != null && contacts.donors.overlaps(cells, sky, broad)) seeds.set(group);
                 }
-                return topology.expand(seeds, sweeps, boundLoss ? proof : null);
+                return topology.expand(seeds, primarySeeds, sweeps, boundLoss ? proof : null);
             }
             return new BitSet();
         }

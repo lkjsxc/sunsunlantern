@@ -361,18 +361,19 @@ public final class CoarseField {
             VoxelTransport.point(representative.z, VoxelTransport.DZ[representative.normal]),
             representative.normal, direction[0], direction[1], direction[2], quality.transportReach());
         visibilityRays++;
-        boolean contributes = result == VoxelTransport.SKY;
-        if (contributes) skyHits++;
+        boolean sky = result == VoxelTransport.SKY;
+        boolean donor = false;
+        if (sky) skyHits++;
         if (!refiningSky && VoxelTransport.diffuse(result)) {
             MemberState hit = find(ray.x, ray.y, ray.z, ray.normal);
             if (hit != null) {
-                contributes = true;
+                donor = true;
                 group.hits[linkSample] = hit.id;
                 // Material is the actual hit voxel, never the patch representative.
                 group.materials[linkSample] = result;
             }
         }
-        dependencies.finishLinkRay(contributes);
+        dependencies.finishLinkRay(sky, donor);
         if (++linkSample < directions.length) return;
         if (!refiningSky) {
             group.skyClass = (float) skyHits / directions.length;
@@ -577,6 +578,7 @@ public final class CoarseField {
         dependencyProof[base + 1] = Math.nextUp(maxBounce * (4 * (group.hits.length + 4) * 0x1.0p-24f));
         dependencyProof[base + 2] = firstMargin;
         dependencyProof[base + 3] = finalMargin;
+        dependencyProof[base + 4] = maxBounce;
     }
 
     private static float halfMargin(float value) {
