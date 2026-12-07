@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'io.github.lkjsxc'
-version = '0.1.0-alpha.35'
+version = '0.1.0-alpha.36'
 
 def minecraftVersion = providers.gradleProperty('minecraftVersion').orElse('26.3').get()
 def fabricByMinecraft = [
