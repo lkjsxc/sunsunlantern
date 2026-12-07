@@ -566,8 +566,25 @@ world or quality state is reset; it does not silently freeze an old celestial
 key or pretend to cover the remaining render distance. Failed resources are not
 retried every frame. This is the explicit unsupported-resource exception. Only
 sections with no captured voxel data use the explicit mesh skylight/block-light
-fallback. Source removal, newly blocking geometry and actual captured-chunk
-revocation invalidate stale light conservatively.
+fallback. Column load/unload events change residency, not captured geometry. Immutable
+images survive within the capture overlap; reloads refresh height metadata and
+compare voxel and source contents before advancing revisions. A genuine edit or
+changed recapture revokes receiver sections that depended on it. The coarse
+solver records original voxel reads, sky-height columns, source neighborhoods and
+donor links, then extends affected sections through the quality's Jacobi sweep
+count. Section granularity conservatively includes neighboring faces in the same
+section. Primary dependencies refresh on each source key; each completed endpoint
+retains its own immutable evidence.
+
+The existing R8 capture texture carries known/current-revoked/previous-revoked
+bits. Both endpoints are checked before lookup, and revoked known receivers stay
+black until a fresh solve replaces them. An endpoint keeps its revocation set when
+it changes from current to previous. The mask uploads after endpoint publication
+and retirement, before drawing. Pre-edit workers and unfinished uploads are
+rejected by epoch while unaffected completed regions remain bound. Completed
+lookups are limited to currently captured sections, so this preserves overlap
+across relocation rather than unbounded travel history. World/quality resets and
+unsupported resources still clear the publication.
 
 The 32³ near field blends across its three-block domain collar and the existing
 camera taper from 8 to 16 blocks. Relocation retains the displayed collar until

@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
+import io.github.lkjsxc.sunsunlantern.core.CoarseDependencies;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.CoarseWitness;
 import io.github.lkjsxc.sunsunlantern.core.CoarseWitness.Light;
@@ -41,7 +42,7 @@ final class CoarseFrameTrace {
         float blend = 1;
         boolean prepared, bound, published, complete, replacementPending;
         private Endpoint current, previous;
-        private boolean[] known;
+        private boolean[] known, currentValid, previousValid;
 
         void capture(CoarseScene.Stats stats) {
             if (stats == null) return;
@@ -127,15 +128,20 @@ final class CoarseFrameTrace {
         return frame;
     }
 
-    void record(Frame frame, CoarseScene.Snapshot capture, Endpoint current, Endpoint previous) {
+    void record(Frame frame, CoarseScene.Snapshot capture, Endpoint current, Endpoint previous,
+                CoarseDependencies.Coverage currentCoverage, CoarseDependencies.Coverage previousCoverage) {
         if (frame == null || failed || closing) return;
         try {
             frame.current = current; frame.previous = previous;
             if (!selection.points().isEmpty()) {
                 frame.known = new boolean[selection.points().size()];
+                frame.currentValid = new boolean[frame.known.length]; frame.previousValid = new boolean[frame.known.length];
                 for (int i = 0; i < frame.known.length; i++) {
                     var point = selection.points().get(i);
-                    frame.known[i] = capture != null && capture.knownSection(point.x() >> 4, point.y() >> 4, point.z() >> 4);
+                    int x = point.x() >> 4, y = point.y() >> 4, z = point.z() >> 4;
+                    frame.known[i] = capture != null && capture.knownSection(x, y, z);
+                    frame.currentValid[i] = frame.known[i] && (currentCoverage == null || currentCoverage.valid(x, y, z));
+                    frame.previousValid[i] = frame.known[i] && (previousCoverage == null || previousCoverage.valid(x, y, z));
                 }
             }
             if (!queue.offer(frame)) fail("Coarse GI trace writer fell behind at frame " + frame.number, null);
@@ -231,8 +237,8 @@ final class CoarseFrameTrace {
         }
         for (int i = 0; i < selection.points().size(); i++) {
             var point = selection.points().get(i);
-            Light current = frame.current == null ? null : frame.current.values.get(i);
-            Light previous = frame.previous == null ? null : frame.previous.values.get(i);
+            Light current = frame.current == null || !frame.currentValid[i] ? null : frame.current.values.get(i);
+            Light previous = frame.previous == null || !frame.previousValid[i] ? null : frame.previous.values.get(i);
             var displayed = CoarseWitness.displayed(current, previous, frame.known[i], frame.blend);
             State state = displayed.state();
             if (state == State.SOLVED && frame.replacementPending) state = State.RETAINED;

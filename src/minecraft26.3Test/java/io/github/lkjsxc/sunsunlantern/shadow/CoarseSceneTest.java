@@ -1,0 +1,188 @@
+package io.github.lkjsxc.sunsunlantern.shadow;
+
+import static org.junit.jupiter.api.Assertions.*;
+import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
+import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
+import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
+import io.github.lkjsxc.sunsunlantern.core.CoarseField;
+import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import java.util.Arrays;
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import org.junit.jupiter.api.Test;
+
+class CoarseSceneTest {
+    private static final int WHITE = VoxelTransport.DIFFUSE | 0xd0d0d0;
+    private static final Sun SUN = new Sun(0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+    private static CoarseScene.Image floor(List<Source> lights) {
+        int[] cells = new int[4096], tops = new int[256];
+        Arrays.fill(cells, 0, 256, WHITE);
+        return new CoarseScene.Image(new ShadowVolume.TransportSection(cells, tops, lights), true);
+    }
+    private static CoarseScene scene(CoarseScene.Image first) {
+        var scene = new CoarseScene();
+        scene.move(new CoarseScene.Bounds(0, 0, 0, 10, 4, 1), 0);
+        scene.set(0, 0, first);
+        scene.set(8, 0, floor(List.of()));
+        scene.publish();
+        scene.takeRevocations();
+        return scene;
+    }
+    private static CoarseField solve(CoarseScene.Snapshot capture, Sun sun) {
+        var prepared = capture.prepare();
+        var field = new CoarseField(prepared, prepared.bounds(), sun, Quality.FAST);
+        for (int n = 0; !field.complete(); n++) {
+            assertTrue(n < 100_000); field.advance(1_000_000);
+        }
+        field.snapshot();
+        return field;
+    }
+
+    @Test void unchangedUnloadReloadKeepsRevisionsSnapshotAndCoverage() {
+        var original = floor(List.of());
+        var scene = scene(original);
+        var before = scene.snapshot();
+        var field = solve(before, SUN);
+        assertTrue(field.incident(0, 0, 0, 1)[0] > 0);
+        byte[] mask = new byte[40]; before.writeKnown(mask);
+
+        scene.chunkChanged(null, 0, 0, true);
+        assertSame(before, scene.publish());
+        scene.chunkChanged(null, 0, 0, false);
+        // A new chunk allocation supplies equal immutable contents.
+        scene.set(0, 0, new CoarseScene.Image(new ShadowVolume.TransportSection(
+            original.data().cells().clone(), original.data().tops().clone(), List.of()), true));
+        var after = scene.publish();
+        assertSame(before, after);
+        assertEquals(before.revision(), after.revision());
+        assertEquals(before.geometryRevision(), after.geometryRevision());
+        assertEquals(before.sourceRevision(), after.sourceRevision());
+        assertEquals(before.revocationRevision(), after.revocationRevision());
+        assertTrue(scene.takeRevocations().isEmpty());
+        byte[] reloaded = new byte[40]; after.writeKnown(reloaded);
+        assertArrayEquals(mask, reloaded);
+        assertTrue(field.dependencies().coverage().valid(0, 0, 0));
+        assertEquals(WHITE, after.cell(0, 0, 0));
+    }
+
+    @Test void decodedBlockEditRevokesOnlyDependentSections() {
+        var scene = scene(floor(List.of()));
+        var before = scene.snapshot();
+        var coverage = solve(before, SUN).dependencies().coverage();
+        scene.blockEdited(new BlockPos(2, 2, 2),
+            new GiScene.Edit(VoxelTransport.AIR, WHITE, false, false, null, null), 0);
+        var after = scene.publish();
+        assertTrue(after.revocationRevision() > before.revocationRevision());
+        coverage.revoke(scene.takeRevocations());
+        assertFalse(coverage.valid(0, 0, 0));
+        assertTrue(coverage.valid(8, 0, 0));
+        assertEquals(VoxelTransport.AIR, before.cell(2, 2, 2), "published scenes remain immutable");
+        assertEquals(WHITE, after.cell(2, 2, 2));
+        assertTrue(after.knownSection(0, 0, 0));
+    }
+
+    @Test void occluderAboveLitReceiverRevokesAndReplacementHasNoDirectSun() {
+        var scene = scene(floor(List.of()));
+        var before = scene.snapshot();
+        var lit = solve(before, SUN);
+        assertEquals(1, lit.incident(0, 0, 0, 1)[0]);
+        var coverage = lit.dependencies().coverage();
+        scene.blockEdited(new BlockPos(0, 2, 0),
+            new GiScene.Edit(VoxelTransport.AIR, WHITE, false, true, null, null), 2);
+        var after = scene.publish();
+        coverage.revoke(scene.takeRevocations());
+        assertFalse(coverage.valid(0, 0, 0)); assertTrue(coverage.valid(8, 0, 0));
+        assertFalse(after.openSky(0, 1, 0));
+        assertEquals(0, solve(after, SUN).incident(0, 0, 0, 1)[0]);
+    }
+
+    @Test void reloadDetectsChangedHeightAndRemovedSourceWithoutChunkLoss() {
+        var torch = new Source(0, 2, 0, 128, 128, 128, 15, 0, true, Support.NONE, false, Spill.NONE);
+        var original = floor(List.of(torch));
+        var scene = scene(original);
+        var before = scene.snapshot();
+        var coverage = solve(before, SUN).dependencies().coverage();
+        scene.chunkChanged(null, 0, 0, true); scene.chunkChanged(null, 0, 0, false);
+        int[] tops = original.data().tops().clone(); tops[0] = 40;
+        scene.set(0, 0, new CoarseScene.Image(
+            new ShadowVolume.TransportSection(original.data().cells().clone(), tops, List.of()), true));
+        var after = scene.publish();
+        assertEquals(before.cell(0, 2, 0), after.cell(0, 2, 0));
+        assertTrue(before.emission(0, 2, 0) > 0); assertEquals(0, after.emission(0, 2, 0));
+        assertTrue(before.openSky(0, 15, 0)); assertFalse(after.openSky(0, 15, 0));
+        coverage.revoke(scene.takeRevocations());
+        assertFalse(coverage.valid(0, 0, 0)); assertTrue(coverage.valid(8, 0, 0));
+    }
+
+    @Test void recenterKeepsOverlappingCaptureAndRevocationRevision() {
+        var scene = scene(floor(List.of()));
+        var before = scene.snapshot();
+        scene.chunkChanged(null, 0, 0, true);
+        scene.move(new CoarseScene.Bounds(-1, 0, 0, 10, 4, 1), 0);
+        var shifted = scene.publish();
+        assertEquals(before.revocationRevision(), shifted.revocationRevision());
+        assertTrue(shifted.knownSection(0, 0, 0)); assertTrue(shifted.knownSection(8, 0, 0));
+        assertEquals(before.cell(0, 0, 0), shifted.cell(0, 0, 0));
+        assertTrue(scene.takeRevocations().isEmpty());
+    }
+    @Test void revokedPlaceholderRemainsKnownAcrossRecenterAndRecapture() {
+        var scene = scene(floor(List.of()));
+        // The reported predecessor disagrees with the captured voxel.
+        scene.blockEdited(new BlockPos(2, 2, 2),
+            new GiScene.Edit(WHITE, VoxelTransport.BLOCKER, false, false, null, null), 0);
+        var revoked = scene.publish();
+        assertTrue(scene.hasRevocations());
+        assertEquals(2, revoked.knownSections());
+        assertTrue(revoked.knownSection(0, 0, 0));
+        assertEquals(VoxelTransport.UNKNOWN, revoked.cell(2, 2, 2));
+        scene.move(new CoarseScene.Bounds(-1, 0, 0, 10, 4, 1), 0);
+        assertEquals(2, scene.publish().knownSections());
+        scene.set(1, 0, floor(List.of()));
+        assertEquals(2, scene.publish().knownSections());
+        assertTrue(scene.snapshot().knownSection(0, 0, 0));
+    }
+
+    @Test void traceRejectsBothRevokedEndpointsAndFreezesEachRecordedFrame(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var scene = scene(floor(List.of()));
+        var capture = scene.snapshot();
+        var field = solve(capture, SUN);
+        var builder = new io.github.lkjsxc.sunsunlantern.core.CoarseAtlas.Builder(
+            field.snapshot(), capture, field.faceCount());
+        while (!builder.complete()) builder.advance(Long.MAX_VALUE);
+        var path = directory.resolve("coarse.csv");
+        String oldFile = System.getProperty("sunsunlantern.giCoarseTrace");
+        String oldPoints = System.getProperty("sunsunlantern.giCoarsePoints");
+        CoarseFrameTrace trace = null;
+        try {
+            System.setProperty("sunsunlantern.giCoarseTrace", path.toString());
+            System.setProperty("sunsunlantern.giCoarsePoints", "0,0,0,1");
+            trace = CoarseFrameTrace.open(); assertNotNull(trace);
+            var endpoint = trace.endpoint(1, 1, 1, field.snapshot(), builder.result());
+            var current = field.dependencies().coverage(); var previous = field.dependencies().coverage();
+            trace.record(trace.begin(1, 0, 2, 0, Quality.FAST), capture, endpoint, endpoint, current, previous);
+            current.revoke(io.github.lkjsxc.sunsunlantern.core.DirtyRegions.empty().block(0, 2, 0));
+            previous.revoke(io.github.lkjsxc.sunsunlantern.core.DirtyRegions.empty().block(0, 2, 0));
+            trace.record(trace.begin(2, 0, 2, 0, Quality.FAST), capture, endpoint, endpoint, current, previous);
+            trace.close(); trace = null;
+            var rows = java.nio.file.Files.readAllLines(path);
+            var header = Arrays.asList(rows.getFirst().split(",", -1));
+            var first = rows.get(1).split(",", -1); var second = rows.get(2).split(",", -1);
+            assertEquals("SOLVED", first[header.indexOf("state")]);
+            assertEquals("PENDING", second[header.indexOf("state")]);
+            assertEquals("true", second[header.indexOf("known")]);
+            assertEquals("", second[header.indexOf("display_incident_r")]);
+            assertEquals("", second[header.indexOf("current_incident_r")]);
+            assertEquals("", second[header.indexOf("previous_incident_r")]);
+        } finally {
+            if (trace != null) trace.close();
+            if (oldFile == null) System.clearProperty("sunsunlantern.giCoarseTrace");
+            else System.setProperty("sunsunlantern.giCoarseTrace", oldFile);
+            if (oldPoints == null) System.clearProperty("sunsunlantern.giCoarsePoints");
+            else System.setProperty("sunsunlantern.giCoarsePoints", oldPoints);
+        }
+    }
+
+}

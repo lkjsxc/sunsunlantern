@@ -17,6 +17,7 @@ if (fabric == null) {
 if (minecraftVersion == '26.3') {
     sourceSets.main.java.srcDir('src/minecraft26.3/java')
     sourceSets.main.resources.srcDir('src/minecraft26.3/resources')
+    sourceSets.test.java.srcDir('src/minecraft26.3Test/java')
 }
 base {
     archivesName = "sunsunlantern-mc${minecraftVersion}"

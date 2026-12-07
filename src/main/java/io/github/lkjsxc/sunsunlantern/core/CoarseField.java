@@ -161,6 +161,8 @@ public final class CoarseField {
     private final Quality quality;
     private final List<Bounds> regions;
     private Scene scene;
+    private final CoarseDependencies dependencies;
+    private CoarseDependencies.Snapshot dependencySnapshot;
     private Sun sun;
     private List<HeldLight> held;
     private final Map<Key, Patch> patches = new HashMap<>();
@@ -178,7 +180,8 @@ public final class CoarseField {
     private int snapshotCursor;
 
     public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality) {
-        this.scene = Objects.requireNonNull(scene);
+        dependencies = new CoarseDependencies(Objects.requireNonNull(scene));
+        this.scene = dependencies;
         this.bounds = Objects.requireNonNull(bounds);
         this.sun = Objects.requireNonNull(sun);
         this.quality = Objects.requireNonNull(quality);
@@ -205,7 +208,8 @@ public final class CoarseField {
      * field. Complete donor/sky topology is retained; partial topology safely resumes.
      */
     public void restart(Scene scene, Sun sun) {
-        this.scene = Objects.requireNonNull(scene);
+        dependencies.source(Objects.requireNonNull(scene));
+        dependencySnapshot = null;
         this.sun = Objects.requireNonNull(sun);
         held = VoxelTransport.snapshotHeldLights(scene);
         snapshot = null; snapshotSamples = null; snapshotCursor = 0;
@@ -239,6 +243,7 @@ public final class CoarseField {
         int x = region.x + scan % region.width;
         int z = region.z + scan / region.width % region.depth;
         int y = region.y + scan / (region.width * region.depth);
+        dependencies.receiver(x, y, z);
         int material = scene.cell(x, y, z);
         if (material == VoxelTransport.UNKNOWN) unknownCells++;
         else knownCells++;
@@ -289,6 +294,7 @@ public final class CoarseField {
                     component |= adjacent & remaining;
                 } while (before != component);
                 var representative = patch.members[Integer.numberOfTrailingZeros(component)];
+                dependencies.receiver(representative.x, representative.y, representative.z);
                 Group group = new Group(patch, component, directionsFor(representative), quality.finalSweep());
                 for (int lane = 0; lane < 4; lane++) {
                     if ((component & (1 << lane)) != 0) patch.members[lane].group = groups.size();
@@ -330,6 +336,7 @@ public final class CoarseField {
         }
         Group group = groups.get(linkGroup);
         MemberState representative = group.representative;
+        dependencies.receiver(representative.x, representative.y, representative.z);
         var directions = refiningSky ? quality.risingSkyDirections(representative.normal) : group.directions;
         var direction = directions[linkSample];
         int result = VoxelTransport.gather(scene, ray,
@@ -343,6 +350,7 @@ public final class CoarseField {
             MemberState hit = find(ray.x, ray.y, ray.z, ray.normal);
             if (hit != null) {
                 group.hits[linkSample] = hit.id;
+                dependencies.donor(hit.x, hit.y, hit.z);
                 // Material is the actual hit voxel, never the patch representative.
                 group.materials[linkSample] = result;
             }
@@ -363,9 +371,14 @@ public final class CoarseField {
     }
 
     private void primaryStep() {
+        dependencies.primary();
         MemberState member = members.get(primaryCursor);
         Group group = groups.get(member.group);
+        dependencies.receiver(member.x, member.y, member.z);
         if (!primaryStarted) {
+            dependencies.held(held, VoxelTransport.point(member.x, VoxelTransport.DX[member.normal]),
+                VoxelTransport.point(member.y, VoxelTransport.DY[member.normal]),
+                VoxelTransport.point(member.z, VoxelTransport.DZ[member.normal]));
             ray.primary.begin(scene, sun, ray,
                 VoxelTransport.point(member.x, VoxelTransport.DX[member.normal]),
                 VoxelTransport.point(member.y, VoxelTransport.DY[member.normal]),
@@ -474,8 +487,14 @@ public final class CoarseField {
             if (clock.getAsLong() - start >= budgetNs) return false;
         }
         snapshot = new Snapshot(bounds, sun, quality, snapshotSamples, knownCells, unknownCells);
+        dependencySnapshot = dependencies.snapshot(quality.finalSweep());
         snapshotSamples = null;
         return true;
+    }
+
+    public CoarseDependencies.Snapshot dependencies() {
+        snapshot();
+        return dependencySnapshot;
     }
 
     private static Spectrum spectrum(float[] values, int offset) {
@@ -484,7 +503,8 @@ public final class CoarseField {
 
     /** Approximate retained Java storage, including arrays and sparse map entries. */
     public long approximateBytes() {
-        long bytes = 256L + 144L * patches.size() + 96L * members.size();
+        long bytes = 256L + 144L * patches.size() + 96L * members.size() + dependencies.approximateBytes();
+        if (dependencySnapshot != null) bytes += dependencySnapshot.approximateBytes();
         for (Group group : groups)
             bytes += 112L + 8L * group.hits.length + 4L * group.indirect.length;
         if (snapshot != null) bytes += 224L * groups.size() + 96L * members.size();

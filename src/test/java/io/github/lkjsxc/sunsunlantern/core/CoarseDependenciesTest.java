@@ -1,0 +1,175 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import static org.junit.jupiter.api.Assertions.*;
+import io.github.lkjsxc.sunsunlantern.core.CoarseField.Bounds;
+import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class CoarseDependenciesTest {
+    private static final int WHITE = VoxelTransport.DIFFUSE | 0xd0d0d0;
+    private static final Sun BEAM = new Sun(.6, .8, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+    private static final Sun DARK = new Sun(0, 1, 0, 0);
+    private record Cell(int x, int y, int z) {}
+    private static final class World implements CoarseField.RegionalScene {
+        final Map<Cell, Integer> blocks = new HashMap<>();
+        List<Emitter> lights = List.of();
+        List<HeldLight> held = List.of();
+        void set(int x, int y, int z, int material) { blocks.put(new Cell(x, y, z), material); }
+        void floor(int x) { for (int dx = 0; dx < 2; dx++) for (int z = 0; z < 2; z++) set(x + dx, 0, z, WHITE); }
+        @Override public List<Bounds> receiverRegions() {
+            return blocks.keySet().stream().map(c -> new Bounds(c.x, c.y, c.z, 1, 1, 1)).toList();
+        }
+        @Override public int cell(int x, int y, int z) {
+            return x >= -64 && x < 320 && y >= -16 && y < 80 && z >= -64 && z < 64
+                ? blocks.getOrDefault(new Cell(x, y, z), VoxelTransport.AIR) : VoxelTransport.UNKNOWN;
+        }
+        @Override public boolean openSky(int x, int y, int z) {
+            for (var c : blocks.keySet()) if (c.x == x && c.z == z && c.y >= y) return false;
+            return cell(x, y, z) != VoxelTransport.UNKNOWN;
+        }
+        @Override public List<Emitter> emitters(int x, int y, int z) { return lights; }
+        @Override public List<HeldLight> heldLights() { return held; }
+    }
+    private static CoarseField solve(World world, Sun sun, Quality quality) {
+        var field = new CoarseField(world, new Bounds(-32, -8, -32, 320, 80, 64), sun, quality);
+        finish(field);
+        return field;
+    }
+    private static void finish(CoarseField field) {
+        for (int n = 0; !field.complete(); n++) {
+            assertTrue(n < 100_000);
+            field.advance(1_000_000);
+        }
+        field.snapshot();
+    }
+    private static byte[] mask(int width, CoarseDependencies.Coverage current, CoarseDependencies.Coverage previous) {
+        var known = new byte[width]; Arrays.fill(known, (byte) 1);
+        CoarseDependencies.mask(known, 0, 0, 0, width, 1, 1, current, previous);
+        return known;
+    }
+
+    @Test void blockerAcrossColumnBoundaryRevokesBothEndpointsAndPreservesDistantLight() {
+        for (var quality : Quality.values()) {
+            var world = new World(); world.floor(0); world.floor(128);
+            var field = solve(world, BEAM, quality);
+            assertTrue(field.incident(0, 0, 0, 1)[0] > 0);
+            var builder = new CoarseAtlas.Builder(field.snapshot(), world, field.faceCount());
+            while (!builder.complete()) builder.advance(Long.MAX_VALUE);
+            var atlas = builder.result();
+            int control = atlas.slot(128, 0, 0, 1);
+            float controlLight = atlas.component(control, 0, 0);
+            var current = field.dependencies().coverage();
+            var previous = field.dependencies().coverage();
+            // The 56-block primary ray from (0,0,0) crosses this different column.
+            world.set(18, 25, 0, WHITE);
+            var dirty = DirtyRegions.empty().block(18, 25, 0).blockColumn(18, 0);
+            assertTrue(current.revoke(dirty)); previous.revoke(dirty);
+            assertFalse(current.valid(0, 0, 0));
+            assertTrue(current.valid(8, 0, 0));
+            assertEquals(7, mask(9, current, previous)[0]);
+            assertEquals(1, mask(9, current, previous)[8]);
+            assertEquals(controlLight, atlas.component(control, 0, 0), "retained radiance and hash chains stay intact");
+
+            var replacement = solve(world, BEAM, quality);
+            assertEquals(0, replacement.incident(0, 0, 0, 1)[0]);
+            var fresh = replacement.dependencies().coverage();
+            assertEquals(5, mask(9, fresh, current)[0], "revocation follows old current into the previous role");
+            assertEquals(1, mask(9, fresh, current)[8]);
+        }
+    }
+
+    @Test void sourceRemovalWithUnchangedAirRevokesLocallyAndSealedRoomCompletesBlack() {
+        for (var quality : Quality.values()) {
+            var world = new World(); world.floor(0); world.floor(128);
+            for (int x = -1; x <= 2; x++) for (int z = -1; z <= 2; z++) {
+                world.set(x, 3, z, WHITE);
+                for (int y = 0; y <= 2; y++) if (x == -1 || x == 2 || z == -1 || z == 2)
+                    world.set(x, y, z, WHITE);
+            }
+            world.lights = List.of(new Emitter(.5, 2.5, .5, 2, 1, .5f));
+            var lit = solve(world, DARK, quality);
+            assertTrue(lit.incident(0, 0, 0, 1)[0] > 0);
+            var coverage = lit.dependencies().coverage();
+            int material = world.cell(0, 2, 0);
+            world.lights = List.of();
+            coverage.revoke(DirtyRegions.empty().block(0, 2, 0));
+            assertEquals(material, world.cell(0, 2, 0));
+            assertFalse(coverage.valid(0, 0, 0));
+            assertTrue(coverage.valid(8, 0, 0));
+            var dark = solve(world, BEAM, quality);
+            assertArrayEquals(new float[9], dark.incident(0, 0, 0, 1));
+        }
+    }
+
+    @Test void donorInfluenceUsesSynchronousBoundedReverseEdges() {
+        var reads = new CoarseDependencies(new World());
+        reads.receiver(0, 0, 0); reads.cell(1000, 0, 0);
+        for (int x = 16; x <= 48; x += 16) {
+            reads.receiver(x, 0, 0); reads.donor(x - 16, 0, 0);
+        }
+        var coverage = reads.snapshot(2).coverage();
+        coverage.revoke(DirtyRegions.empty().block(1000, 0, 0));
+        assertFalse(coverage.valid(0, 0, 0));
+        assertFalse(coverage.valid(1, 0, 0));
+        assertFalse(coverage.valid(2, 0, 0));
+        assertTrue(coverage.valid(3, 0, 0), "two Jacobi orders cannot reach a third donor hop");
+    }
+
+    @Test void skyHeightsAndEmptyEmitterBinsAreDependencies() {
+        var reads = new CoarseDependencies(new World());
+        reads.receiver(0, 0, 0); reads.openSky(32, 80, 0);
+        reads.receiver(128, 0, 0); reads.emitters(128, 1, 0);
+        var dependencies = reads.snapshot(6);
+        var sky = dependencies.coverage();
+        sky.revoke(DirtyRegions.empty().column(2, 0));
+        assertFalse(sky.valid(0, 0, 0)); assertTrue(sky.valid(8, 0, 0));
+        var source = dependencies.coverage();
+        source.revoke(DirtyRegions.empty().block(144, 4, 0));
+        assertTrue(source.valid(0, 0, 0)); assertFalse(source.valid(8, 0, 0));
+    }
+
+    @Test void heldRemovalTracksItsReachBeforeBouncePropagation() {
+        var world = new World(); world.floor(0); world.floor(128);
+        world.held = List.of(new HeldLight(.5, 2.5, .5, 2, 1, .5f, 12));
+        var field = solve(world, DARK, Quality.FULL);
+        var coverage = field.dependencies().coverage();
+        var latestPose = List.of(new HeldLight(64.5, 2.5, .5, 2, 1, .5f, 12));
+        var removal = CoarseDependencies.heldRemoval(latestPose, List.of(), world.held, world.held);
+        coverage.revoke(removal);
+        assertFalse(coverage.valid(0, 0, 0), "removal revokes the displayed old position, not just the latest pose");
+        assertTrue(coverage.valid(8, 0, 0));
+        assertTrue(CoarseDependencies.heldRemoval(world.held, latestPose, world.held, List.of()).isEmpty(),
+            "ordinary held movement keeps completed light until replacement");
+    }
+
+    @Test void warmRestartCannotMutateAnOlderEndpointsDependencies() {
+        var world = new World(); world.floor(0);
+        var field = solve(world, new Sun(0, 1, 0, 1), Quality.FULL);
+        var old = field.dependencies().coverage();
+        field.restart(world, BEAM); finish(field);
+        var next = field.dependencies().coverage();
+        var remoteRaySection = DirtyRegions.empty().block(29, 40, 0);
+        old.revoke(remoteRaySection); next.revoke(remoteRaySection);
+        assertTrue(old.valid(0, 0, 0));
+        assertFalse(next.valid(0, 0, 0));
+    }
+
+    @Test void masksPreserveWorldCoordinatesAndUnknownStatesAcrossRecenter() {
+        var reads = new CoarseDependencies(new World());
+        reads.receiver(-16, 0, 0); reads.cell(-16, 0, 0);
+        var coverage = reads.snapshot(4).coverage();
+        coverage.revoke(DirtyRegions.empty().block(-16, 0, 0));
+        byte[] shifted = {0, 1, 1};
+        CoarseDependencies.mask(shifted, -2, 0, 0, 3, 1, 1, coverage, coverage);
+        assertArrayEquals(new byte[]{0, 7, 1}, shifted);
+        assertThrows(IllegalArgumentException.class,
+            () -> CoarseDependencies.mask(new byte[0], 0, 0, 0, 1, 1, 1, null, null));
+    }
+}

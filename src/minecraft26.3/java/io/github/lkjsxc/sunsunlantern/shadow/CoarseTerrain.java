@@ -16,6 +16,8 @@ import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
 import io.github.lkjsxc.sunsunlantern.core.CelestialUniforms;
 import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
+import io.github.lkjsxc.sunsunlantern.core.CoarseDependencies;
+import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.GiDisplayHistory;
@@ -50,13 +52,16 @@ public final class CoarseTerrain {
     private static CoarseFrameTrace.Frame traceFrame;
     private static CoarseScene.Snapshot traceCapture;
     private static CoarseFrameTrace.Endpoint traceCurrent, tracePrevious;
+    private static CoarseDependencies.Coverage traceCurrentCoverage, tracePreviousCoverage;
     private static long uploadedBytes;
     private static boolean published;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final long SLICE_NS = 500_000;
     private static final int UPLOAD_ROWS = 2;
     private static ClientLevel world;
-    private static long epoch, sequence, captureRevocation;
+    private static long epoch, sequence;
+    private static boolean knownDirty;
+    private static Atlas knownCurrent, knownPrevious;
     private static double displayClock, geometryTransitionStart;
     private static GiDisplayHistory.Release transition;
     private static final GiCelestialAdmission SOURCES = new GiCelestialAdmission();
@@ -94,6 +99,7 @@ public final class CoarseTerrain {
         long coreBytes = -1, snapshotBytes, captureBytes = -1;
         CoarseFrameTrace.Endpoint trace;
         CoarseField.Snapshot snapshot;
+        CoarseDependencies.Snapshot dependencies;
         CoarseAtlas.Builder builder;
         boolean done;
         Work(long epoch, long sequence, long startedNs, CoarseScene.Snapshot scene,
@@ -116,12 +122,14 @@ public final class CoarseTerrain {
         final Work work;
         final CoarseField.Snapshot snapshot;
         final CoarseFrameTrace.Endpoint trace;
+        final CoarseDependencies.Coverage coverage;
         final GpuTexture keys, light;
         final GpuTextureView keysView, lightView;
         int rows;
         Atlas(CoarseAtlas data, Work work, CoarseField.Snapshot snapshot) {
             this.data = data; this.work = work; this.snapshot = snapshot;
             this.trace = work == null ? null : work.trace;
+            this.coverage = work == null ? null : work.dependencies.coverage();
             var device = RenderSystem.getDevice();
             checkTexture(GpuFormat.RGBA32_SINT, CoarseAtlas.WIDTH, data.height());
             checkTexture(GpuFormat.RGBA16_FLOAT, CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, data.height());
@@ -183,7 +191,7 @@ public final class CoarseTerrain {
                 if (TIMING) LanternClient.LOGGER.info("GI coarse celestial proposal ns={} generation={} time={} rain={} thunder={}",
                     proposalStartedNs, proposal.generation(), time, rain, thunder);
             }
-            if (uploading != null && uploading.rows == uploading.data.height()
+            if (!CAPTURE.hasRevocations() && uploading != null && uploading.rows == uploading.data.height()
                 && uploading.work.source.generation() == proposal.generation() && progress() >= 1
                 && SOURCES.admitReady(proposal.generation())) {
                 admittedInput = proposalInput; proposalInput = null;
@@ -212,20 +220,35 @@ public final class CoarseTerrain {
 
     static void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
         CAPTURE.blockEdited(level, pos, edit);
-        if (level == world && CAPTURE.containsColumn(pos.getX() >> 4, pos.getZ() >> 4)
-            && (edit.geometry() || edit.height() || edit.removedSource())) invalidate();
+        if (level == world && (edit.geometry() || edit.height() || edit.removedSource())) {
+            var dirty = DirtyRegions.empty().block(pos.getX(), pos.getY(), pos.getZ());
+            if (edit.height()) dirty.blockColumn(pos.getX(), pos.getZ());
+            // GiTerrain admits a Sun before prepare(): retire a stale uploaded
+            // proposal here, not after it could justify that admission.
+            revoke(dirty);
+        }
     }
     static void chunkChanged(ClientLevel level, int x, int z, boolean unloaded) {
-        CAPTURE.chunkChanged(level, x, z);
-        if (level == world && unloaded && CAPTURE.containsColumn(x, z)) invalidate();
+        CAPTURE.chunkChanged(level, x, z, unloaded);
     }
-    private static void invalidate() {
-        // Source removal or a new blocker invalidates both temporal endpoints.
+    private static void retireWork() {
+        // A pre-edit worker/upload may finish, but cannot publish in this epoch.
         epoch++;
-        if (current != null) { current.close(); current = null; }
-        if (previous != null) { previous.close(); previous = null; }
         if (uploading != null) { uploading.close(); uploading = null; }
         waiting = null; work = null; observed = null;
+    }
+    private static void revoke(DirtyRegions dirty) {
+        if (dirty.isEmpty()) return;
+        retireWork();
+        if (current != null) current.coverage.revoke(dirty);
+        if (previous != null) previous.coverage.revoke(dirty);
+        knownDirty = true;
+    }
+    private static void invalidate() {
+        retireWork();
+        if (current != null) { current.close(); current = null; }
+        if (previous != null) { previous.close(); previous = null; }
+        knownDirty = true;
     }
 
     static void prepare(ClientLevel level, ShadowVolume volume, Vec3 camera, BlockPos block,
@@ -240,11 +263,13 @@ public final class CoarseTerrain {
         var before = captured;
         captured = CAPTURE.update(level, volume, block,
             Minecraft.getInstance().options.getEffectiveRenderDistance(), held);
-        if (before != null && (before.heldLights().size() > captured.heldLights().size()
-            || captureRevocation != captured.revocationRevision())) invalidate();
-        captureRevocation = captured.revocationRevision();
+        var dirty = CAPTURE.takeRevocations();
+        if (before != null) dirty.addAll(CoarseDependencies.heldRemoval(before.heldLights(), captured.heldLights(),
+            current == null ? List.of() : current.work.scene.heldLights(),
+            previous == null ? List.of() : previous.work.scene.heldLights()));
+        revoke(dirty);
         if (unavailable) { end(); return; }
-        try { resources(); uploadKnown(); }
+        try { resources(); }
         catch (RuntimeException failure) {
             invalidate(); unavailable = true; end();
             LanternClient.LOGGER.error("Coarse diffuse resources unavailable; keeping native renderer routing", failure);
@@ -309,6 +334,14 @@ public final class CoarseTerrain {
             if (continuing || changed) schedule(executor, now, continuing);
         }
         RELEASES.keySet().removeIf(source -> !liveSource(source));
+        // Endpoint roles may have changed above. Publish their exact validity
+        // bits together, before the first draw using those roles.
+        try { uploadKnown(); }
+        catch (RuntimeException failure) {
+            invalidate(); unavailable = true; end();
+            LanternClient.LOGGER.error("Coarse validity upload failed; using native renderer routing", failure);
+            return;
+        }
         trace(now);
     }
 
@@ -332,6 +365,8 @@ public final class CoarseTerrain {
         }
         traceCapture = captured; traceCurrent = current == null ? null : current.trace;
         tracePrevious = previous == null ? null : previous.trace;
+        traceCurrentCoverage = current == null ? null : current.coverage;
+        tracePreviousCoverage = previous == null ? null : previous.coverage;
     }
 
     /** Quiescent retained-storage estimate. Shared captures may be counted twice,
@@ -349,6 +384,7 @@ public final class CoarseTerrain {
         for (Atlas atlas : new Atlas[] {current, previous, uploading, empty}) {
             if (atlas == null) continue;
             bytes += atlas.data.bufferBytes();
+            if (atlas.coverage != null) bytes += atlas.coverage.approximateBytes();
             if (atlas.work != null) works.put(atlas.work, Boolean.TRUE);
         }
         if (waiting != null) bytes += waiting.atlas.bufferBytes();
@@ -396,7 +432,10 @@ public final class CoarseTerrain {
             long encodeStart = System.nanoTime();
             if (next.field.complete() && System.nanoTime() - start < SLICE_NS
                 && next.field.prepareSnapshot(Math.max(0, SLICE_NS - (System.nanoTime() - start)))) {
-                if (next.snapshot == null) next.snapshot = next.field.snapshot();
+                if (next.snapshot == null) {
+                    next.snapshot = next.field.snapshot();
+                    next.dependencies = next.field.dependencies();
+                }
                 if (next.builder == null) next.builder = new CoarseAtlas.Builder(next.snapshot, next.scene, next.field.faceCount());
                 if (System.nanoTime() - start < SLICE_NS) next.builder.advance(Math.max(0, SLICE_NS - (System.nanoTime() - start)));
                 next.done = next.builder.complete();
@@ -425,7 +464,8 @@ public final class CoarseTerrain {
         if (empty == null) { empty = new Atlas(new CoarseAtlas(List.of()), null, null); empty.upload(1); }
     }
     private static void uploadKnown() {
-        if (knownSnapshot != null && knownSnapshot.sameGeometry(captured)) { knownSnapshot = captured; return; }
+        if (!knownDirty && knownCurrent == current && knownPrevious == previous
+            && knownSnapshot != null && knownSnapshot.sameGeometry(captured)) { knownSnapshot = captured; return; }
         int width = captured.sectionWidth(), height = captured.sectionHeight() * captured.sectionDepth();
         int size = Math.multiplyExact(width, height);
         checkTexture(GpuFormat.R8_UNORM, width, height);
@@ -445,10 +485,13 @@ public final class CoarseTerrain {
         }
         byte[] available = new byte[size];
         captured.writeKnown(available);
+        CoarseDependencies.mask(available, captured.sectionX(), captured.sectionY(), captured.sectionZ(),
+            captured.sectionWidth(), captured.sectionHeight(), captured.sectionDepth(),
+            current == null ? null : current.coverage, previous == null ? null : previous.coverage);
         knownStaging.clear(); knownStaging.put(available).flip();
         TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), known, knownStaging, 0, 0, width, height);
         uploadedBytes += size;
-        knownSnapshot = captured;
+        knownSnapshot = captured; knownCurrent = current; knownPrevious = previous; knownDirty = false;
     }
     private static float progress() {
         return previous == null ? 1 : transition != null ? transition.weight(displayClock)
@@ -494,15 +537,17 @@ public final class CoarseTerrain {
             + (empty == null ? 0 : empty.data.bufferBytes()) + (long) knownWidth * knownHeight;
     }
     static void end() {
-        if (traceFrame != null) TRACE.record(traceFrame, traceCapture, traceCurrent, tracePrevious);
+        if (traceFrame != null) TRACE.record(traceFrame, traceCapture, traceCurrent, tracePrevious,
+            traceCurrentCoverage, tracePreviousCoverage);
         traceFrame = null; traceCapture = null; traceCurrent = tracePrevious = null;
+        traceCurrentCoverage = tracePreviousCoverage = null;
         prepared = false; frame = null;
     }
     static void clear() {
         end(); invalidate();
         // An obsolete job can finish safely against its immutable scene.
         pending = null; world = null; requestedQuality = null; viewSun = null; viewGeneration = 0;
-        captured = knownSnapshot = null; unavailable = false; requestedSource = pendingSource = null; transition = null;
+        captured = knownSnapshot = null; knownCurrent = knownPrevious = null; unavailable = false; requestedSource = pendingSource = null; transition = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
     }
     static void close() {

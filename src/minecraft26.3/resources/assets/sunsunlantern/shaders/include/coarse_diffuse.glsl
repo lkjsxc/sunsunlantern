@@ -28,12 +28,14 @@ uint lanternCoarseHash(ivec3 cell, int face) {
     return h ^ (h >> 16u);
 }
 
-bool lanternCoarseKnown(ivec3 cell) {
+int lanternCoarseState(ivec3 cell) {
     ivec3 section = (cell >> 4) - CoarseOrigin.xyz;
-    if (any(lessThan(section, ivec3(0))) || any(greaterThanEqual(section, CoarseGrid.xyz))) return false;
-    return texelFetch(LanternCoarseKnown,
-        ivec2(section.x, section.y * CoarseGrid.z + section.z), 0).r > 0.0;
+    if (any(lessThan(section, ivec3(0))) || any(greaterThanEqual(section, CoarseGrid.xyz))) return 0;
+    return int(round(255.0 * texelFetch(LanternCoarseKnown,
+        ivec2(section.x, section.y * CoarseGrid.z + section.z), 0).r));
 }
+
+bool lanternCoarseKnown(ivec3 cell) { return (lanternCoarseState(cell) & 1) != 0; }
 
 // Zero means no completed exact face. A solved black face still has full coverage.
 // Only radiance is grouped by the worker; the key and primary visibility are exact.
@@ -70,9 +72,14 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
 }
 
 vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode) {
-    vec4 current = lanternCoarseEndpoint(LanternCoarseKeys, LanternCoarseLight,
-        CoarseMasks.x, cell, face, albedo, mode);
-    vec4 previous = CoarseMasks.w == 0 ? vec4(0.0)
+    int state = lanternCoarseState(cell);
+    // Retained endpoints cover only currently addressable sections. Revocation
+    // gates each endpoint before fallback, including the previous-only case.
+    if ((state & 1) == 0) return vec4(0.0);
+    vec4 current = (state & 2) != 0 ? vec4(0.0)
+        : lanternCoarseEndpoint(LanternCoarseKeys, LanternCoarseLight,
+            CoarseMasks.x, cell, face, albedo, mode);
+    vec4 previous = CoarseMasks.w == 0 || (state & 4) != 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarsePreviousKeys, LanternCoarsePreviousLight,
             CoarseMasks.y, cell, face, albedo, mode);
     if (current.a == 0.0) return previous;
