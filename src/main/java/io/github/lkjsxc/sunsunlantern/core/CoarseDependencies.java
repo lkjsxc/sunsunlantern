@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,12 +30,19 @@ public final class CoarseDependencies implements Scene {
         Section section() { return new Section(x >> SECTION_SHIFT, y >> SECTION_SHIFT, z >> SECTION_SHIFT); }
         Column column() { return new Column(x >> SECTION_SHIFT, z >> SECTION_SHIFT); }
     }
-    private static final class Reads {
+    private static class Contacts {
         final Int2LongOpenHashMap cells = new Int2LongOpenHashMap(4);
         Int2LongOpenHashMap sky;
+    }
+    private static final class Reads extends Contacts {
         Set<Tile> lights;
         Set<Section> skyEdges;
         final Set<Section> emitters = new HashSet<>();
+    }
+    private record GroupContacts(Footprint cells, Footprint sky) {
+        boolean overlaps(long[] materials, long[] heights, BitSet broad) {
+            return cells.overlaps(materials, broad) || sky.overlaps(heights, broad);
+        }
     }
     private record Footprint(int[] tiles, long[] masks) {
         private static final Footprint EMPTY = new Footprint(new int[0], new long[0]);
@@ -84,11 +92,7 @@ public final class CoarseDependencies implements Scene {
                 receivers[next[donor]++] = group;
         }
 
-        void expand(Set<Tile> affected, int sweeps) {
-            if (affected.isEmpty()) return;
-            var frontier = new BitSet(tiles.length);
-            for (int group = 0; group < tiles.length; group++)
-                if (affected.contains(tiles[group])) frontier.set(group);
+        void expand(Set<Tile> affected, BitSet frontier, int sweeps) {
             var visited = (BitSet) frontier.clone();
             for (int sweep = 0; sweep < sweeps && !frontier.isEmpty(); sweep++) {
                 var next = new BitSet(tiles.length);
@@ -114,6 +118,9 @@ public final class CoarseDependencies implements Scene {
     private final Map<Tile, Reads> receivers = new HashMap<>(), primary = new HashMap<>();
     private final Map<Tile, Integer> tileIds = new HashMap<>();
     private final List<Tile> tiles = new ArrayList<>();
+    private final Contacts linkReads = new Contacts();
+    private GroupContacts[] groupContacts;
+    private int link = -1;
     private Map<Tile, Frozen> frozenTopology;
     private int topologyTileCount;
     private boolean primaryMode;
@@ -139,6 +146,25 @@ public final class CoarseDependencies implements Scene {
         flush();
         if (frozenTopology == null) topologyTileCount = tiles.size();
         primaryMode = true; active = null; target = lastTile = null; lastEmitterBin = null;
+    }
+
+    void linkGroups(int count) {
+        groupContacts = new GroupContacts[count];
+    }
+
+    void link(int group) {
+        if (link == group) return;
+        finishLink();
+        link = group;
+    }
+
+    void finishLink() {
+        if (link < 0) return;
+        flush();
+        groupContacts[link] = new GroupContacts(Footprint.freeze(linkReads.cells), Footprint.freeze(linkReads.sky));
+        linkReads.cells.clear();
+        if (linkReads.sky != null) linkReads.sky.clear();
+        link = -1;
     }
 
     void receiver(int x, int y, int z) {
@@ -174,10 +200,11 @@ public final class CoarseDependencies implements Scene {
             tiles.add(lastTile);
         }
         int index = id;
-        if (cellReads != 0) active.cells.put(index, active.cells.get(index) | cellReads);
+        Contacts contacts = link >= 0 ? linkReads : active;
+        if (cellReads != 0) contacts.cells.put(index, contacts.cells.get(index) | cellReads);
         if (skyReads != 0) {
-            if (active.sky == null) active.sky = new Int2LongOpenHashMap(4);
-            active.sky.put(index, active.sky.get(index) | skyReads);
+            if (contacts.sky == null) contacts.sky = new Int2LongOpenHashMap(4);
+            contacts.sky.put(index, contacts.sky.get(index) | skyReads);
         }
         cellReads = skyReads = 0;
     }
@@ -244,7 +271,8 @@ public final class CoarseDependencies implements Scene {
         var frozenPrimary = freeze(primary);
         primary.clear();
         active = null; target = lastTile = null;
-        return new Snapshot(tiles.toArray(Tile[]::new), frozenTopology, frozenPrimary, sweeps, topology);
+        return new Snapshot(tiles.toArray(Tile[]::new), frozenTopology, frozenPrimary,
+            groupContacts, sweeps, topology);
     }
 
     private static Map<Tile, Frozen> freeze(Map<Tile, Reads> all) {
@@ -271,19 +299,29 @@ public final class CoarseDependencies implements Scene {
     public static final class Snapshot {
         private final Tile[] tiles;
         private final Map<Tile, Frozen> geometry, primary;
+        private final GroupContacts[] groupContacts;
         private final int sweeps;
         private final Topology topology;
-        private final long bytes;
+        private final long ownBytes, sharedBytes;
 
         private Snapshot(Tile[] tiles, Map<Tile, Frozen> geometry, Map<Tile, Frozen> primary,
-                         int sweeps, Topology topology) {
+                         GroupContacts[] groupContacts, int sweeps, Topology topology) {
             this.tiles = tiles; this.geometry = geometry; this.primary = primary;
+            this.groupContacts = groupContacts;
             this.sweeps = sweeps; this.topology = topology;
-            long size = 64L + 4L * tiles.length + (topology == null ? 0 : topology.approximateBytes());
-            for (var phase : List.of(geometry, primary)) for (var reads : phase.values())
+            ownBytes = 64L + 4L * tiles.length + footprintBytes(primary);
+            long size = footprintBytes(geometry) + (topology == null ? 0 : topology.approximateBytes());
+            if (groupContacts != null) for (var contacts : groupContacts)
+                size += 28L + contacts.cells.approximateBytes() + contacts.sky.approximateBytes();
+            sharedBytes = size;
+        }
+
+        private static long footprintBytes(Map<Tile, Frozen> readsByTile) {
+            long size = 0;
+            for (var reads : readsByTile.values())
                 size += 88L + reads.cells.approximateBytes() + reads.sky.approximateBytes()
                     + 40L * (reads.emitters.size() + reads.skyEdges.size() + reads.lights.size());
-            bytes = size;
+            return size;
         }
 
         private long[] dirtyMasks(Set<Voxel> changed) {
@@ -340,11 +378,25 @@ public final class CoarseDependencies implements Scene {
                     }
                 }
             });
-            if (topology != null) topology.expand(affected, sweeps);
+            if (topology != null) {
+                var seeds = new BitSet(topology.tiles.length);
+                for (int group = 0; group < topology.tiles.length; group++) {
+                    if (affected.contains(topology.tiles[group]) ||
+                        groupContacts != null && groupContacts[group].overlaps(cells, sky, broad)) seeds.set(group);
+                }
+                for (int group = seeds.nextSetBit(0); group >= 0; group = seeds.nextSetBit(group + 1))
+                    affected.add(topology.tiles[group]);
+                topology.expand(affected, seeds, sweeps);
+            }
             return affected;
         }
         public Coverage coverage() { return new Coverage(this); }
-        public long approximateBytes() { return bytes; }
+        public long approximateBytes() { return ownBytes + sharedBytes; }
+        public long referencedBytes(IdentityHashMap<Object, Boolean> seen) {
+            if (seen.put(this, Boolean.TRUE) != null) return 0;
+            Object shared = topology == null ? geometry : topology;
+            return ownBytes + (seen.put(shared, Boolean.TRUE) == null ? sharedBytes : 0);
+        }
     }
 
     /** Render-thread validity belongs to one endpoint across its display roles. */
@@ -355,7 +407,9 @@ public final class CoarseDependencies implements Scene {
         public boolean revoke(DirtyRegions dirty) { return revoked.addAll(dependencies.affected(dirty)); }
         public boolean hasRevocations() { return !revoked.isEmpty(); }
         public boolean validAt(int x, int y, int z) { return !revoked.contains(Tile.at(x, y, z)); }
-        public long approximateBytes() { return dependencies.approximateBytes() + 48L * revoked.size(); }
+        public long referencedBytes(IdentityHashMap<Object, Boolean> seen) {
+            return dependencies.referencedBytes(seen) + 48L * revoked.size();
+        }
     }
 
     /** Removing a held source must also revoke its older displayed positions.

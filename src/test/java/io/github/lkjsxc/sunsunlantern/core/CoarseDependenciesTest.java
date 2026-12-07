@@ -143,6 +143,24 @@ class CoarseDependenciesTest {
         assertTrue(source.validAt(0, 0, 0)); assertFalse(source.validAt(128, 0, 0));
     }
 
+    @Test void geometricLinkReadSeedsOnlyTheGroupThatMadeIt() {
+        var reads = new CoarseDependencies(new World());
+        reads.linkGroups(4);
+        reads.receiver(0, 0, 0); reads.link(0); reads.cell(8, 8, 8);
+        reads.receiver(0, 1, 0); reads.link(1); reads.cell(8, 8, 9);
+        reads.receiver(16, 0, 0); reads.link(2); reads.cell(9, 8, 8);
+        reads.receiver(32, 0, 0); reads.link(3); reads.cell(9, 8, 8);
+        reads.finishLink();
+        var topology = new Topology(new Tile[]{Tile.at(0, 0, 0), Tile.at(0, 1, 0),
+            Tile.at(16, 0, 0), Tile.at(32, 0, 0)}, new int[][]{{}, {}, {1}, {0}});
+
+        var coverage = reads.snapshot(6, topology).coverage();
+        coverage.revoke(DirtyRegions.empty().voxel(8, 8, 8));
+        assertFalse(coverage.validAt(0, 0, 0));
+        assertTrue(coverage.validAt(16, 0, 0));
+        assertFalse(coverage.validAt(32, 0, 0));
+    }
+
     @Test void heldRemovalTracksItsReachBeforeBouncePropagation() {
         var world = new World(); world.floor(0); world.floor(128);
         world.held = List.of(new HeldLight(.5, 2.5, .5, 2, 1, .5f, 12));

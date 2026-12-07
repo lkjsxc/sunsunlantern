@@ -283,6 +283,7 @@ public final class CoarseField {
 
     private void groupStep() {
         if (patchCursor == patchOrder.size()) {
+            dependencies.linkGroups(groups.size());
             phase = Phase.LINKS;
             return;
         }
@@ -340,6 +341,7 @@ public final class CoarseField {
 
     private void linkStep() {
         if (linkGroup == groups.size()) {
+            dependencies.finishLink();
             topologyComplete = true;
             phase = members.isEmpty() ? Phase.COMPLETE : Phase.PRIMARY;
             return;
@@ -347,6 +349,7 @@ public final class CoarseField {
         Group group = groups.get(linkGroup);
         MemberState representative = group.representative;
         dependencies.receiver(representative.x, representative.y, representative.z);
+        dependencies.link(linkGroup);
         var directions = refiningSky ? quality.risingSkyDirections(representative.normal) : group.directions;
         var direction = directions[linkSample];
         int result = VoxelTransport.gather(scene, ray,

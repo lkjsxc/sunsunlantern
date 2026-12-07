@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.locks.LockSupport;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -69,6 +70,8 @@ public final class CoarseTerrain {
     private static final int UPLOAD_ROWS = 8;
     private static final int MOVING_UPLOAD_ROWS = 2;
     private static final long MOTION_GRACE_NS = 350_000_000;
+    private static final long MOVING_WORKER_PAUSE_NS = 200_000;
+    private static volatile boolean paceWorker;
     private static final int MASK_WIDTH = 512;
     private static ClientLevel world;
     private static long epoch, sequence;
@@ -184,13 +187,15 @@ public final class CoarseTerrain {
                         if (next.done) {
                             if (TIMING || TRACE != null) {
                                 next.snapshotBytes = 224L * next.snapshot.groupCount() + 96L * next.field.faceCount();
-                                next.coreBytes = next.field.approximateBytes() - next.snapshotBytes;
+                                next.coreBytes = next.field.approximateBytes() - next.snapshotBytes
+                                    - next.dependencies.approximateBytes();
                             }
                             if (TRACE != null) next.trace = TRACE.endpoint(next.sequence, next.epoch, next.startedNs,
                                 next.snapshot, next.builder.result());
                             result.complete(next);
                             return;
                         }
+                        if (paceWorker) LockSupport.parkNanos(MOVING_WORKER_PAUSE_NS);
                         start = System.nanoTime();
                     }
                 } catch (Throwable failure) {
@@ -393,7 +398,8 @@ public final class CoarseTerrain {
         // still cover the view. Cold and revoked endpoints rebuild at full rate.
         boolean moving = lastHorizontalMotion != 0 && now - lastHorizontalMotion < MOTION_GRACE_NS;
         boolean retainDuringUpload = current != null && !current.coverage.hasRevocations() && SOURCES.proposal() == null;
-        int uploadRows = moving && retainDuringUpload ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS;
+        paceWorker = moving && retainDuringUpload;
+        int uploadRows = paceWorker ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS;
         if (uploading != null) try { uploaded = uploading.upload(uploadRows); }
         catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Coarse atlas upload failed; using native renderer routing", failure);
@@ -476,13 +482,14 @@ public final class CoarseTerrain {
         var works = new java.util.IdentityHashMap<Work, Boolean>();
         var fields = new java.util.IdentityHashMap<CoarseField, Boolean>();
         var captures = new java.util.IdentityHashMap<CoarseScene.Snapshot, Boolean>();
+        var dependencyStorage = new java.util.IdentityHashMap<Object, Boolean>();
         captures.put(captured, Boolean.TRUE);
         if (work != null) works.put(work, Boolean.TRUE);
         if (waiting != null) works.put(waiting, Boolean.TRUE);
         for (Atlas atlas : new Atlas[] {current, previous, uploading, empty}) {
             if (atlas == null) continue;
             bytes += atlas.data.bufferBytes();
-            if (atlas.coverage != null) bytes += atlas.coverage.approximateBytes();
+            if (atlas.coverage != null) bytes += atlas.coverage.referencedBytes(dependencyStorage);
             if (atlas.scene != null && captures.put(atlas.scene, Boolean.TRUE) == null)
                 bytes += atlas.scene.measuredBytes();
         }
@@ -490,7 +497,7 @@ public final class CoarseTerrain {
         for (Work value : works.keySet()) {
             if (value.coreBytes < 0) return -1;
             if (fields.put(value.field, Boolean.TRUE) == null) bytes += value.coreBytes;
-            bytes += value.snapshotBytes;
+            bytes += value.snapshotBytes + value.dependencies.referencedBytes(dependencyStorage);
             if (captures.put(value.scene, Boolean.TRUE) == null) bytes += value.captureBytes;
         }
         return bytes;
@@ -604,7 +611,7 @@ public final class CoarseTerrain {
     static void clear() {
         end(); invalidate();
         world = null; requestedQuality = null; viewSun = null; viewGeneration = 0;
-        eye = null; lastHorizontalMotion = 0;
+        eye = null; lastHorizontalMotion = 0; paceWorker = false;
         captured = knownSnapshot = null; knownCurrent = knownPrevious = null; unavailable = false; requestedSource = null; transition = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
     }
