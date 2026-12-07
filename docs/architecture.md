@@ -560,14 +560,15 @@ joining opposite sides of thin walls or roofs. An immutable completed table
 stays bound while its replacement is uploaded in rows. Matching completed faces
 blend; missing replacement faces retain the prior completed endpoint. A separate
 mask records section residency and endpoint validity for four-block tiles.
-Known pending receivers use retained light or black, never mesh light. Texture
+A revoked receiver stays black until a solve replaces it. Texture
 allocation checks use each format's declared device limits. An oversized or
 failed replacement is reported and selects native renderer routing until the
 world or quality state is reset; it does not silently freeze an old celestial
 key or pretend to cover the remaining render distance. Failed resources are not
-retried every frame. This is the explicit unsupported-resource exception. Only
-sections with no captured voxel data use the explicit mesh skylight/block-light
-fallback. Column load/unload events change residency, not captured geometry. Immutable
+retried every frame. This is the explicit unsupported-resource exception. The
+mesh skylight/block-light fallback lights a full-cube face only while no table
+supplies it: in a section with no captured voxel data, or in a captured section
+whose solve has not been published. Solved faces take no mesh light. Column load/unload events change residency, not captured geometry. Immutable
 images survive within the capture overlap; reloads refresh height metadata and
 compare voxel and source contents before advancing revisions. The first coarse solve waits for
 captured receiver data. A dedicated worker runs successive bounded solve and
@@ -615,6 +616,32 @@ overlapping, still-addressable receivers; departed near-atlas cells and large
 or vertical jumps still require a coarse handoff. The near solver's completed
 radiance bytes and fully covered pixels are unchanged. Pixels already partly
 using the former coarse estimate intentionally inherit the new transport.
+
+A whole-domain solve starts again whenever its bounds move, a section is
+captured or a block changes. Over render distance 8 it has about 230,000 faces
+and needs many seconds, so a walking player would leave it behind and see the
+mesh fallback just past the near field. A second CoarseField therefore covers
+the five by five chunks around the camera and seven sections of height. It
+reads the same captured voxels with the same rays, reach, materials and sweep
+counts on its own low-priority worker, and publishes its own world-face table
+(two more textures in the shared coarse bind group). The shader consults it for
+a face that neither whole-domain endpoint supplies, whether missing or revoked,
+through the same lookup and the same coplanar filter. It solves again only when
+its bounds, a section its rays can read, the issued Sun or the quality change,
+and it keeps its ray links when only the Sun changed. That reach is four chunks
+sideways and four sections up for the 56-block Sun ray, and two sections down
+for an 18-block gather ray. It starts once every resident section in the reach
+has been read, because an unread neighbour would stop rays and publish shade
+that is not there; capture reads those sections before the rest of the domain. After a revocation within the reach of a live table, that table keeps lighting
+faces nothing else supplies, but cannot stand in for a revoked face until a
+solve begun after the change has replaced it, so a darkening edit still shows
+black first. The running solve is left to finish and the next starts from the
+edited geometry: lava or water creeping through a cave revokes every second or
+two, and a solve cancelled on each step would never end. Changes outside the
+reach, such as that cave far below the surface, do not disturb it. It carries no
+held light, whose reach ends inside the near field. Donors outside its bounds
+add no bounce, so indirect light is slightly low in its outermost blocks until
+the whole-domain table covers them.
 
 DH uses the shared fragment helper with its own material color and face
 orientation. Its geometry can remain coarser than the voxel receiver positions;

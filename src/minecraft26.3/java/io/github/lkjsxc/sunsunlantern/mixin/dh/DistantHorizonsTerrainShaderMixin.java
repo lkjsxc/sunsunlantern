@@ -41,7 +41,7 @@ abstract class DistantHorizonsTerrainShaderMixin {
                         fragColor = vertexColor;
                         bool lanternUseMesh = false;
                         fragColor.rgb = CoarseMasks.z == 6 ? vec3(0.0) : lanternCoarseValue(
-                            lanternCoarseAlbedo, dhNormal(vNormalIndex), lanternCoarseBlockSky.y,
+                            lanternCoarseAlbedo, dhNormal(vNormalIndex),
                             lanternCoarsePosition, CoarseMasks.z, lanternUseMesh);
                         if (lanternUseMesh && any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) {
                             fragColor.rgb = vertexColor.rgb;

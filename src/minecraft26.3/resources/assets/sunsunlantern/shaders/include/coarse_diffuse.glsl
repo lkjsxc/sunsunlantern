@@ -17,12 +17,15 @@ layout(std140) uniform LanternCoarse {
     vec4 CoarseSkyLight;
     ivec4 CoarseSourceEdits; // current and previous byte offsets and hash masks
     vec4 CoarseMesh; // twilight weight for the coarse mesh fallback
+    ivec4 CoarseLocal; // hash mask of the field around the camera or -1, solved after every change in its reach
 };
 uniform isampler2D LanternCoarseKeys;
 uniform isampler2D LanternCoarsePreviousKeys;
 uniform sampler2D LanternCoarseLight;
 uniform sampler2D LanternCoarsePreviousLight;
 uniform sampler2D LanternCoarseKnown;
+uniform isampler2D LanternCoarseLocalKeys;
+uniform sampler2D LanternCoarseLocalLight;
 
 uint lanternCoarseHash(ivec3 cell, int face) {
     uint h = uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u
@@ -149,10 +152,20 @@ vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode, int sta
     vec4 previous = CoarseMasks.w == 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarsePreviousKeys, LanternCoarsePreviousLight,
             CoarseMasks.y, cell, face, albedo, mode, (state & 4) != 0, offsets.z, offsets.w, edits.zw);
-    if (current.a <= 0.0) return previous.a > 0.0 ? previous : vec4(0.0, 0.0, 0.0, min(current.a, previous.a));
-    if (previous.a <= 0.0) return current;
-    float filterClass = current.a == previous.a ? current.a : 1.0;
-    return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), filterClass);
+    if (current.a > 0.0 && previous.a > 0.0) {
+        float filterClass = current.a == previous.a ? current.a : 1.0;
+        return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), filterClass);
+    }
+    if (current.a > 0.0) return current;
+    if (previous.a > 0.0) return previous;
+    // The whole-domain tables do not supply this face. The field around the
+    // camera solves the same transport. A darkening edit still wins: a revoked
+    // face takes only a table solved after every change within its reach.
+    vec4 none = vec4(0.0, 0.0, 0.0, min(current.a, previous.a));
+    if (CoarseLocal.y == 0 && (none.a < 0.0 || (state & 6) != 0)) return none;
+    vec4 local = lanternCoarseEndpoint(LanternCoarseLocalKeys, LanternCoarseLocalLight,
+        CoarseLocal.x, cell, face, albedo, mode, false, -1, -1, ivec2(-1));
+    return local.a > 0.0 ? local : none;
 }
 
 vec4 lanternCoarseNeighbor(ivec3 cell, int face, vec3 albedo, float filterClass) {
@@ -202,7 +215,7 @@ vec3 lanternMeshNight(vec3 albedo, vec3 normal, float meshSky) {
 
 // Normal terrain and DH both sample the same world-space completed faces.
 // Position is camera relative; integer eye coordinates are added after floor.
-vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, int mode, out bool useMesh) {
+vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out bool useMesh) {
     useMesh = false;
     if (CoarseGrid.w == 0) {
         useMesh = mode == 0;
@@ -230,12 +243,7 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, 
         if (completed.a > 0.0) {
             vec3 solved = fullFace && completed.a > 1.0
                 ? lanternCoarseInterpolate(completed, local, axis, cell, face, albedo) : completed.rgb;
-            if (mode != 0) return solved;
-            // Sparse sky rays can miss a bright opening. Mesh skylight can
-            // establish ambient sky, but carries neither beam nor torch light.
-            float sky = clamp(meshSky, 0.0, 1.0);
-            vec3 skyFill = lanternMeshSky(giToLinear(albedo), normal, sky);
-            return max(solved, skyFill);
+            return solved;
         }
         // A darkening edit wins over a still-bright renderer mesh. This also
         // stops a crossed quad from finding old light below revoked support.
@@ -251,7 +259,7 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, 
 
 vec3 lanternCoarseInspect(vec3 albedo, vec3 normal, vec3 position, int mode) {
     bool useMesh;
-    vec3 value = lanternCoarseValue(albedo, normal, 0.0, position, mode, useMesh);
+    vec3 value = lanternCoarseValue(albedo, normal, position, mode, useMesh);
     return mode >= 1 && mode <= 4 ? giToDisplay(value) : value;
 }
 #endif

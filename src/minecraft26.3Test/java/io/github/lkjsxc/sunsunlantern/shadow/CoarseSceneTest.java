@@ -140,6 +140,58 @@ class CoarseSceneTest {
         assertFalse(occluded.sameReceiverMask(scene.publish()));
     }
 
+    @Test void localFieldSolvesTheSameTransportOverTheChunksAroundTheCamera() {
+        var scene = scene(floor(List.of()));
+        var capture = scene.snapshot();
+        var key = CoarseTerrain.LocalKey.around(capture, new net.minecraft.world.phys.Vec3(130.5, 2, 8.5), 0, 3, 1, Quality.FAST);
+        assertEquals(new CoarseField.Bounds(96, 0, 0, 64, 64, 16), key.bounds());
+        assertEquals(2, key.minX());
+        assertEquals(13, key.maxX());
+        assertEquals(-2, key.minY());
+        assertEquals(7, key.maxY());
+
+        var job = new CoarseTerrain.LocalJob(key, capture, 0);
+        job.submit(Runnable::run, null, SUN);
+        var first = job.result.join();
+        assertFalse(first.reused());
+        int near = first.atlas().slot(131, 0, 5, 1);
+        assertTrue(near >= 0);
+        // The far floor is a receiver of the whole domain only.
+        assertTrue(first.atlas().slot(3, 0, 5, 1) < 0);
+        var whole = solve(capture, SUN);
+        assertEquals(whole.incident(131, 0, 5, 1)[0], first.atlas().component(near, 1, 0));
+        assertTrue(whole.incident(3, 0, 5, 1)[0] > 0);
+
+        // An unchanged neighbourhood keeps its ray links for the next Sun.
+        var dim = new Sun(0, 1, 0, 0.5f, 1, 1, 1, 0, 0, 0, 0);
+        var next = new CoarseTerrain.LocalJob(key, capture, 0);
+        next.submit(Runnable::run, first.field(), dim);
+        var second = next.result.join();
+        assertTrue(second.reused());
+        assertEquals(0.5, second.atlas().component(second.atlas().slot(131, 0, 5, 1), 1, 0), 0.001);
+
+        // Sections out of reach leave the solve alone; one in reach does not.
+        scene.set(0, 1, floor(List.of()));
+        var distant = scene.publish();
+        assertNotSame(capture, distant);
+        assertTrue(distant.sameSections(capture, key.minX(), key.minY(), key.minZ(), key.maxX(), key.maxY(), key.maxZ()));
+        scene.set(7, 1, floor(List.of()));
+        assertFalse(scene.publish().sameSections(capture, key.minX(), key.minY(), key.minZ(), key.maxX(), key.maxY(), key.maxZ()));
+        assertTrue(scene.capturedAround(key.minX(), key.minY(), key.minZ(), key.maxX(), key.maxY(), key.maxZ()));
+    }
+
+    @Test void canceledLocalJobCannotSupplyAnAtlas() {
+        var scene = scene(floor(List.of()));
+        var capture = scene.snapshot();
+        var key = CoarseTerrain.LocalKey.around(capture, new net.minecraft.world.phys.Vec3(8.5, 2, 8.5), 0, 3, 1, Quality.FAST);
+        var queue = new ArrayDeque<Runnable>();
+        var job = new CoarseTerrain.LocalJob(key, capture, 0);
+        job.submit(queue::add, null, SUN);
+        job.result.cancel(false);
+        queue.remove().run();
+        assertTrue(job.result.isCancelled());
+    }
+
     @Test void canceledBackgroundJobCannotSupplyAnAtlas() {
         var scene = scene(floor(List.of()));
         var queue = new ArrayDeque<Runnable>();
