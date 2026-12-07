@@ -35,7 +35,9 @@ final class CoarseScene {
         Arrays.fill(OPEN_TOPS, Integer.MIN_VALUE);
         OPEN = new ShadowVolume.TransportSection(AIR, OPEN_TOPS, List.of());
     }
-    record Image(ShadowVolume.TransportSection data, boolean receivers) {}
+    record Image(ShadowVolume.TransportSection data, boolean receivers, boolean archived) {
+        Image(ShadowVolume.TransportSection data, boolean receivers) { this(data, receivers, false); }
+    }
     private record Column(Image[] images, int[] tops) {}
     private static final Image OPEN_IMAGE = new Image(OPEN, false);
     private static final Image REVOKED_IMAGE;
@@ -122,18 +124,19 @@ final class CoarseScene {
         // both costs, and block copying yields every 64 voxels.
         long deadline = System.nanoTime() + CAPTURE_NS;
         if (archive != null) {
-            archive.request(level, bounds, camera.getY());
+            if (archive.request(level, bounds, camera.getY())) discardArchivedOutside();
             while (System.nanoTime() < deadline) {
                 var distant = archive.poll();
                 if (distant == null) break;
                 int column = column(distant.x(), distant.z());
                 if (column < 0 || chunks[column] != null) continue;
-                for (int i = 0; i < distant.sections().size(); i++) {
-                    int sy = distant.firstSection() + i;
-                    if (columns[column].images[sy - bounds.y] == null) {
-                        set(column, sy, distant.sections().get(i), retained);
-                        copied++;
-                    }
+                var sections = distant.sections();
+                for (int sy = distant.firstSection(); sy < distant.lastSection(); sy++) {
+                    var prior = columns[column].images[sy - bounds.y];
+                    if (prior != null && !prior.archived) continue;
+                    var section = sections.isEmpty() ? null : sections.get(sy - distant.firstSection());
+                    set(column, sy, section == null ? null : new Image(section.data, section.receivers, true), retained);
+                    copied++;
                 }
             }
         }
@@ -374,6 +377,15 @@ final class CoarseScene {
     private boolean receiverColumn(int column) {
         return bounds.receiverColumn(bounds.x + column % bounds.width, bounds.z + column / bounds.width);
     }
+    private void discardArchivedOutside() {
+        for (int column = 0; column < columns.length; column++) {
+            int x = bounds.x + column % bounds.width, z = bounds.z + column / bounds.width;
+            for (int sy = bounds.y; sy < bounds.y + bounds.height; sy++) {
+                var image = columns[column].images[sy - bounds.y];
+                if (image != null && image.archived && !archive.covers(x, sy, z)) set(column, sy, null);
+            }
+        }
+    }
     private void invalidateColumn(int column) {
         if (capture != null && capture.column == column) capture = null;
         for (int y = bounds.y; y < bounds.y + bounds.height; y++) {
@@ -393,8 +405,14 @@ final class CoarseScene {
         if (before == next) return;
         if (before != null && next != null) {
             var data = next.data.reuseGeometry(before.data);
-            next = new Image(data, next.receivers);
-            if (data == before.data && next.receivers == before.receivers) return;
+            next = new Image(data, next.receivers, next.archived);
+            if (data == before.data && next.receivers == before.receivers) {
+                if (before.archived != next.archived) {
+                    var images = columns[column].images.clone(); images[y] = next;
+                    columns[column] = new Column(images, columns[column].tops);
+                }
+                return;
+            }
         }
         boolean visible = receiverColumn(column);
         if (before != null) { known--; if (before.receivers && visible) receivers--; }
