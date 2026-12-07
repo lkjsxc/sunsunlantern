@@ -44,8 +44,6 @@ int lanternCoarseState(ivec3 cell) {
     return (packed & 129) | ((packed >> (2 * (local % 3))) & 6);
 }
 
-bool lanternCoarseKnown(ivec3 cell) { return (lanternCoarseState(cell) & 1) != 0; }
-
 bool lanternCoarseRevoked(int maskOffset, uint slot) {
     if (maskOffset < 0) return false;
     int bits = lanternCoarseMaskByte(maskOffset + int(slot >> 3u));
@@ -82,10 +80,11 @@ vec3 lanternCoarseEditedRgb(int offset) {
     return mix(normal, subnormal, equal(exponent, uvec3(0u)));
 }
 
-// Alpha is zero for missing faces, one for faces excluded from filtering,
-// and sky class plus two for eligible faces. Solved black is still covered.
+// Alpha is negative for revoked faces, zero for missing faces, one for faces
+// excluded from filtering, and sky class plus one for eligible faces.
 vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
-                           ivec3 cell, int face, vec3 albedo, int mode, int faceMask, int sourceMask, ivec2 edits) {
+                           ivec3 cell, int face, vec3 albedo, int mode, bool revoked,
+                           int faceMask, int sourceMask, ivec2 edits) {
     if (mask < 0) return vec4(0.0);
     uint slot = lanternCoarseHash(cell, face) & uint(mask);
     for (int probe = 0; probe < 32; probe++) {
@@ -93,7 +92,7 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
         ivec4 key = texelFetch(keys, at, 0);
         if (key.w == 0) break;
         if ((key.w & 7) == face + 1 && all(equal(key.xyz, cell))) {
-            if (lanternCoarseRevoked(faceMask, slot)) return vec4(0.0);
+            if (revoked || lanternCoarseRevoked(faceMask, slot)) return vec4(0.0, 0.0, 0.0, -1.0);
             ivec2 base = ivec2(at.x * 5, at.y);
             vec4 incident = texelFetch(light, base, 0);
             if (incident.a < 1.0) return vec4(0.0);
@@ -144,14 +143,13 @@ vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode, int sta
         }
     }
     ivec4 edits = (state & 128) == 0 ? ivec4(-1) : CoarseSourceEdits;
-    vec4 current = (state & 2) != 0 ? vec4(0.0)
-        : lanternCoarseEndpoint(LanternCoarseKeys, LanternCoarseLight,
-            CoarseMasks.x, cell, face, albedo, mode, offsets.x, offsets.y, edits.xy);
-    vec4 previous = CoarseMasks.w == 0 || (state & 4) != 0 ? vec4(0.0)
+    vec4 current = lanternCoarseEndpoint(LanternCoarseKeys, LanternCoarseLight,
+        CoarseMasks.x, cell, face, albedo, mode, (state & 2) != 0, offsets.x, offsets.y, edits.xy);
+    vec4 previous = CoarseMasks.w == 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarsePreviousKeys, LanternCoarsePreviousLight,
-            CoarseMasks.y, cell, face, albedo, mode, offsets.z, offsets.w, edits.zw);
-    if (current.a == 0.0) return previous;
-    if (previous.a == 0.0) return current;
+            CoarseMasks.y, cell, face, albedo, mode, (state & 4) != 0, offsets.z, offsets.w, edits.zw);
+    if (current.a <= 0.0) return previous.a > 0.0 ? previous : vec4(0.0, 0.0, 0.0, min(current.a, previous.a));
+    if (previous.a <= 0.0) return current;
     float filterClass = current.a == previous.a ? current.a : 1.0;
     return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), filterClass);
 }
@@ -182,20 +180,14 @@ vec3 lanternCoarseInterpolate(vec4 incident, vec3 local, vec3 axis, ivec3 cell, 
     return mix(left, right, weight.x * sideU.a);
 }
 
-// Mesh lighting is confined to sections which have no voxel snapshot. It is not
-// a substitute for an unfinished solve over known data.
-vec3 lanternCoarseMeshFallback(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky) {
-    float sky = clamp(blockSky.y, 0.0, 1.0);
-    float solar = max(dot(normal, CoarsePrimary.xyz), 0.0) * CoarsePrimary.w * sky;
-    vec3 irradiance = CoarseBeam.rgb * solar + CoarseSkyLight.rgb * (CoarseSkyLight.w * sky);
-    return mix(giToLinear(albedo) * irradiance, giToLinear(litColor), clamp(blockSky.x, 0.0, 1.0));
-}
-
 // Normal terrain and DH both sample the same world-space completed faces.
 // Position is camera relative; integer eye coordinates are added after floor.
-vec3 lanternCoarseValue(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky,
-                       vec3 position, int mode) {
-    if (CoarseGrid.w == 0) return mode == 0 ? giToLinear(litColor) : vec3(0.0);
+vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, int mode, out bool useMesh) {
+    useMesh = false;
+    if (CoarseGrid.w == 0) {
+        useMesh = mode == 0;
+        return vec3(0.0);
+    }
     vec3 local = position + CoarseFraction.xyz;
     vec3 axis = abs(normal);
     int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
@@ -204,12 +196,9 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky,
     bool crossed = face < 0 && axis.y < 0.05;
     ivec3 cell = CoarseCamera.xyz + ivec3(floor(fullFace ? local - 0.025 * normal : local));
     if (!fullFace && !crossed && normal.y < 0.99) {
-        return mode == 0 && !lanternCoarseKnown(cell)
-            ? lanternCoarseMeshFallback(albedo, litColor, normal, blockSky) : vec3(0.0);
+        useMesh = mode == 0 && (lanternCoarseState(cell) & 6) == 0;
+        return vec3(0.0);
     }
-    // A support search must not turn a known, pending receiver into mesh
-    // fallback when its next lower candidate crosses an uncaptured section.
-    bool known = crossed && lanternCoarseKnown(cell);
     if (!fullFace) {
         face = 1;
         normal = vec3(0.0, 1.0, 0.0);
@@ -219,14 +208,21 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky,
         int state = lanternCoarseState(cell);
         vec4 completed = lanternCoarseCompleted(cell, face, albedo, mode, state);
         if (completed.a > 0.0) {
-            return fullFace && completed.a > 1.0
+            vec3 solved = fullFace && completed.a > 1.0
                 ? lanternCoarseInterpolate(completed, local, axis, cell, face, albedo) : completed.rgb;
+            if (mode != 0) return solved;
+            // Sparse sky rays can miss a bright opening. Mesh skylight can
+            // establish ambient sky, but carries neither beam nor torch light.
+            float sky = clamp(meshSky, 0.0, 1.0);
+            float facing = 0.625 + 0.375 * normal.y;
+            vec3 skyFill = giToLinear(albedo) * CoarseSkyLight.rgb * (CoarseSkyLight.w * sky * sky * facing);
+            return max(solved, skyFill);
         }
-        known = known || (state & 1) != 0;
+        // A darkening edit wins over a still-bright renderer mesh. This also
+        // stops a crossed quad from finding old light below revoked support.
+        if (completed.a < 0.0 || (state & 6) != 0) return vec3(0.0);
         if (!crossed || depth == 1) {
-            if (mode == 0 && !known) {
-                return lanternCoarseMeshFallback(albedo, litColor, normal, blockSky);
-            }
+            useMesh = mode == 0;
             return vec3(0.0);
         }
         cell.y--;
@@ -234,12 +230,9 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky,
     return vec3(0.0);
 }
 
-vec3 lanternCoarseLinear(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky, vec3 position) {
-    return lanternCoarseValue(albedo, litColor, normal, blockSky, position, 0);
-}
-
 vec3 lanternCoarseInspect(vec3 albedo, vec3 normal, vec3 position, int mode) {
-    vec3 value = lanternCoarseValue(albedo, vec3(0.0), normal, vec2(0.0), position, mode);
+    bool useMesh;
+    vec3 value = lanternCoarseValue(albedo, normal, 0.0, position, mode, useMesh);
     return mode >= 1 && mode <= 4 ? giToDisplay(value) : value;
 }
 #endif

@@ -38,13 +38,17 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     // through a roof. Resolve the same world-space field per fragment.
                     .replace("fragColor = vertexColor;", """
                         fragColor = vertexColor;
+                        bool lanternUseMesh = false;
                         fragColor.rgb = CoarseMasks.z == 6 ? vec3(0.0) : lanternCoarseValue(
-                            lanternCoarseAlbedo, vertexColor.rgb, dhNormal(vNormalIndex),
-                            lanternCoarseBlockSky, lanternCoarsePosition, CoarseMasks.z);""")
+                            lanternCoarseAlbedo, dhNormal(vNormalIndex), lanternCoarseBlockSky.y,
+                            lanternCoarsePosition, CoarseMasks.z, lanternUseMesh);
+                        if (lanternUseMesh && any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) {
+                            fragColor.rgb = vertexColor.rgb;
+                        }""")
                     .replace("if (vTextureTileId != 0u)", "if (CoarseMasks.z <= 1 && vTextureTileId != 0u)")
-                    .replace(tile, "fragColor.rgb * (tile.rgb * 2.0)")
+                    .replace(tile, "lanternUseMesh ? " + tile + " : fragColor.rgb * (tile.rgb * 2.0)")
                     .replace(noise, """
-                        if (CoarseMasks.z == 0) fragColor.rgb = lanternDisplay(fragColor.rgb, CoarseBeam.w);
+                        if (CoarseMasks.z == 0 && !lanternUseMesh) fragColor.rgb = lanternDisplay(fragColor.rgb, CoarseBeam.w);
                         else if (CoarseMasks.z >= 1 && CoarseMasks.z <= 4) fragColor.rgb = giToDisplay(fragColor.rgb);
                         if (CoarseMasks.z == 0 && uNoiseEnabled"""));
             } else if (source.contains("vertexColor *= vColor;") && source.contains("uint lights = meta & 0xFFu;")) {

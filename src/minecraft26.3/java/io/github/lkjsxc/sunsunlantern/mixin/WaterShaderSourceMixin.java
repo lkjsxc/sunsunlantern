@@ -65,17 +65,21 @@ abstract class WaterShaderSourceMixin {
                         vec3 gi = lanternDiffuse(lanternAlbedo.rgb * localTint, coverage, normal);
                         if (GiOptions.y == 0) {
                             vec3 radiance = gi;
+                            bool useMesh = false;
                             if (coverage < 1.0) {
-                                vec3 coarse = lanternCoarseLinear(lanternAlbedo.rgb * localTint,
-                                    color.rgb, coarseNormal, lanternBlockSky, lanternGiPosition);
-                                radiance = mix(coarse, gi, coverage);
+                                vec3 coarse = lanternCoarseValue(lanternAlbedo.rgb * localTint,
+                                    coarseNormal, lanternBlockSky.y, lanternGiPosition, 0, useMesh);
+                                if (!useMesh) radiance = mix(coarse, gi, coverage);
                             }
-                            // One mapping to the existing RGBA8_UNORM target. Native fog remains
-                            // display-space on the coarse route until a world HDR resolve exists.
-                            vec4 mapped = vec4(lanternDisplay(radiance, GiBeam.w), color.a);
+                            vec3 displayed = lanternDisplay(radiance, GiBeam.w);
+                            if (useMesh) {
+                                bool meshLit = any(greaterThan(lanternBlockSky, vec2(0.0)));
+                                displayed = mix(meshLit ? color.rgb : vec3(0.0), displayed, coverage);
+                            }
+                            vec4 mapped = vec4(displayed, color.a);
                             // A completely unlit surface in a sky-occluded room must not
                             // acquire native fog radiance at the near/coarse transition.
-                            bool nativeFog = GiOptions.w != 0 || any(greaterThan(radiance, vec3(0.0)));
+                            bool nativeFog = GiOptions.w != 0 || any(greaterThan(displayed, vec3(0.0)));
                             fragColor = coverage < 1.0 && nativeFog
                                 ? mix(calculateFinalColor(mapped), mapped, coverage) : mapped;
                         } else if (GiOptions.y == 6) {
