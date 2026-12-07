@@ -170,12 +170,17 @@ vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode, int sta
 
 vec4 lanternCoarseNeighbor(ivec3 cell, int face, vec3 albedo, float filterClass) {
     vec4 sampleValue = lanternCoarseCompleted(cell, face, albedo, 0, lanternCoarseState(cell));
-    return vec4(sampleValue.rgb, float(sampleValue.a == filterClass));
+    // Patches count sky hits over ray sets of different sizes, so one open
+    // wall reports 31/60 beside 12/24. Requiring equal classes left a hard
+    // edge between such rows. Blend fully up to two rays in 24 apart and not
+    // at all from a quarter of the sky, where a roof edge really begins.
+    float alike = 1.0 - smoothstep(1.0 / 12.0, 0.25, abs(sampleValue.a - filterClass));
+    return vec4(sampleValue.rgb, sampleValue.a > 1.0 ? alike : 0.0);
 }
 
 vec3 lanternCoarseInterpolate(vec4 incident, vec3 local, vec3 axis, ivec3 cell, int face, vec3 albedo) {
-    // Match the near filter. Shaded, stable coplanar faces may exchange
-    // light within the same sky class. Keep edit masks and direct sun sharp.
+    // Shaded, stable coplanar faces exchange light in proportion to how
+    // alike their sky classes are. Keep edit masks and direct sun sharp.
     ivec3 u = axis.x > 0.5 ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
     ivec3 v = axis.z > 0.5 ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
     vec3 center = fract(local) - 0.5;

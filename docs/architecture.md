@@ -540,7 +540,11 @@ coplanar faces in world-aligned 2 by 2 patches, separated by normal and the
 adjacent-air sky class. Every original member keeps its exact traced sun and
 occluded point-source primary. Angular sky transfer and Jacobi bounce are shared
 at the patch representative. Donor links retain the actual hit face's primary
-and voxel albedo. Fast and Full use the near solver's directions, reach and
+and voxel albedo. The far shader blends a shaded face with its coplanar
+neighbours in proportion to how alike their sky classes are: fully up to a
+twelfth apart, not at all from a quarter. Neighbouring patches count sky hits
+over ray sets of different sizes (31 of 60 beside 12 of 24 on one open wall),
+and an exact comparison left a hard edge between their rows. Fast and Full use the near solver's directions, reach and
 sweep counts; no sub-block sun mask is computed for the coarse route.
 
 CoarseScene places receivers over normal render distance and the full world
