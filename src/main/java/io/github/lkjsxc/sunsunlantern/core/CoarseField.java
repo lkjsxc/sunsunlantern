@@ -358,15 +358,18 @@ public final class CoarseField {
             VoxelTransport.point(representative.z, VoxelTransport.DZ[representative.normal]),
             representative.normal, direction[0], direction[1], direction[2], quality.transportReach());
         visibilityRays++;
-        if (result == VoxelTransport.SKY) skyHits++;
+        boolean contributes = result == VoxelTransport.SKY;
+        if (contributes) skyHits++;
         if (!refiningSky && VoxelTransport.diffuse(result)) {
             MemberState hit = find(ray.x, ray.y, ray.z, ray.normal);
             if (hit != null) {
+                contributes = true;
                 group.hits[linkSample] = hit.id;
                 // Material is the actual hit voxel, never the patch representative.
                 group.materials[linkSample] = result;
             }
         }
+        dependencies.finishLinkRay(contributes);
         if (++linkSample < directions.length) return;
         if (!refiningSky) {
             group.skyClass = (float) skyHits / directions.length;

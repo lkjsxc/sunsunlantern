@@ -577,8 +577,9 @@ older pinned or displayed snapshot already knows that section, the returning
 capture is checked against its geometry and sources. A genuine edit or
 changed recapture revokes receiver tiles that depended on it. The coarse solver
 records exact material and sky-height reads in packed voxel masks. It records
-angular visibility reads for each transport group, along with actual point-light
-contributions and source neighborhoods for bulk recapture. Revocation follows
+angular visibility reads that supplied sky or a sampled donor for each
+transport group, along with actual point-light contributions and source
+neighborhoods for bulk recapture. Revocation follows
 links between donor groups through the quality's Jacobi sweep count. The render
 mask groups the resulting receivers into tiles.
 Primary dependencies refresh on each source key. Each completed endpoint keeps

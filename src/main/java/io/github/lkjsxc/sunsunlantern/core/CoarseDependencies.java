@@ -119,6 +119,7 @@ public final class CoarseDependencies implements Scene {
     private final Map<Tile, Integer> tileIds = new HashMap<>();
     private final List<Tile> tiles = new ArrayList<>();
     private final Contacts linkReads = new Contacts();
+    private final Contacts linkRayReads = new Contacts();
     private GroupContacts[] groupContacts;
     private int link = -1;
     private Map<Tile, Frozen> frozenTopology;
@@ -160,11 +161,33 @@ public final class CoarseDependencies implements Scene {
 
     void finishLink() {
         if (link < 0) return;
-        flush();
         groupContacts[link] = new GroupContacts(Footprint.freeze(linkReads.cells), Footprint.freeze(linkReads.sky));
         linkReads.cells.clear();
         if (linkReads.sky != null) linkReads.sky.clear();
         link = -1;
+    }
+
+    void finishLinkRay(boolean contributes) {
+        flush();
+        // A blocked or unsampled ray supplies no retained light to revoke.
+        if (contributes) {
+            merge(linkReads.cells, linkRayReads.cells);
+            if (linkRayReads.sky != null && !linkRayReads.sky.isEmpty()) {
+                if (linkReads.sky == null) linkReads.sky = new Int2LongOpenHashMap(4);
+                merge(linkReads.sky, linkRayReads.sky);
+            }
+        }
+        linkRayReads.cells.clear();
+        if (linkRayReads.sky != null) linkRayReads.sky.clear();
+    }
+
+    private static void merge(Int2LongOpenHashMap into, Int2LongOpenHashMap from) {
+        var entries = from.int2LongEntrySet().fastIterator();
+        while (entries.hasNext()) {
+            var entry = entries.next();
+            int tile = entry.getIntKey();
+            into.put(tile, into.get(tile) | entry.getLongValue());
+        }
     }
 
     void receiver(int x, int y, int z) {
@@ -200,7 +223,7 @@ public final class CoarseDependencies implements Scene {
             tiles.add(lastTile);
         }
         int index = id;
-        Contacts contacts = link >= 0 ? linkReads : active;
+        Contacts contacts = link >= 0 ? linkRayReads : active;
         if (cellReads != 0) contacts.cells.put(index, contacts.cells.get(index) | cellReads);
         if (skyReads != 0) {
             if (contacts.sky == null) contacts.sky = new Int2LongOpenHashMap(4);

@@ -147,9 +147,14 @@ class CoarseDependenciesTest {
         var reads = new CoarseDependencies(new World());
         reads.linkGroups(4);
         reads.receiver(0, 0, 0); reads.link(0); reads.cell(8, 8, 8);
+        reads.finishLinkRay(true);
         reads.receiver(0, 1, 0); reads.link(1); reads.cell(8, 8, 9);
+        reads.finishLinkRay(true);
+        reads.cell(8, 8, 8); reads.finishLinkRay(false);
         reads.receiver(16, 0, 0); reads.link(2); reads.cell(9, 8, 8);
+        reads.finishLinkRay(true);
         reads.receiver(32, 0, 0); reads.link(3); reads.cell(9, 8, 8);
+        reads.finishLinkRay(true);
         reads.finishLink();
         var topology = new Topology(new Tile[]{Tile.at(0, 0, 0), Tile.at(0, 1, 0),
             Tile.at(16, 0, 0), Tile.at(32, 0, 0)}, new int[][]{{}, {}, {1}, {0}});
