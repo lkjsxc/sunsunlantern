@@ -142,9 +142,9 @@ class CoarseDependenciesTest {
         var topology = new Topology(tiles, new int[][]{{}, {0}, {1}}, shapes,
             new short[][]{{}, {64}, {64}});
         var proof = new float[]{
-            1, 0, 1, 1, 0,
-            1, 0, 0.00001f, 0.00001f, 0,
-            1, 0, 0.00001f, 0.00001f, 0
+            1, 0, 1, 1, 0, 0,
+            1, 0, 0.00001f, 0.00001f, 0, 0,
+            1, 0, 0.00001f, 0.00001f, 0, 0
         };
         float[] zero = new float[3];
         var atlas = new CoarseAtlas(List.of(
@@ -223,7 +223,7 @@ class CoarseDependenciesTest {
         };
         var topology = new Topology(tiles, new int[][]{{}, {0}}, shapes,
             new short[][]{{}, {(short) 32768}});
-        var proof = new float[]{2, 0, 1, 1, 0.25f, 1, 0, 0.5f, 0.1f, 0};
+        var proof = new float[]{2, 0, 1, 1, 0.25f, 1.2f, 1, 0, 0.5f, 0.1f, 0, 0};
         float[] zero = new float[3];
         var atlas = new CoarseAtlas(List.of(
             new CoarseAtlas.Face(0, 0, 0, 1, zero, zero, zero, 0, false, 0, false),
@@ -236,13 +236,21 @@ class CoarseDependenciesTest {
         assertFalse(coverage.validAt(0, 0, 0, 1));
         assertTrue(coverage.validAt(16, 0, 0, 1));
 
+        var skyEdit = DirtyRegions.empty().voxel(9, 8, 8);
         coverage = first.coverage(atlas);
-        coverage.revoke(DirtyRegions.empty().voxel(9, 8, 8));
+        coverage.revoke(skyEdit);
         assertFalse(coverage.validAt(16, 0, 0, 1), "losing a sky ray can change primary at the first order");
 
         coverage = reads.snapshot(2, topology, proof).coverage(atlas);
         coverage.revoke(donorEdit);
         assertFalse(coverage.validAt(16, 0, 0, 1), "the lost indirect contribution can reach the following order");
+
+        var weakerSky = proof.clone();
+        weakerSky[5] = 0.1f;
+        coverage = reads.snapshot(1, topology, weakerSky).coverage(atlas);
+        coverage.revoke(skyEdit);
+        assertFalse(coverage.validAt(0, 0, 0, 1));
+        assertTrue(coverage.validAt(16, 0, 0, 1), "the receiver retains its separate beam contribution");
     }
 
     @Test void heldRemovalTracksItsReachBeforeBouncePropagation() {

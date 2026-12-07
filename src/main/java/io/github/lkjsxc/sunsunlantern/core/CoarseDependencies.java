@@ -88,7 +88,7 @@ public final class CoarseDependencies implements Scene {
     /** Reverse edges between the actual Jacobi groups. The display tiles
      * are shared by multiple faces but never act as transport edges. */
     static final class Topology {
-        static final int PROOF_FIELDS = 5;
+        static final int PROOF_FIELDS = 6;
         private final Tile[] tiles;
         private final int[] offsets, receivers;
         private final short[] groupFaces, transferWeights;
@@ -156,7 +156,8 @@ public final class CoarseDependencies implements Scene {
             return visited;
         }
 
-        BitSet expand(BitSet seeds, BitSet primarySeeds, int sweeps, float[] proof) {
+        BitSet expand(BitSet seeds, BitSet primarySeeds, BitSet skySeeds, BitSet donorSeeds,
+                      int sweeps, float[] proof) {
             if (proof == null || transferWeights == null || seeds.isEmpty()) return expand(seeds, sweeps);
             var first = new double[tiles.length];
             var incoming = new double[tiles.length];
@@ -168,17 +169,16 @@ public final class CoarseDependencies implements Scene {
                     int base = group * PROOF_FIELDS;
                     double loss = incoming[group];
                     if (primarySeeds.get(group)) loss = proof[base];
-                    else if (seeds.get(group)) {
-                        // A changed donor ray can remove the receiver's own
-                        // indirect light. The receiver still contributes its
-                        // unchanged primary at every order, including the first.
-                        if (order == 1) continue;
-                        loss = proof[base + 4];
+                    else {
+                        // Sky rays leave the beam intact. Donor rays can only
+                        // remove indirect light, which feeds the following sweep.
+                        if (order > 1 && donorSeeds.get(group)) loss = proof[base + 4];
+                        if (skySeeds.get(group) && proof[base + 5] > 0) loss = Math.nextUp(loss + proof[base + 5]);
                     }
                     if (loss == 0) continue;
                     for (int edge = offsets[group]; edge < offsets[group + 1]; edge++) {
                         int receiver = receivers[edge];
-                        if (seeds.get(receiver) || transferWeights[edge] == 0) continue;
+                        if (primarySeeds.get(receiver) || donorSeeds.get(receiver) || transferWeights[edge] == 0) continue;
                         double weight = Short.toUnsignedInt(transferWeights[edge]) / 65535.0;
                         next[receiver] = Math.nextUp(next[receiver] + loss * weight);
                         reached.set(receiver);
@@ -513,14 +513,20 @@ public final class CoarseDependencies implements Scene {
             if (topology != null) {
                 var seeds = new BitSet(topology.tiles.length);
                 var primarySeeds = new BitSet(topology.tiles.length);
+                var skySeeds = new BitSet(topology.tiles.length);
+                var donorSeeds = new BitSet(topology.tiles.length);
                 for (int group = 0; group < topology.tiles.length; group++) {
                     GroupContacts contacts = groupContacts == null ? null : groupContacts[group];
-                    if (affected.contains(topology.tiles[group]) || contacts != null && contacts.sky.overlaps(cells, sky, broad)) {
-                        seeds.set(group);
-                        primarySeeds.set(group);
-                    } else if (contacts != null && contacts.donors.overlaps(cells, sky, broad)) seeds.set(group);
+                    if (affected.contains(topology.tiles[group])) primarySeeds.set(group);
+                    else if (contacts != null) {
+                        if (contacts.sky.overlaps(cells, sky, broad)) skySeeds.set(group);
+                        if (contacts.donors.overlaps(cells, sky, broad)) donorSeeds.set(group);
+                    }
                 }
-                return topology.expand(seeds, primarySeeds, sweeps, boundLoss ? proof : null);
+                seeds.or(primarySeeds);
+                seeds.or(skySeeds);
+                seeds.or(donorSeeds);
+                return topology.expand(seeds, primarySeeds, skySeeds, donorSeeds, sweeps, boundLoss ? proof : null);
             }
             return new BitSet();
         }

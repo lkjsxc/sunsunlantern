@@ -555,9 +555,17 @@ public final class CoarseField {
     }
 
     private void recordLossProof(Group group, int finalOrder, int index) {
-        float source = 0, maxBounce = 0;
+        float source = 0, maxBounce = 0, nonBeam = 0;
         float firstMargin = Float.POSITIVE_INFINITY, finalMargin = Float.POSITIVE_INFINITY;
+        int normal = group.representative.normal;
+        float beam = (float) (VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y()
+            + VoxelTransport.DZ[normal] * sun.z()) * sun.power();
         for (int channel = 0; channel < 3; channel++) {
+            float beamChannel = beam * switch (channel) {
+                case 0 -> sun.red();
+                case 1 -> sun.green();
+                default -> sun.blue();
+            };
             float first = group.indirect[channel], last = group.indirect[finalOrder + channel];
             float higher = Math.max(0, last - first);
             float subtraction = 2 * Math.ulp(last);
@@ -565,9 +573,14 @@ public final class CoarseField {
             finalMargin = Math.min(finalMargin, halfMargin(higher) - subtraction);
             maxBounce = Math.max(maxBounce, last);
             for (int members = group.mask; members != 0; members &= members - 1) {
-                float direct = group.patch.members[Integer.numberOfTrailingZeros(members)].primary[channel];
+                MemberState member = group.patch.members[Integer.numberOfTrailingZeros(members)];
+                float direct = member.primary[channel];
                 float total = direct + first + higher;
                 source = Math.max(source, Math.nextUp(direct + last));
+                // An unchanged beam is a lower bound on the new primary, even
+                // when the exact sky term and point-source sum were rounded.
+                float residual = direct - (member.sunlit ? beamChannel : 0);
+                if (residual > 0) nonBeam = Math.max(nonBeam, Math.nextUp(residual));
                 finalMargin = Math.min(finalMargin, halfMargin(total) - subtraction - 4 * Math.ulp(total));
             }
         }
@@ -579,6 +592,7 @@ public final class CoarseField {
         dependencyProof[base + 2] = firstMargin;
         dependencyProof[base + 3] = finalMargin;
         dependencyProof[base + 4] = maxBounce;
+        dependencyProof[base + 5] = nonBeam;
     }
 
     private static float halfMargin(float value) {
