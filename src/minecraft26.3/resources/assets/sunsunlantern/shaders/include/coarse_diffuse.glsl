@@ -51,8 +51,8 @@ bool lanternCoarseRevoked(int maskOffset, uint slot) {
     return (bits & (1 << (slot & 7u))) != 0;
 }
 
-// Zero means no completed exact face. A solved black face still has full coverage.
-// Only radiance is grouped by the worker; the key and primary visibility are exact.
+// Alpha is zero for missing faces, one for faces excluded from filtering,
+// and sky class plus two for eligible faces. Solved black is still covered.
 vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
                            ivec3 cell, int face, vec3 albedo, int mode, int faceMask, int sourceMask) {
     if (mask < 0) return vec4(0.0);
@@ -86,7 +86,8 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
                 value = giToLinear(albedo) * value;
                 if ((key.w & 8) != 0) value += texelFetch(light, base + ivec2(4, 0), 0).rgb;
             }
-            return vec4(value, 1.0);
+            float filterClass = mode == 0 && incident.a < 3.0 && (key.w & 8) == 0 ? incident.a + 1.0 : 1.0;
+            return vec4(value, filterClass);
         }
         slot = (slot + 1u) & uint(mask);
     }
@@ -114,7 +115,34 @@ vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode, int sta
             CoarseMasks.y, cell, face, albedo, mode, offsets.z, offsets.w);
     if (current.a == 0.0) return previous;
     if (previous.a == 0.0) return current;
-    return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), 1.0);
+    float filterClass = current.a == previous.a ? current.a : 1.0;
+    return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), filterClass);
+}
+
+vec4 lanternCoarseNeighbor(ivec3 cell, int face, vec3 albedo, float filterClass) {
+    vec4 sampleValue = lanternCoarseCompleted(cell, face, albedo, 0, lanternCoarseState(cell));
+    return vec4(sampleValue.rgb, float(sampleValue.a == filterClass));
+}
+
+vec3 lanternCoarseInterpolate(vec4 incident, vec3 local, vec3 axis, ivec3 cell, int face, vec3 albedo) {
+    // Match the near filter. Shaded, stable coplanar faces may exchange
+    // light within the same sky class. Keep edit masks and direct sun sharp.
+    ivec3 u = axis.x > 0.5 ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
+    ivec3 v = axis.z > 0.5 ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
+    vec3 center = fract(local) - 0.5;
+    vec2 delta = vec2(dot(center, vec3(u)), dot(center, vec3(v)));
+    u *= delta.x < 0.0 ? -1 : 1;
+    v *= delta.y < 0.0 ? -1 : 1;
+    vec2 weight = abs(delta);
+    vec4 sideU = lanternCoarseNeighbor(cell + u, face, albedo, incident.a);
+    vec4 sideV = lanternCoarseNeighbor(cell + v, face, albedo, incident.a);
+    vec3 left = mix(incident.rgb, sideV.rgb, weight.y * sideV.a);
+    vec3 right = sideU.rgb;
+    if (sideU.a * sideV.a > 0.0) {
+        vec4 diagonal = lanternCoarseNeighbor(cell + u + v, face, albedo, incident.a);
+        right = mix(right, diagonal.rgb, weight.y * diagonal.a);
+    }
+    return mix(left, right, weight.x * sideU.a);
 }
 
 // Mesh lighting is confined to sections which have no voxel snapshot. It is not
@@ -153,7 +181,10 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky,
     for (int depth = 0; depth < 2; depth++) {
         int state = lanternCoarseState(cell);
         vec4 completed = lanternCoarseCompleted(cell, face, albedo, mode, state);
-        if (completed.a > 0.0) return completed.rgb;
+        if (completed.a > 0.0) {
+            return fullFace && completed.a > 1.0
+                ? lanternCoarseInterpolate(completed, local, axis, cell, face, albedo) : completed.rgb;
+        }
         known = known || (state & 1) != 0;
         if (!crossed || depth == 1) {
             if (mode == 0 && !known) {
