@@ -65,7 +65,7 @@ class FarOpticsTest {
         assertTrue(diffuse.contains("smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)))"));
         String terrain = source("java/io/github/lkjsxc/sunsunlantern/mixin/WaterShaderSourceMixin.java");
         assertTrue(terrain.contains("lanternDiffuse(lanternAlbedo.rgb * localTint, coverage, normal)"));
-        assertTrue(terrain.contains("lanternCoarseLinear(lanternAlbedo.rgb * localTint,"));
+        assertTrue(terrain.contains("lanternCoarseValue(lanternAlbedo.rgb * localTint,"));
         assertTrue(diffuse.contains("smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius)"));
         double last = 0.25;
         for (int i = -64; i <= 256; i++) {
@@ -89,9 +89,9 @@ class FarOpticsTest {
         assertTrue(near.contains("radiance = mix(coarse, gi, coverage)"));
         assertTrue(near.contains("lanternDisplay(radiance, GiBeam.w)"));
         assertTrue(far.contains("fragColor.rgb = CoarseMasks.z == 6 ? vec3(0.0) : lanternCoarseValue("));
-        assertTrue(far.contains("lanternCoarseBlockSky, lanternCoarsePosition, CoarseMasks.z)"));
-        assertFalse(far.contains("vertexColor.rgb = lanternCoarseLinear("));
-        assertTrue(far.contains("lanternDisplay(fragColor.rgb, CoarseBeam.w)"));
+        assertTrue(far.contains("lanternCoarsePosition, CoarseMasks.z, lanternUseMesh)"));
+        assertTrue(near.contains("mix(meshLit ? color.rgb : vec3(0.0), displayed, coverage)"));
+        assertTrue(far.contains("!lanternUseMesh) fragColor.rgb = lanternDisplay(fragColor.rgb, CoarseBeam.w)"));
         String defines = source("java/io/github/lkjsxc/sunsunlantern/shadow/DiffuseShaderDefines.java");
         assertTrue(defines.contains("FarOptics.EDGE_BLOCKS"));
         assertTrue(defines.contains("FarOptics.FULL_RADIUS"));
