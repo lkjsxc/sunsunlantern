@@ -112,7 +112,7 @@ final class CoarseScene {
         // resident margin for them as well as for rays, with no extra chunk loads.
         boolean readArchive = archive != null && DhCoarseArchive.renderingEnabled();
         if (!readArchive && archive != null && archive.clear()) discardArchivedOutside(null);
-        int archiveMargin = readArchive ? 1 : 0;
+        int archiveMargin = readArchive ? 2 : 0;
         int radius = Math.max(1, renderDistance) + 1 + archiveMargin, minY = level.getMinSectionY();
         Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
             2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, RAY_ONLY_MARGIN, archiveMargin);

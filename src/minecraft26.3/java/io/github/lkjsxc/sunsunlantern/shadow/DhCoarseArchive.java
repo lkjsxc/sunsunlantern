@@ -39,7 +39,8 @@ final class DhCoarseArchive {
                  List<CoarseScene.Image> sections) {}
     record Window(CoarseScene.Bounds bounds, int first, int last) {
         boolean coversColumn(int x, int z) {
-            return bounds.containsColumn(x, z, 0) && !bounds.containsColumn(x, z, 1);
+            return bounds.containsColumn(x, z, 0)
+                && !bounds.containsColumn(x, z, bounds.archiveMargin());
         }
 
         boolean covers(int x, int y, int z) {
@@ -147,13 +148,17 @@ final class DhCoarseArchive {
             int x0 = bounds.x(), z0 = bounds.z();
             int x1 = x0 + bounds.width() - 1, z1 = z0 + bounds.depth() - 1;
             var positions = new ArrayList<Position>();
-            for (int x = x0; x <= x1; x++) {
-                positions.add(new Position(x, z0));
-                positions.add(new Position(x, z1));
-            }
-            for (int z = z0 + 1; z < z1; z++) {
-                positions.add(new Position(x0, z));
-                positions.add(new Position(x1, z));
+            for (int inset = 0; inset < bounds.archiveMargin(); inset++) {
+                int minX = x0 + inset, maxX = x1 - inset;
+                int minZ = z0 + inset, maxZ = z1 - inset;
+                for (int x = minX; x <= maxX; x++) {
+                    positions.add(new Position(x, minZ));
+                    positions.add(new Position(x, maxZ));
+                }
+                for (int z = minZ + 1; z < maxZ; z++) {
+                    positions.add(new Position(minX, z));
+                    positions.add(new Position(maxX, z));
+                }
             }
             int centerX = (x0 + x1) >> 1, centerZ = (z0 + z1) >> 1;
             positions.sort(Comparator.comparingInt(pos -> Math.abs(pos.x - centerX) + Math.abs(pos.z - centerZ)));
