@@ -180,8 +180,12 @@ public final class CoarseDependencies implements Scene {
             var affected = (BitSet) seeds.clone();
             for (int group = frontier.nextSetBit(0); group >= 0; group = frontier.nextSetBit(group + 1)) {
                 int base = group * PROOF_FIELDS;
+                // Removing old light only decreases each cumulative sum. The
+                // higher-order layer subtracts the first sum, so losing both
+                // sums cannot change that layer by more than the larger loss.
+                double later = Math.max(incoming[group], first[group]);
                 if (first[group] > 0 && first[group] >= proof[base + 2]
-                    || incoming[group] + first[group] > 0 && incoming[group] + first[group] >= proof[base + 3])
+                    || later > 0 && later >= proof[base + 3])
                     affected.set(group);
             }
             return affected;
