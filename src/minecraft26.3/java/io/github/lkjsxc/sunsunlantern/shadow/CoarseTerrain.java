@@ -590,7 +590,7 @@ public final class CoarseTerrain {
         var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         Atlas a = current == null ? empty : current, b = previous == null ? empty : previous;
         if (frame == null) try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(128);
+            var bytes = stack.malloc(144);
             bytes.putInt(captured.sectionWidth()).putInt(captured.sectionHeight()).putInt(captured.sectionDepth()).putInt(1);
             bytes.putInt(current == null ? -1 : current.data.mask()).putInt(previous == null ? -1 : previous.data.mask())
                 .putInt(InspectionLayer.current().ordinal()).putInt(previous == null ? 0 : 1);
@@ -611,6 +611,15 @@ public final class CoarseTerrain {
             // Both jobs receive the near owner's quantized key. A retained atlas
             // already contains evaluated light from its immutable ticket Sun.
             CelestialUniforms.primary(bytes, viewSun, ViewCelestial.gain());
+            int sectionBytes = captured.sectionWidth() * captured.sectionHeight() * captured.sectionDepth()
+                * CoarseDependencies.MASK_BYTES_PER_SECTION;
+            var aCoverage = current == null ? null : current.coverage;
+            var bCoverage = previous == null ? null : previous.coverage;
+            int edits = sectionBytes + (aCoverage == null ? 0 : aCoverage.faceMaskBytes() + aCoverage.sourceMaskBytes())
+                + (bCoverage == null ? 0 : bCoverage.faceMaskBytes() + bCoverage.sourceMaskBytes());
+            bytes.putInt(edits).putInt(aCoverage == null ? -1 : aCoverage.sourceEditMask());
+            bytes.putInt(edits + (aCoverage == null ? 0 : aCoverage.sourceEditBytes()))
+                .putInt(bCoverage == null ? -1 : bCoverage.sourceEditMask());
             bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);

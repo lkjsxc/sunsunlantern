@@ -589,7 +589,13 @@ Capture comparison and held-source removal run before celestial admission, so
 a newly discovered hazard retires the upload before it can justify a new Sun.
 The existing R8 capture texture carries known/current-revoked/previous-revoked
 bits. Both endpoints are checked before lookup, and revoked known receivers stay
-black until a fresh solve replaces them. An endpoint keeps its revocation set when
+black until a fresh solve replaces them. For a confirmed placed-source edit with
+unchanged geometry, the coarse solver records the source's block position for
+each direct contribution and carries that attribution through the same donor
+links. The render thread publishes corrected half-float colors for the affected
+faces before the next draw. The correction retains sky, daylight and unchanged
+sources, including in the inspection layers. Geometry revocation takes precedence
+when an edit also invalidates a face. An endpoint keeps its revocation set when
 it changes from current to previous. The mask uploads after endpoint publication
 and retirement, before drawing. Stable receiver residency and endpoint validity
 reuse the mask. Horizontal camera movement spreads uploads across frames and

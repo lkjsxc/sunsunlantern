@@ -44,6 +44,7 @@ final class CoarseFrameTrace {
         private Endpoint current, previous;
         private boolean[] known;
         private CoarseDependencies.Coverage.State[] currentState, previousState;
+        private Light[] currentLight, previousLight;
 
         void capture(CoarseScene.Stats stats) {
             if (stats == null) return;
@@ -138,12 +139,16 @@ final class CoarseFrameTrace {
                 frame.known = new boolean[selection.points().size()];
                 frame.currentState = new CoarseDependencies.Coverage.State[frame.known.length];
                 frame.previousState = new CoarseDependencies.Coverage.State[frame.known.length];
+                frame.currentLight = new Light[frame.known.length];
+                frame.previousLight = new Light[frame.known.length];
                 for (int i = 0; i < frame.known.length; i++) {
                     var point = selection.points().get(i);
                     int x = point.x() >> 4, y = point.y() >> 4, z = point.z() >> 4;
                     frame.known[i] = capture != null && capture.knownSection(x, y, z);
                     frame.currentState[i] = endpointState(frame.known[i], currentCoverage, point);
                     frame.previousState[i] = endpointState(frame.known[i], previousCoverage, point);
+                    frame.currentLight[i] = endpointLight(current, i, frame.currentState[i], currentCoverage, point);
+                    frame.previousLight[i] = endpointLight(previous, i, frame.previousState[i], previousCoverage, point);
                 }
             }
             if (!queue.offer(frame)) fail("Coarse GI trace writer fell behind at frame " + frame.number, null);
@@ -159,10 +164,12 @@ final class CoarseFrameTrace {
             : coverage.state(point.x(), point.y(), point.z(), point.normal());
     }
 
-    private static Light endpointLight(Endpoint endpoint, int index, CoarseDependencies.Coverage.State state) {
+    private static Light endpointLight(Endpoint endpoint, int index, CoarseDependencies.Coverage.State state,
+                                       CoarseDependencies.Coverage coverage, Point point) {
         if (endpoint == null || state == CoarseDependencies.Coverage.State.MISSING) return null;
         Light light = endpoint.values.get(index);
-        return light != null && state == CoarseDependencies.Coverage.State.CELESTIAL ? light.celestial() : light;
+        if (state == CoarseDependencies.Coverage.State.CELESTIAL) return light == null ? null : light.celestial();
+        return coverage == null ? light : coverage.sourceEditedLight(light, point);
     }
 
     private void fail(String message, Throwable failure) {
@@ -252,8 +259,8 @@ final class CoarseFrameTrace {
         }
         for (int i = 0; i < selection.points().size(); i++) {
             var point = selection.points().get(i);
-            Light current = endpointLight(frame.current, i, frame.currentState[i]);
-            Light previous = endpointLight(frame.previous, i, frame.previousState[i]);
+            Light current = frame.currentLight[i];
+            Light previous = frame.previousLight[i];
             var displayed = CoarseWitness.displayed(current, previous, frame.known[i], frame.blend);
             State state = displayed.state();
             if (state == State.SOLVED && frame.replacementPending) state = State.RETAINED;

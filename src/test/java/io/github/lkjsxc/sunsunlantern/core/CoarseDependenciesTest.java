@@ -102,6 +102,8 @@ class CoarseDependenciesTest {
             var lit = solve(world, DARK, quality);
             assertTrue(lit.incident(0, 0, 0, 1)[0] > 0);
             var coverage = lit.dependencies().coverage();
+            var litAtlas = atlas(lit, world);
+            var displayed = lit.dependencies().coverage(litAtlas);
             int material = world.cell(0, 2, 0);
             world.lights = List.of();
             coverage.revoke(DirtyRegions.empty().sourceVoxel(0, 2, 0));
@@ -110,45 +112,65 @@ class CoarseDependenciesTest {
             assertTrue(coverage.validAt(128, 0, 0));
             var dark = solve(world, BEAM, quality);
             assertArrayEquals(new float[9], dark.incident(0, 0, 0, 1));
+            assertTrue(displayed.revoke(DirtyRegions.empty().sourceVoxel(0, 2, 0)));
+            var darkAtlas = atlas(dark, world);
+            comparePatchedFace(displayed, litAtlas.slot(0, 0, 0, 1), darkAtlas, darkAtlas.slot(0, 0, 0, 1));
         }
     }
 
-    @Test void pendingSourceEditPublishesTheSameAmbientLightAsTheSourceFreeSolve() {
+    @Test void pendingPlacedSourceEditKeepsOtherSourcesAndMatchesTheSourceFreeSolve() {
         var world = new World(); world.floor(0); world.floor(128);
         world.set(1, 1, 1, WHITE);
-        world.lights = List.of(new Emitter(.5, 2.5, .5, 2, 1, .5f));
+        var removed = new Emitter(.5, 2.5, .5, 2, 1, .5f);
+        var retained = new Emitter(2.5, 2.5, .5, .5f, 1, 2);
+        world.lights = List.of(removed, retained);
         var lit = solve(world, BEAM, Quality.FULL);
-        var litBuilder = new CoarseAtlas.Builder(lit.snapshot(), world, lit.faceCount());
-        while (!litBuilder.complete()) litBuilder.advance(Long.MAX_VALUE);
-        var atlas = litBuilder.result();
+        var atlas = atlas(lit, world);
         var coverage = lit.dependencies().coverage(atlas);
         var edit = DirtyRegions.empty().sourceVoxel(0, 2, 0);
         assertTrue(coverage.revoke(edit));
-        assertEquals(CoarseDependencies.Coverage.State.CELESTIAL, coverage.state(0, 0, 0, 1));
+        assertFalse(coverage.revoke(edit));
+        assertEquals(CoarseDependencies.Coverage.State.FULL, coverage.state(0, 0, 0, 1));
         assertEquals(CoarseDependencies.Coverage.State.FULL, coverage.state(128, 0, 0, 1));
+        world.lights = List.of(retained);
+        var reference = atlas(solve(world, BEAM, Quality.FULL), world);
+        int original = atlas.slot(0, 0, 0, 1), expected = reference.slot(0, 0, 0, 1);
+        assertTrue(atlas.component(original, 0, 0) > reference.component(expected, 0, 0));
+        comparePatchedFace(coverage, original, reference, expected);
 
-        int slot = atlas.slot(0, 0, 0, 1);
-        int grid = CoarseDependencies.MASK_BYTES_PER_SECTION;
-        var mask = ByteBuffer.allocate(grid + 2 * CoarseDependencies.maskBytes(coverage));
-        CoarseDependencies.mask(new byte[]{1}, 0, 0, 0, 1, 1, 1, mask, coverage, coverage);
-        assertEquals(129, Byte.toUnsignedInt(mask.get(0)));
-        assertEquals(0, coverage.faceMaskBytes());
-        int slotBit = 1 << (slot & 7);
-        assertEquals(slotBit, mask.get(grid + (slot >> 3)) & slotBit);
-        assertEquals(slotBit, mask.get(grid + coverage.sourceMaskBytes() + (slot >> 3)) & slotBit);
-
+        assertTrue(coverage.revoke(DirtyRegions.empty().sourceVoxel(2, 2, 0)));
         world.lights = List.of();
-        var ambient = solve(world, BEAM, Quality.FULL);
-        var ambientBuilder = new CoarseAtlas.Builder(ambient.snapshot(), world, ambient.faceCount());
-        while (!ambientBuilder.complete()) ambientBuilder.advance(Long.MAX_VALUE);
-        var reference = ambientBuilder.result();
-        int referenceSlot = reference.slot(0, 0, 0, 1);
-        assertTrue(atlas.component(slot, 0, 0) > reference.component(referenceSlot, 0, 0));
-        for (int channel = 0; channel < 3; channel++)
-            assertEquals(reference.component(referenceSlot, 0, channel), atlas.component(slot, channel + 1, 3));
-
+        var ambient = atlas(solve(world, BEAM, Quality.FULL), world);
+        comparePatchedFace(coverage, original, ambient, ambient.slot(0, 0, 0, 1));
         coverage.revoke(DirtyRegions.empty().block(0, 0, 0));
         assertEquals(CoarseDependencies.Coverage.State.MISSING, coverage.state(0, 0, 0, 1));
+    }
+
+    private static CoarseAtlas atlas(CoarseField field, World world) {
+        var builder = new CoarseAtlas.Builder(field.snapshot(), world, field.faceCount());
+        while (!builder.complete()) builder.advance(Long.MAX_VALUE);
+        return builder.result();
+    }
+
+    private static void comparePatchedFace(CoarseDependencies.Coverage coverage, int slot, CoarseAtlas reference, int expected) {
+        int grid = CoarseDependencies.MASK_BYTES_PER_SECTION;
+        int bytes = coverage.sourceEditBytes(), mask = coverage.sourceEditMask();
+        assertTrue(bytes > 0);
+        var upload = ByteBuffer.allocate(grid + 2 * bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        CoarseDependencies.mask(new byte[]{1}, 0, 0, 0, 1, 1, 1, upload, coverage, coverage);
+        assertEquals(129, Byte.toUnsignedInt(upload.get(0)));
+        assertEquals(0, coverage.sourceMaskBytes());
+        for (int table = grid; table < upload.capacity(); table += bytes) {
+            int index = (slot * 0x9e3779b9 >>> 7) & mask;
+            while (upload.getInt(table + index * 28) != slot + 1) {
+                assertNotEquals(0, upload.getInt(table + index * 28));
+                index = (index + 1) & mask;
+            }
+            for (int layer = 0; layer < 4; layer++) for (int channel = 0; channel < 3; channel++) {
+                float patched = Float.float16ToFloat(upload.getShort(table + index * 28 + 4 + 6 * layer + 2 * channel));
+                assertEquals(reference.component(expected, layer, channel), patched, 0.0003f);
+            }
+        }
     }
 
     @Test void donorInfluenceUsesSynchronousBoundedReverseEdges() {

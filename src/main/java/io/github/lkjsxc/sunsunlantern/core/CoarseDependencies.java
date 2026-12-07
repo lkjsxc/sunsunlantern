@@ -380,6 +380,22 @@ public final class CoarseDependencies implements Scene {
                     active.lights.add(new Tile(tx, ty, tz));
     }
 
+    private Map<Voxel, VoxelTransport.Spectrum> placedLight;
+
+    @Override public void receivedPlacedLight(Emitter emitter, float strength) {
+        Scene.super.receivedPlacedLight(emitter, strength);
+        if (placedLight == null) placedLight = new HashMap<>();
+        var position = new Voxel(emitter.blockX(), emitter.blockY(), emitter.blockZ());
+        var rgb = new VoxelTransport.Spectrum(emitter.red() * strength, emitter.green() * strength, emitter.blue() * strength);
+        placedLight.merge(position, rgb, CoarseSourceEdits::add);
+    }
+
+    Map<Voxel, VoxelTransport.Spectrum> takePlacedLight() {
+        var light = placedLight;
+        placedLight = null;
+        return light == null ? Map.of() : light;
+    }
+
     @Override public int emission(int x, int y, int z) {
         track(x, y, z, false);
         int emission = source.emission(x, y, z);
@@ -552,6 +568,7 @@ public final class CoarseDependencies implements Scene {
         private final Set<Tile> sourceTiles = new HashSet<>();
         private final BitSet sourceFaces = new BitSet();
         private final BitSet revokedFaces = new BitSet();
+        private CoarseSourceEdits.Publication sourceEdits;
         private DirtyRegions preciseEdits = DirtyRegions.empty();
 
         private Coverage(Snapshot dependencies, CoarseAtlas atlas) {
@@ -560,10 +577,17 @@ public final class CoarseDependencies implements Scene {
         }
 
         public boolean revoke(DirtyRegions dirty) {
-            if (dirty.sources().isEmpty()) return revokeGeometry(dirty);
             boolean geometry = revokeGeometry(dirty.withoutSources());
+            boolean attributed = atlas != null && atlas.hasPlacedLightEvidence();
+            if (attributed && !dirty.sources().isEmpty()) {
+                if (sourceEdits == null) sourceEdits = new CoarseSourceEdits.Publication();
+                geometry |= atlas.removePlacedLight(sourceEdits, dirty.sources(),
+                    face -> precise.add(Tile.at(face.x(), face.y(), face.z())));
+            }
+            var unresolved = dirty.unresolvedSources(attributed);
+            if (unresolved.isEmpty()) return geometry;
             var affected = new HashSet<Tile>();
-            var groups = dependencies.affected(dirty.sourcesOnly(), affected, false);
+            var groups = dependencies.affected(unresolved, affected, false);
             var topology = dependencies.topology;
             var faces = new BitSet();
             for (int group = groups.nextSetBit(0); group >= 0; group = groups.nextSetBit(group + 1)) {
@@ -614,7 +638,8 @@ public final class CoarseDependencies implements Scene {
             return true;
         }
         public boolean hasRevocations() {
-            return !revoked.isEmpty() || !revokedFaces.isEmpty() || !sourceFaces.isEmpty() || !sourceTiles.isEmpty();
+            return !revoked.isEmpty() || !revokedFaces.isEmpty() || !sourceFaces.isEmpty() || !sourceTiles.isEmpty()
+                || sourceEditMask() >= 0;
         }
         public boolean validAt(int x, int y, int z) {
             var tile = Tile.at(x, y, z);
@@ -636,6 +661,13 @@ public final class CoarseDependencies implements Scene {
         }
         public int faceMaskBytes() { return planeBytes(revokedFaces); }
         public int sourceMaskBytes() { return planeBytes(sourceFaces); }
+        public int sourceEditMask() { return sourceEdits == null ? -1 : sourceEdits.mask(); }
+        public int sourceEditBytes() { return sourceEdits == null ? 0 : sourceEdits.bytes(); }
+        public CoarseWitness.Light sourceEditedLight(CoarseWitness.Light base, CoarseWitness.Point point) {
+            if (base == null || sourceEdits == null) return base;
+            var light = sourceEdits.light(atlas.slot(point.x(), point.y(), point.z(), point.normal()));
+            return light == null ? base : base.sourceEdited(light);
+        }
         private int planeBytes(BitSet faces) { return faces.isEmpty() ? 0 : (atlas.mask() + 1) / 8; }
         public long referencedBytes(IdentityHashMap<Object, Boolean> seen) {
             return dependencies.referencedBytes(seen) + 48L * (revoked.size() + precise.size() + sourceTiles.size())
@@ -650,7 +682,7 @@ public final class CoarseDependencies implements Scene {
         var dirty = DirtyRegions.empty();
         if (before.size() <= after.size()) return dirty;
         for (var lights : List.of(before, current, previous)) for (var light : lights)
-            dirty.sourceVoxel((int) Math.floor(light.x()), (int) Math.floor(light.y()), (int) Math.floor(light.z()));
+            dirty.heldVoxel((int) Math.floor(light.x()), (int) Math.floor(light.y()), (int) Math.floor(light.z()));
         return dirty;
     }
 
@@ -666,10 +698,12 @@ public final class CoarseDependencies implements Scene {
         mark(target, start, x, y, z, width, height, depth, previous, 2);
         putFaces(target, current);
         putFaces(target, previous);
+        if (current != null && current.sourceEdits != null) current.sourceEdits.write(target);
+        if (previous != null && previous.sourceEdits != null) previous.sourceEdits.write(target);
     }
 
     public static int maskBytes(Coverage coverage) {
-        return coverage == null ? 0 : coverage.faceMaskBytes() + coverage.sourceMaskBytes();
+        return coverage == null ? 0 : coverage.faceMaskBytes() + coverage.sourceMaskBytes() + coverage.sourceEditBytes();
     }
 
     private static void putFaces(ByteBuffer target, Coverage coverage) {

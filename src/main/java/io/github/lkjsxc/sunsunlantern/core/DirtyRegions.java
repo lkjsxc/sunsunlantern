@@ -13,7 +13,7 @@ public final class DirtyRegions {
     record Section(int x, int y, int z) {}
     record Column(int x, int z) {}
 
-    private final Set<Voxel> voxels = new HashSet<>(), sky = new HashSet<>(), sources = new HashSet<>();
+    private final Set<Voxel> voxels = new HashSet<>(), sky = new HashSet<>(), sources = new HashSet<>(), held = new HashSet<>();
     private final Set<Section> sections = new HashSet<>();
     private final Set<Column> columns = new HashSet<>();
     private boolean all;
@@ -54,6 +54,11 @@ public final class DirtyRegions {
         return this;
     }
 
+    DirtyRegions heldVoxel(int x, int y, int z) {
+        if (!all) held.add(new Voxel(x, y, z));
+        return this;
+    }
+
     public DirtyRegions column(int x, int z) {
         if (!all && columns.add(new Column(x, z))) sections.removeIf(s -> s.x == x && s.z == z);
         return this;
@@ -70,6 +75,7 @@ public final class DirtyRegions {
             voxels.clear();
             sky.clear();
             sources.clear();
+            held.clear();
             sections.clear();
             columns.clear();
         } else {
@@ -78,6 +84,7 @@ public final class DirtyRegions {
             voxels.addAll(other.voxels);
             sky.addAll(other.sky);
             sources.addAll(other.sources);
+            held.addAll(other.held);
         }
         return this;
     }
@@ -85,16 +92,20 @@ public final class DirtyRegions {
     DirtyRegions withoutSources() {
         var result = empty().addAll(this);
         result.sources.clear();
+        result.held.clear();
         return result;
     }
 
-    DirtyRegions sourcesOnly() {
+    DirtyRegions unresolvedSources(boolean placedAttributed) {
         var result = empty();
-        result.sources.addAll(sources);
+        if (!placedAttributed) result.sources.addAll(sources);
+        result.sources.addAll(held);
         return result;
     }
 
-    public boolean isEmpty() { return !all && voxels.isEmpty() && sky.isEmpty() && sources.isEmpty() && sections.isEmpty() && columns.isEmpty(); }
+    public boolean isEmpty() {
+        return !all && voxels.isEmpty() && sky.isEmpty() && sources.isEmpty() && held.isEmpty() && sections.isEmpty() && columns.isEmpty();
+    }
     boolean everything() { return all; }
     Set<Voxel> voxels() { return voxels; }
     Set<Voxel> sky() { return sky; }

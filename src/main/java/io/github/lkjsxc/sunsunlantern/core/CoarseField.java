@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.core.DirtyRegions.Voxel;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Ray;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
@@ -77,7 +78,9 @@ public final class CoarseField {
 
     /** Primary combines the member's sky sample with exact sun and emitter visibility. */
     public record Member(int x, int y, int z, int normal, int lane, Spectrum primary, Spectrum celestialPrimary,
-                         float skyVisibility, float skyClass, boolean sunlit, int emission) {
+                         float skyVisibility, float skyClass, boolean sunlit, int emission,
+                         Map<Voxel, Spectrum> placed) {
+        public Member { placed = Map.copyOf(placed); }
         public Spectrum emitted() { return CoarseField.emitted(emission); }
     }
 
@@ -85,8 +88,12 @@ public final class CoarseField {
                          int representativeX, int representativeY, int representativeZ,
                          Spectrum primary, float skyVisibility, float skyClass, boolean sunlit,
                          Spectrum firstBounce, Spectrum higherBounce, Spectrum celestialFirst, Spectrum celestialHigher, int emission,
-                         List<Member> members) {
-        public Sample { members = List.copyOf(members); }
+                         List<Member> members, Map<Voxel, Spectrum> placedFirst, Map<Voxel, Spectrum> placedFinal) {
+        public Sample {
+            members = List.copyOf(members);
+            placedFirst = Map.copyOf(placedFirst);
+            placedFinal = Map.copyOf(placedFinal);
+        }
         public Spectrum emitted() { return CoarseField.emitted(emission); }
     }
 
@@ -114,6 +121,7 @@ public final class CoarseField {
         final int id, x, y, z, normal, lane;
         final boolean openSky;
         final float[] primary = new float[6];
+        Map<Voxel, Spectrum> placed = Map.of();
         int group, emission;
         float skyVisibility, skyClass;
         boolean sunlit;
@@ -142,6 +150,7 @@ public final class CoarseField {
         final double[][] directions;
         final int[] hits, materials;
         final float[] indirect, celestial;
+        Map<Voxel, Spectrum> placedFirst = Map.of(), placedOdd = Map.of(), placedEven = Map.of();
 
         Group(Patch patch, int mask, double[][] directions, int sweeps) {
             this.patch = patch;
@@ -183,7 +192,7 @@ public final class CoarseField {
     private int remainingSkyLanes;
     private double[][] linkDirections;
     private int primaryCursor, bounceCursor, sweep = 1;
-    private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight;
+    private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight, hasPlacedLight;
     private long visibilityRays, knownCells, unknownCells;
     private Snapshot snapshot;
     private List<Sample> snapshotSamples;
@@ -227,7 +236,9 @@ public final class CoarseField {
         snapshot = null; snapshotSamples = null; snapshotCursor = 0;
         primaryCursor = bounceCursor = 0;
         hasEmitterLight = false;
+        hasPlacedLight = false;
         primaryStarted = false;
+        dependencies.takePlacedLight();
         sweep = 1;
         if (topologyComplete) phase = members.isEmpty() ? Phase.COMPLETE : Phase.PRIMARY;
     }
@@ -427,6 +438,8 @@ public final class CoarseField {
         } else if (!ray.primary.complete()) ray.primary.step(scene, ray);
         if (!ray.primary.complete()) return;
         ray.primary.write(member.primary, 0);
+        member.placed = dependencies.takePlacedLight();
+        hasPlacedLight |= !member.placed.isEmpty();
         hasEmitterLight |= member.primary[0] != member.primary[3]
             || member.primary[1] != member.primary[4] || member.primary[2] != member.primary[5];
         member.sunlit = ray.primary.sunlit();
@@ -444,9 +457,42 @@ public final class CoarseField {
             higherBounce(group, group.indirect, false);
             if (hasEmitterLight) higherBounce(group, group.celestial, true);
         }
+        var placed = hasPlacedLight ? placedBounce(group) : Map.<Voxel, Spectrum>of();
+        if (sweep == 1) group.placedFirst = placed;
+        if ((sweep & 1) == 0) group.placedEven = placed;
+        else group.placedOdd = placed;
         if (++bounceCursor == groups.size()) {
             bounceCursor = 0;
             if (++sweep > quality.finalSweep()) phase = Phase.COMPLETE;
+        }
+    }
+
+    /** The source terms follow the same fixed donor links as the mixed Jacobi rows. */
+    private Map<Voxel, Spectrum> placedBounce(Group group) {
+        Map<Voxel, Spectrum> result = null;
+        for (int i = 0; i < group.hits.length; i++) {
+            int hit = group.hits[i];
+            if (hit < 0) continue;
+            var donor = members.get(hit);
+            var donorGroup = groups.get(donor.group);
+            var indirect = sweep == 1 ? Map.<Voxel, Spectrum>of()
+                : (sweep & 1) == 0 ? donorGroup.placedOdd : donorGroup.placedEven;
+            if (donor.placed.isEmpty() && indirect.isEmpty()) continue;
+            if (result == null) result = new HashMap<>();
+            int material = group.materials[i];
+            addPlaced(result, donor.placed, material, group.hits.length);
+            addPlaced(result, indirect, material, group.hits.length);
+        }
+        return result == null ? Map.of() : result;
+    }
+
+    private static void addPlaced(Map<Voxel, Spectrum> result, Map<Voxel, Spectrum> incoming, int material, int samples) {
+        for (var entry : incoming.entrySet()) {
+            var incomingRgb = entry.getValue();
+            var weighted = new Spectrum(VoxelTransport.albedo(material, 0) * incomingRgb.r() / samples,
+                VoxelTransport.albedo(material, 1) * incomingRgb.g() / samples,
+                VoxelTransport.albedo(material, 2) * incomingRgb.b() / samples);
+            result.merge(entry.getKey(), weighted, CoarseSourceEdits::add);
         }
     }
 
@@ -549,7 +595,7 @@ public final class CoarseField {
                 MemberState member = group.patch.members[lane];
                 values.add(new Member(member.x, member.y, member.z, member.normal, member.lane,
                     spectrum(member.primary, 0), spectrum(member.primary, 3), member.skyVisibility, member.skyClass,
-                    member.sunlit, member.emission));
+                    member.sunlit, member.emission, member.placed));
             }
             var representative = group.representative;
             if (dependencyTopology == null) {
@@ -566,7 +612,8 @@ public final class CoarseField {
             snapshotSamples.add(new Sample(key.x, key.y, key.z, key.normal, group.mask,
                 representative.x, representative.y, representative.z, spectrum(representative.primary, 0),
                 representative.skyVisibility, representative.skyClass, representative.sunlit,
-                first, higher, celestialFirst, celestialHigher, representative.emission, values));
+                first, higher, celestialFirst, celestialHigher, representative.emission, values, group.placedFirst,
+                (quality.finalSweep() & 1) == 0 ? group.placedEven : group.placedOdd));
             if (clock.getAsLong() - start >= budgetNs) return false;
         }
         snapshot = new Snapshot(bounds, sun, quality, snapshotSamples, knownCells, unknownCells);

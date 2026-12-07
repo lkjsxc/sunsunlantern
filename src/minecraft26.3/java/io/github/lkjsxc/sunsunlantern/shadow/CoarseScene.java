@@ -666,11 +666,15 @@ final class CoarseScene {
             float power = 2.2f * source.emission() / 15.0f;
             float red = power * VoxelTransport.emitterTint(source.palette(), 0);
             float green = power * VoxelTransport.emitterTint(source.palette(), 1), blue = power * VoxelTransport.emitterTint(source.palette(), 2);
-            if (!source.solid()) { emitters.add(new Emitter(x, y, z, red, green, blue)); return; }
+            if (!source.solid()) {
+                emitters.add(new Emitter(x, y, z, red, green, blue, source.x(), source.y(), source.z()));
+                return;
+            }
             for (int face = 0; face < 6; face++) {
                 int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
                 if (cell(source.x() + dx, source.y() + dy, source.z() + dz) == VoxelTransport.AIR) {
-                    emitters.add(new Emitter(x + dx * .51, y + dy * .51, z + dz * .51, red / 6, green / 6, blue / 6));
+                    emitters.add(new Emitter(x + dx * .51, y + dy * .51, z + dz * .51, red / 6, green / 6, blue / 6,
+                        source.x(), source.y(), source.z()));
                 }
             }
         }

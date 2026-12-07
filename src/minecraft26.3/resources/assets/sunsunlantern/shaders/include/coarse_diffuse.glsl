@@ -15,6 +15,7 @@ layout(std140) uniform LanternCoarse {
     vec4 CoarsePrimary;
     vec4 CoarseBeam;
     vec4 CoarseSkyLight;
+    ivec4 CoarseSourceEdits; // current and previous byte offsets and hash masks
 };
 uniform isampler2D LanternCoarseKeys;
 uniform isampler2D LanternCoarsePreviousKeys;
@@ -51,10 +52,40 @@ bool lanternCoarseRevoked(int maskOffset, uint slot) {
     return (bits & (1 << (slot & 7u))) != 0;
 }
 
+uint lanternCoarseShort(int index) {
+    return uint(lanternCoarseMaskByte(index)) | (uint(lanternCoarseMaskByte(index + 1)) << 8u);
+}
+
+int lanternCoarseSourceEdit(ivec2 table, uint slot, out bool hidesEmission) {
+    hidesEmission = false;
+    if (table.y < 0) return -1;
+    uint index = (slot * 0x9e3779b9u >> 7u) & uint(table.y);
+    for (int probe = 0; probe <= table.y; ++probe) {
+        int offset = table.x + int(index) * 28;
+        uint key = lanternCoarseShort(offset) | (lanternCoarseShort(offset + 2) << 16u);
+        if (key == 0u) break;
+        if ((key & 0x7fffffffu) == slot + 1u) {
+            hidesEmission = (key >> 31u) != 0u;
+            return offset + 4;
+        }
+        index = (index + 1u) & uint(table.y);
+    }
+    return -1;
+}
+
+vec3 lanternCoarseEditedRgb(int offset) {
+    // Coarse terrain shaders use GLSL 330, which has no core half unpack.
+    uvec3 halfRgb = uvec3(lanternCoarseShort(offset), lanternCoarseShort(offset + 2), lanternCoarseShort(offset + 4));
+    uvec3 exponent = halfRgb >> 10u, mantissa = halfRgb & 1023u;
+    vec3 subnormal = vec3(mantissa) * (1.0 / 16777216.0);
+    vec3 normal = uintBitsToFloat(((exponent + 112u) << 23u) | (mantissa << 13u));
+    return mix(normal, subnormal, equal(exponent, uvec3(0u)));
+}
+
 // Alpha is zero for missing faces, one for faces excluded from filtering,
 // and sky class plus two for eligible faces. Solved black is still covered.
 vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
-                           ivec3 cell, int face, vec3 albedo, int mode, int faceMask, int sourceMask) {
+                           ivec3 cell, int face, vec3 albedo, int mode, int faceMask, int sourceMask, ivec2 edits) {
     if (mask < 0) return vec4(0.0);
     uint slot = lanternCoarseHash(cell, face) & uint(mask);
     for (int probe = 0; probe < 32; probe++) {
@@ -82,12 +113,16 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
                 return vec4(giToLinear(albedo) * celestial, 1.0);
             }
             int layer = mode >= 1 && mode <= 4 ? max(1, mode - 1) : 0;
-            vec3 value = layer == 0 ? incident.rgb : texelFetch(light, base + ivec2(layer, 0), 0).rgb;
+            bool hidesEmission;
+            int edited = lanternCoarseSourceEdit(edits, slot, hidesEmission);
+            bool emissive = (key.w & 8) != 0 && !hidesEmission;
+            vec3 value = edited >= 0 ? lanternCoarseEditedRgb(edited + layer * 6)
+                : layer == 0 ? incident.rgb : texelFetch(light, base + ivec2(layer, 0), 0).rgb;
             if (mode == 0 || mode == 1) {
                 value = giToLinear(albedo) * value;
-                if ((key.w & 8) != 0) value += texelFetch(light, base + ivec2(4, 0), 0).rgb;
+                if (emissive) value += texelFetch(light, base + ivec2(4, 0), 0).rgb;
             }
-            float filterClass = mode == 0 && incident.a < 3.0 && (key.w & 8) == 0 ? incident.a + 1.0 : 1.0;
+            float filterClass = mode == 0 && incident.a < 3.0 && !emissive ? incident.a + 1.0 : 1.0;
             return vec4(value, filterClass);
         }
         slot = (slot + 1u) & uint(mask);
@@ -108,12 +143,13 @@ vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode, int sta
             next += ((plane < 2 ? CoarseMasks.x : CoarseMasks.y) + 1) / 8;
         }
     }
+    ivec4 edits = (state & 128) == 0 ? ivec4(-1) : CoarseSourceEdits;
     vec4 current = (state & 2) != 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarseKeys, LanternCoarseLight,
-            CoarseMasks.x, cell, face, albedo, mode, offsets.x, offsets.y);
+            CoarseMasks.x, cell, face, albedo, mode, offsets.x, offsets.y, edits.xy);
     vec4 previous = CoarseMasks.w == 0 || (state & 4) != 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarsePreviousKeys, LanternCoarsePreviousLight,
-            CoarseMasks.y, cell, face, albedo, mode, offsets.z, offsets.w);
+            CoarseMasks.y, cell, face, albedo, mode, offsets.z, offsets.w, edits.zw);
     if (current.a == 0.0) return previous;
     if (previous.a == 0.0) return current;
     float filterClass = current.a == previous.a ? current.a : 1.0;

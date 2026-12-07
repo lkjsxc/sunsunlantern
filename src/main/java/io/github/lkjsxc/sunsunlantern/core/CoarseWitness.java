@@ -41,6 +41,18 @@ public final class CoarseWitness {
                 || emission.r > 0 || emission.g > 0 || emission.b > 0;
         }
 
+        Light sourceEdited(CoarseSourceEdits.Light edited) {
+            var direct = unpack(edited, 1);
+            var total = unpack(edited, 0);
+            var point = new Rgb(direct.r - sun.r - sky.r, direct.g - sun.g - sky.g, direct.b - sun.b - sky.b);
+            return new Light(sun, sky, point, unpack(edited, 2), unpack(edited, 3), total,
+                edited.hidesEmission() ? new Rgb(0, 0, 0) : emission, total, skyVisibility, skyClass, sunlit, celestial);
+        }
+
+        private static Rgb unpack(CoarseSourceEdits.Light light, int layer) {
+            return new Rgb(light.component(layer, 0), light.component(layer, 1), light.component(layer, 2));
+        }
+
         static Light mix(Light a, Light b, double t) {
             return new Light(Rgb.mix(a.sun, b.sun, t), Rgb.mix(a.sky, b.sky, t),
                 Rgb.mix(a.emitter, b.emitter, t), Rgb.mix(a.firstBounce, b.firstBounce, t),
