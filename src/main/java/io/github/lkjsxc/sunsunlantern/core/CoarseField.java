@@ -75,9 +75,9 @@ public final class CoarseField {
         if (normal < 0 || normal >= 6) throw new IllegalArgumentException("invalid face normal");
     }
 
-    /** Primary contains the shared traced sky plus this exact face's sun and emitters. */
+    /** Primary combines the member's sky sample with exact sun and emitter visibility. */
     public record Member(int x, int y, int z, int normal, int lane, Spectrum primary,
-                         boolean sunlit, int emission) {
+                         float skyVisibility, float skyClass, boolean sunlit, int emission) {
         public Spectrum emitted() { return CoarseField.emitted(emission); }
     }
 
@@ -115,6 +115,7 @@ public final class CoarseField {
         final boolean openSky;
         final float[] primary = new float[3];
         int group, emission;
+        float skyVisibility, skyClass;
         boolean sunlit;
 
         MemberState(int id, int x, int y, int z, int normal, boolean openSky) {
@@ -141,7 +142,6 @@ public final class CoarseField {
         final double[][] directions;
         final int[] hits, materials;
         final float[] indirect;
-        float skyVisibility, skyClass;
 
         Group(Patch patch, int mask, double[][] directions, int sweeps) {
             this.patch = patch;
@@ -179,8 +179,10 @@ public final class CoarseField {
     private final Ray ray = new Ray();
     private Phase phase = Phase.SCAN;
     private int regionCursor, scan, patchCursor, linkGroup, linkSample, skyHits;
+    private int remainingSkyLanes;
+    private double[][] linkDirections;
     private int primaryCursor, bounceCursor, sweep = 1;
-    private boolean refiningSky, primaryStarted, topologyComplete;
+    private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete;
     private long visibilityRays, knownCells, unknownCells;
     private Snapshot snapshot;
     private List<Sample> snapshotSamples;
@@ -350,21 +352,27 @@ public final class CoarseField {
             return;
         }
         Group group = groups.get(linkGroup);
-        MemberState representative = group.representative;
-        dependencies.receiver(representative.x, representative.y, representative.z);
+        boolean representative = remainingSkyLanes == 0;
+        MemberState member = representative ? group.representative
+            : group.patch.members[Integer.numberOfTrailingZeros(remainingSkyLanes)];
+        dependencies.receiver(member.x, member.y, member.z);
         dependencies.link(linkGroup);
-        var directions = refiningSky ? quality.risingSkyDirections(representative.normal) : group.directions;
+        if (linkSample == 0 && !refiningSky) {
+            linkDirections = representative ? group.directions : directionsFor(member);
+        }
+        var directions = refiningSky ? quality.risingSkyDirections(member.normal) : linkDirections;
         var direction = directions[linkSample];
         int result = VoxelTransport.gather(scene, ray,
-            VoxelTransport.point(representative.x, VoxelTransport.DX[representative.normal]),
-            VoxelTransport.point(representative.y, VoxelTransport.DY[representative.normal]),
-            VoxelTransport.point(representative.z, VoxelTransport.DZ[representative.normal]),
-            representative.normal, direction[0], direction[1], direction[2], quality.transportReach());
+            VoxelTransport.point(member.x, VoxelTransport.DX[member.normal]),
+            VoxelTransport.point(member.y, VoxelTransport.DY[member.normal]),
+            VoxelTransport.point(member.z, VoxelTransport.DZ[member.normal]),
+            member.normal, direction[0], direction[1], direction[2], quality.transportReach());
         visibilityRays++;
         boolean sky = result == VoxelTransport.SKY;
         boolean donor = false;
         if (sky) skyHits++;
-        if (!refiningSky && VoxelTransport.diffuse(result)) {
+        if (representative && ray.fullCubeHit) skyBlockedByGeometry = true;
+        if (representative && !refiningSky && VoxelTransport.diffuse(result)) {
             MemberState hit = find(ray.x, ray.y, ray.z, ray.normal);
             if (hit != null) {
                 donor = true;
@@ -376,30 +384,42 @@ public final class CoarseField {
         dependencies.finishLinkRay(sky, donor);
         if (++linkSample < directions.length) return;
         if (!refiningSky) {
-            group.skyClass = (float) skyHits / directions.length;
+            member.skyClass = (float) skyHits / directions.length;
             if (skyHits > 0 && skyHits < directions.length) {
                 refiningSky = true;
                 skyHits = linkSample = 0;
                 return;
             }
-            group.skyVisibility = group.skyClass;
-        } else group.skyVisibility = (float) skyHits / quality.skySampleCount();
-        linkGroup++;
+            member.skyVisibility = member.skyClass;
+        } else member.skyVisibility = (float) skyHits / quality.skySampleCount();
+        if (representative) {
+            int otherLanes = group.mask & (group.mask - 1);
+            // A nearby solid can create a sky gradient across an upward patch.
+            // Mixed rays at the capture boundary alone do not establish one.
+            if (member.normal == 1 && refiningSky && skyBlockedByGeometry) remainingSkyLanes = otherLanes;
+            else {
+                for (int lanes = otherLanes; lanes != 0; lanes &= lanes - 1) {
+                    MemberState neighbor = group.patch.members[Integer.numberOfTrailingZeros(lanes)];
+                    neighbor.skyVisibility = member.skyVisibility;
+                    neighbor.skyClass = member.skyClass;
+                }
+            }
+        } else remainingSkyLanes &= remainingSkyLanes - 1;
+        if (remainingSkyLanes == 0) linkGroup++;
         skyHits = linkSample = 0;
-        refiningSky = false;
+        refiningSky = skyBlockedByGeometry = false;
     }
 
     private void primaryStep() {
         dependencies.primary();
         MemberState member = members.get(primaryCursor);
-        Group group = groups.get(member.group);
         dependencies.receiver(member.x, member.y, member.z);
         if (!primaryStarted) {
             ray.primary.begin(scene, sun, ray,
                 VoxelTransport.point(member.x, VoxelTransport.DX[member.normal]),
                 VoxelTransport.point(member.y, VoxelTransport.DY[member.normal]),
                 VoxelTransport.point(member.z, VoxelTransport.DZ[member.normal]),
-                member.normal, group.skyVisibility, held);
+                member.normal, member.skyVisibility, held);
             primaryStarted = true;
         } else if (!ray.primary.complete()) ray.primary.step(scene, ray);
         if (!ray.primary.complete()) return;
@@ -520,7 +540,8 @@ public final class CoarseField {
                 if ((group.mask & (1 << lane)) == 0) continue;
                 MemberState member = group.patch.members[lane];
                 values.add(new Member(member.x, member.y, member.z, member.normal, member.lane,
-                    spectrum(member.primary, 0), member.sunlit, member.emission));
+                    spectrum(member.primary, 0), member.skyVisibility, member.skyClass,
+                    member.sunlit, member.emission));
             }
             var representative = group.representative;
             if (dependencyTopology == null) {
@@ -536,7 +557,7 @@ public final class CoarseField {
             recordLossProof(group, finalOrder, snapshotCursor - 1);
             snapshotSamples.add(new Sample(key.x, key.y, key.z, key.normal, group.mask,
                 representative.x, representative.y, representative.z, spectrum(representative.primary, 0),
-                group.skyVisibility, group.skyClass, representative.sunlit,
+                representative.skyVisibility, representative.skyClass, representative.sunlit,
                 spectrum(group.indirect, 0), higher, representative.emission, values));
             if (clock.getAsLong() - start >= budgetNs) return false;
         }

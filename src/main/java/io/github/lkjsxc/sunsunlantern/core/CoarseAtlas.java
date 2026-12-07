@@ -67,7 +67,7 @@ public final class CoarseAtlas {
                     if (!hasNext()) throw new java.util.NoSuchElementException();
                     var m = members.next();
                     return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
-                        sample.skyClass(), m.sunlit(), m.emission(),
+                        m.skyClass(), m.sunlit(), m.emission(),
                         scene.cell(m.x(), m.y(), m.z()) == VoxelTransport.INSET_TOP);
                 }
             });

@@ -201,6 +201,33 @@ final class CoarseFieldTest {
         }
     }
 
+    @Test void partiallyOccludedUpwardPatchKeepsItsMemberSkyGradient() {
+        var scene = new World();
+        scene.floor(0);
+        for (int z = 2; z < 8; z++) {
+            for (int x = -4; x < 6; x++) scene.set(x, 3, z, WHITE);
+        }
+        for (var quality : Quality.values()) {
+            var coarse = solve(scene, SMALL, SKY, quality);
+            var exact = near(scene, new Domain(-4, -4, -4, 16), SKY, quality);
+            var patch = sample(coarse, 0, 0, 0, 1);
+            assertEquals(patch, sample(coarse, 0, 0, 1, 1));
+            float front = exact.incident(0, 0, 0, 1)[0];
+            float back = exact.incident(0, 0, 1, 1)[0];
+            assertTrue(front < 1 && front > back);
+            assertEquals(front, coarse.incident(0, 0, 0, 1)[0]);
+            assertEquals(back, coarse.incident(0, 0, 1, 1)[0]);
+            var snapshot = coarse.snapshot();
+            var builder = new CoarseAtlas.Builder(snapshot, scene, snapshot.faceCount());
+            while (!builder.complete()) builder.advance(Long.MAX_VALUE);
+            var atlas = builder.result();
+            var points = List.of(new CoarseWitness.Point(0, 0, 0, 1), new CoarseWitness.Point(0, 0, 1, 1));
+            var witness = new CoarseWitness.Selection(points).capture(snapshot, atlas);
+            assertEquals(front, witness.getFirst().skyVisibility());
+            assertEquals(back, witness.getLast().skyVisibility());
+        }
+    }
+
     @Test void firstBounceUsesActualHitMaterialAndExactHitMemberPrimary() {
         var scene = new VoxelTransportPacing.Rooms();
         scene.lights(List.of(new Emitter(7.5, 5.5, 7.5, 1.4f, 0.7f, 0.25f)));

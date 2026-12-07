@@ -107,7 +107,7 @@ public final class CoarseWitness {
                                 + VoxelTransport.DY[point.normal] * sun.y() + VoxelTransport.DZ[point.normal] * sun.z();
                             // Preserve Primary.begin's cast and multiplication order.
                             float solar = member.sunlit() ? (float) cosine * sun.power() : 0;
-                            float sky = sun.skyPower() * group.skyVisibility();
+                            float sky = sun.skyPower() * member.skyVisibility();
                             var direct = new Rgb(solar * sun.red(), solar * sun.green(), solar * sun.blue());
                             var diffuse = new Rgb(sky * sun.skyRed(), sky * sun.skyGreen(), sky * sun.skyBlue());
                             var primary = member.primary();
@@ -120,8 +120,8 @@ public final class CoarseWitness {
                             var encoded = new Rgb(atlas.component(slot, 0, 0),
                                 atlas.component(slot, 0, 1), atlas.component(slot, 0, 2));
                             light = new Light(direct, diffuse, residual, Rgb.of(first), Rgb.of(higher),
-                                total, Rgb.of(member.emitted()), encoded, group.skyVisibility(),
-                                group.skyClass(), member.sunlit() ? 1 : 0);
+                                total, Rgb.of(member.emitted()), encoded, member.skyVisibility(),
+                                member.skyClass(), member.sunlit() ? 1 : 0);
                         }
                         values[index] = light;
                     }
