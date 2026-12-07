@@ -27,6 +27,8 @@ import net.minecraft.world.level.levelgen.Heightmap;
 final class CoarseScene {
     private static final long CAPTURE_NS = 500_000;
     private static final int RAY_ONLY_MARGIN = DistantHorizonsSupport.available() ? 0 : 1;
+    private static final boolean DH_ARCHIVE = DistantHorizonsSupport.available()
+        && Boolean.getBoolean("sunsunlantern.dhArchivedTerrain");
     private static final int[] AIR = new int[4096], OPEN_TOPS = new int[256];
     private static final ShadowVolume.TransportSection OPEN;
     static {
@@ -67,6 +69,7 @@ final class CoarseScene {
     private Column[] columns;
     private ChunkAccess[] chunks;
     private final BitSet dirty = new BitSet();
+    private final DhCoarseArchive archive = DH_ARCHIVE ? new DhCoarseArchive() : null;
     private final Map<Integer, int[]> uniformCells = new HashMap<>();
     private int[] order = new int[0];
     private int scan, known, receivers;
@@ -85,6 +88,7 @@ final class CoarseScene {
     }
 
     void clear() {
+        if (archive != null) archive.clear();
         world = null; bounds = null; columns = null; chunks = null;
         dirty.clear(); uniformCells.clear(); capture = null; snapshot = null;
         revocations = DirtyRegions.empty();
@@ -98,7 +102,7 @@ final class CoarseScene {
         if (world != level) { clear(); world = level; }
         // DH can draw receiver faces outside normal render distance. Reuse the
         // resident margin for them as well as for rays, with no extra chunk loads.
-        int radius = Math.max(1, renderDistance) + 1, minY = level.getMinSectionY();
+        int radius = Math.max(1, renderDistance) + (archive == null ? 1 : 2), minY = level.getMinSectionY();
         Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
             2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, RAY_ONLY_MARGIN);
         if (!next.equals(bounds)) move(next, camera.getY() >> 4);
@@ -117,6 +121,22 @@ final class CoarseScene {
         // Mandatory metadata checks cannot starve capture progress. Stats include
         // both costs, and block copying yields every 64 voxels.
         long deadline = System.nanoTime() + CAPTURE_NS;
+        if (archive != null) {
+            archive.request(level, bounds, camera.getY());
+            while (System.nanoTime() < deadline) {
+                var distant = archive.poll();
+                if (distant == null) break;
+                int column = column(distant.x(), distant.z());
+                if (column < 0 || chunks[column] != null) continue;
+                for (int i = 0; i < distant.sections().size(); i++) {
+                    int sy = distant.firstSection() + i;
+                    if (columns[column].images[sy - bounds.y] == null) {
+                        set(column, sy, distant.sections().get(i), retained);
+                        copied++;
+                    }
+                }
+            }
+        }
         while (System.nanoTime() < deadline) {
             if (capture != null) {
                 if (!capture.advance(level, deadline)) break;
@@ -284,7 +304,7 @@ final class CoarseScene {
             : new Image(new ShadowVolume.TransportSection(AIR, tops, List.of()), false);
     }
 
-    private static boolean receiver(int cell) { return cell >= VoxelTransport.DIFFUSE || cell == VoxelTransport.INSET_TOP; }
+    static boolean receiver(int cell) { return cell >= VoxelTransport.DIFFUSE || cell == VoxelTransport.INSET_TOP; }
     private static int sourceOrder(Source s) { return (s.z() & 15) * 256 + (s.x() & 15) * 16 + (s.y() & 15); }
     private static int[] readTops(ChunkAccess chunk) {
         var tops = new int[256];
