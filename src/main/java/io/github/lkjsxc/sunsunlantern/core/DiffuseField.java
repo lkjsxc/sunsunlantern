@@ -51,6 +51,14 @@ public final class DiffuseField {
 
         public int finalSweep() { return sweeps; }
 
+        // Shared angular quadratures for spatially coarsened radiance. Callers never mutate them.
+        double[][] ordinaryDirections() { return hemisphere; }
+        double[][] nearDirections() { return nearHemisphere; }
+        double[][] cornerDirections() { return cornerHemisphere; }
+        double[][] gapDirections() { return gapHemisphere; }
+        int transportReach() { return reach; }
+        int skySampleCount() { return skyHemisphere.length; }
+
         Quality(int samples, int nearbySamples, int cornerSamples, int gapSamples, int skySamples,
                 int reach, int sweeps, long sliceNs) {
             this.reach = reach;
@@ -76,7 +84,7 @@ public final class DiffuseField {
             return gapHemisphere;
         }
 
-        private double[][] risingSkyDirections(int normal) {
+        double[][] risingSkyDirections(int normal) {
             if (VoxelTransport.DX[normal] != 0) return skyFacingX;
             if (VoxelTransport.DZ[normal] != 0) return skyFacingZ;
             return skyHemisphere; // A downward face has no coarse sky hit to refine.

@@ -1,0 +1,95 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import static org.junit.jupiter.api.Assertions.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class CoarseAtlasTest {
+    private static CoarseAtlas.Face face(int x, int y, int z, int normal, float primary) {
+        return new CoarseAtlas.Face(x, y, z, normal, new float[]{primary, primary, primary},
+            new float[]{.125f, .25f, .5f}, new float[]{.0625f, .03125f, 0}, .25f, primary > 0, 0, false);
+    }
+
+    @Test void worldAddressesSeparatePlanesNormalsNegativeAndLargeCoordinates() {
+        var faces = new ArrayList<CoarseAtlas.Face>();
+        for (int x : new int[]{-30_000_000, -3, -1, 0, 1, 30_000_000}) {
+            for (int n = 0; n < 6; n++) {
+                faces.add(face(x, -64, -17, n, n / 8f));
+                faces.add(face(x, -63, -17, n, (n + 1) / 8f));
+            }
+        }
+        var atlas = new CoarseAtlas(faces);
+        for (var f : faces) {
+            int slot = atlas.slot(f.x(), f.y(), f.z(), f.normal());
+            assertTrue(slot >= 0);
+            assertEquals(f.primary()[0], atlas.component(slot, 1, 0));
+        }
+        assertEquals(-1, atlas.slot(0, -62, -17, 0));
+        assertEquals(-1, atlas.slot(0, -64, -16, 0));
+        assertTrue(atlas.maximumProbes() <= CoarseAtlas.MAX_PROBES);
+    }
+
+    @Test void knownBlackIsACompletedRecordAndNeverAnEmptyHashSlot() {
+        var black = new CoarseAtlas.Face(-1, 3, -1, 1, new float[3], new float[3],
+            new float[3], 0, false, 0, false);
+        var atlas = new CoarseAtlas(List.of(black));
+        int slot = atlas.slot(-1, 3, -1, 1);
+        assertTrue(slot >= 0);
+        assertEquals(0, atlas.component(slot, 0, 0));
+        assertEquals(1, atlas.component(slot, 0, 3));
+    }
+
+    @Test void uploadedRowsPreserveExactKeysAndComponentLayout() {
+        var faces = new ArrayList<CoarseAtlas.Face>();
+        for (int x = -900; x < 900; x++) faces.add(face(x, 160, 7, 1, .5f));
+        var atlas = new CoarseAtlas(faces);
+        var keys = ByteBuffer.allocate(CoarseAtlas.WIDTH * 16).order(ByteOrder.nativeOrder());
+        var light = ByteBuffer.allocate(CoarseAtlas.WIDTH * 5 * 8).order(ByteOrder.nativeOrder());
+        for (var f : faces) {
+            int slot = atlas.slot(f.x(), f.y(), f.z(), f.normal());
+            keys.clear(); light.clear();
+            atlas.keys(keys, slot / CoarseAtlas.WIDTH, 1);
+            atlas.light(light, slot / CoarseAtlas.WIDTH, 1);
+            int i = slot % CoarseAtlas.WIDTH;
+            assertEquals(f.x(), keys.getInt(i * 16));
+            assertEquals(2, keys.getInt(i * 16 + 12));
+            assertEquals(.6875f, Float.float16ToFloat(light.getShort(i * 40)));
+            assertEquals(.5f, Float.float16ToFloat(light.getShort(i * 40 + 8)));
+            assertEquals(.125f, Float.float16ToFloat(light.getShort(i * 40 + 16)));
+            assertEquals(.0625f, Float.float16ToFloat(light.getShort(i * 40 + 24)));
+        }
+        assertTrue(atlas.maximumProbes() <= CoarseAtlas.MAX_PROBES);
+        assertEquals((long) atlas.height() * CoarseAtlas.ROW_BYTES, atlas.bufferBytes());
+    }
+
+    @Test void duplicateFacesCannotSilentlyOverwriteAReceiver() {
+        var f = face(1, 2, 3, 1, .5f);
+        assertThrows(IllegalArgumentException.class, () -> new CoarseAtlas(List.of(f, f)));
+    }
+
+    @Test void encodingYieldsAndResumesWithIdenticalPublishedRows() {
+        var faces = new ArrayList<CoarseAtlas.Face>();
+        for (int x = -600; x < 600; x++) faces.add(face(x, 160, 7, 1, .5f));
+        var expected = new CoarseAtlas(faces);
+        var builder = new CoarseAtlas.Builder(faces);
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        int slices = 0;
+        while (!builder.complete()) {
+            builder.advance(1, clock::getAndIncrement);
+            assertTrue(++slices < 10000);
+        }
+        assertTrue(slices >= faces.size(), "encoding must yield per face");
+        var actual = builder.result();
+        assertEquals(expected.mask(), actual.mask());
+        for (var face : faces) {
+            int a = actual.slot(face.x(), face.y(), face.z(), face.normal());
+            int b = expected.slot(face.x(), face.y(), face.z(), face.normal());
+            assertEquals(b, a);
+            for (int layer = 0; layer < 5; layer++) for (int c = 0; c < 4; c++)
+                assertEquals(expected.component(b, layer, c), actual.component(a, layer, c));
+        }
+    }
+}

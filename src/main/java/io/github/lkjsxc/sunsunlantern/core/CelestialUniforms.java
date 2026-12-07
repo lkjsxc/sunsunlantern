@@ -2,7 +2,7 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 import java.nio.ByteBuffer;
 
-/** Shared std140 layout: three vec4s for the exact frame's primary and diffuse sky. */
+/** Shared std140 layout: three vec4s for primary and diffuse sky inputs. */
 public final class CelestialUniforms {
     public static final int PRIMARY_BYTES = 48;
     public static final int ATMOSPHERE_BYTES = PRIMARY_BYTES + 6 * 16;
@@ -13,6 +13,13 @@ public final class CelestialUniforms {
             .putFloat((float) frame.primaryZ()).putFloat(frame.primaryPower());
         out.putFloat(frame.primaryRed()).putFloat(frame.primaryGreen()).putFloat(frame.primaryBlue()).putFloat(gain);
         out.putFloat(frame.skyRed()).putFloat(frame.skyGreen()).putFloat(frame.skyBlue()).putFloat(frame.skyPower());
+    }
+
+    /** The same immutable, quantized source used by both transport resolutions. */
+    public static void primary(ByteBuffer out, VoxelTransport.Sun sun, float gain) {
+        out.putFloat((float) sun.x()).putFloat((float) sun.y()).putFloat((float) sun.z()).putFloat(sun.power());
+        out.putFloat(sun.red()).putFloat(sun.green()).putFloat(sun.blue()).putFloat(gain);
+        out.putFloat(sun.skyRed()).putFloat(sun.skyGreen()).putFloat(sun.skyBlue()).putFloat(sun.skyPower());
     }
 
     /** Three std140 vec4s retain the transport Sun and its ticket's world-locked detail cube. */

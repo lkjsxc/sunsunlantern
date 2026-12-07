@@ -33,6 +33,10 @@ public final class GiTracePlane {
     private static final int FACE_WORDS = HISTORY + 4;
     private final float[] sunTags = new float[GiDisplayHistory.SUN_GROUPS], sunWeights = sunTags.clone();
     private final int size, worldY;
+    private FarOptics.CollarFrame collar;
+
+    /** The exact immutable collar snapshot uploaded for this draw. */
+    public void collar(FarOptics.CollarFrame frame) { collar = frame; }
     private final Sun[] detailSuns = new Sun[SunDetail.KEYS];
     private final SunDetail.Region[] detailRegions = new SunDetail.Region[SunDetail.KEYS];
     private final DetailArea[][] detailAreas;
@@ -250,7 +254,8 @@ public final class GiTracePlane {
         double edge = Math.min(Math.min(lx, size - lx), Math.min(Math.min(ly, size - ly), Math.min(lz, size - lz)));
         double radius = Math.max(Math.max(Math.abs(x + 0.5 - cameraX), Math.abs(worldY + 1.0 - cameraY)),
             Math.abs(z + 0.5 - cameraZ));
-        double spatialCoverage = FarOptics.coverage(size, edge, radius);
+        double spatialCoverage = collar == null ? FarOptics.coverage(size, edge, radius)
+            : collar.coverage(x + 0.5, worldY + 1.0, z + 0.5) * FarOptics.cameraCoverage(size, radius);
         return new Sample(State.valid, k * r, k * g, k * b, k * local, k * localMean, bounce1, bounce2,
             k * spatialCoverage, target, targetMean, local, localMean, k, w,
             (float) (spatialCoverage * w * (bounce1 + bounce2)));

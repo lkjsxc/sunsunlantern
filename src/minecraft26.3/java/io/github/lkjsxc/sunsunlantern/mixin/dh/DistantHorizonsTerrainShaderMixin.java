@@ -25,23 +25,53 @@ abstract class DistantHorizonsTerrainShaderMixin {
             if (!vertex) {
                 String tile = "clamp(fragColor.rgb * (tile.rgb * 2.0), 0.0, 1.0)";
                 String noise = "if (uNoiseEnabled";
-                if (!source.contains(tile) || !source.contains(noise)) return;
+                if (!source.contains(tile) || !source.contains(noise)
+                    || !source.contains("fragColor = vertexColor;")) return;
                 callback.setReturnValue(source.replace("void main()", """
-                    #include <sunsunlantern:atmosphere.glsl>
-                    void main()""")
-                    .replace(tile, "fragColor.rgb * (tile.rgb * 2.0)")
-                    .replace(noise, "fragColor.rgb = lanternDisplay(fragColor.rgb, AtmosphereBeam.w);\n    " + noise));
-            } else if (source.contains("vertexColor *= vColor;")) {
-                // LodQuadBuilder.putVertex packs sky | (block << 4). The two names
-                // in the Blaze3D vertex shader describe lightmap axes in reverse.
-                callback.setReturnValue(source.replace("void main()", """
-                    #include <sunsunlantern:atmosphere.glsl>
+                    layout(location = 7) in vec3 lanternCoarseAlbedo;
+                    layout(location = 8) in vec2 lanternCoarseBlockSky;
+                    layout(location = 9) in vec3 lanternCoarsePosition;
                     #include <sunsunlantern:coarse_diffuse.glsl>
                     #include <sunsunlantern:dh_normal.glsl>
-                    void main()""").replace("vertexColor *= vColor;", """
-                        vertexColor *= vColor;
-                        vertexColor.rgb = lanternCoarseLinear(vColor.rgb, vertexColor.rgb, dhNormal(irisNormal),
-                            vec2(float(lights >> 4u), float(lights & 15u)) / 15.0, AtmospherePrimary, AtmosphereBeam.rgb, AtmosphereSkyLight);"""));
+                    void main()""")
+                    // Sampling a large LOD quad at its vertices can interpolate light
+                    // through a roof. Resolve the same world-space field per fragment.
+                    .replace("fragColor = vertexColor;", """
+                        fragColor = vertexColor;
+                        fragColor.rgb = CoarseMasks.z == 6 ? vec3(0.0) : lanternCoarseValue(
+                            lanternCoarseAlbedo, vertexColor.rgb, dhNormal(vNormalIndex),
+                            lanternCoarseBlockSky, lanternCoarsePosition, CoarseMasks.z);""")
+                    .replace("if (vTextureTileId != 0u)", "if (CoarseMasks.z <= 1 && vTextureTileId != 0u)")
+                    .replace(tile, "fragColor.rgb * (tile.rgb * 2.0)")
+                    .replace(noise, """
+                        if (CoarseMasks.z == 0) fragColor.rgb = lanternDisplay(fragColor.rgb, CoarseBeam.w);
+                        else if (CoarseMasks.z >= 1 && CoarseMasks.z <= 4) fragColor.rgb = giToDisplay(fragColor.rgb);
+                        if (CoarseMasks.z == 0 && uNoiseEnabled"""));
+            } else if (source.contains("vertexColor *= vColor;") && source.contains("uint lights = meta & 0xFFu;")) {
+                // LodQuadBuilder.putVertex packs sky | (block << 4). The two names
+                // in the Blaze3D vertex shader describe lightmap axes in reverse.
+                // DH bakes a provider-owned per-normal scalar into vColor. Restore
+                // its material magnitude before the shared transport, retaining the
+                // provider's existing 8-bit color quantization.
+                callback.setReturnValue(source.replace("void main()", """
+                    layout(location = 7) out vec3 lanternCoarseAlbedo;
+                    layout(location = 8) out vec2 lanternCoarseBlockSky;
+                    layout(location = 9) out vec3 lanternCoarsePosition;
+                    #include <sunsunlantern:coarse_diffuse.glsl>
+                    layout(std140) uniform LanternDistantMaterial {
+                        vec4 DistantShade0;
+                        vec4 DistantShade1;
+                    };
+                    void main()""").replace("uint lights = meta & 0xFFu;", """
+                        uint lights = meta & 0xFFu;
+                        // DH's displayed position uses absolute floats and optional earth curvature.
+                        // Address the undeformed voxel surface before either can move its receiver key.
+                        lanternCoarsePosition = vec3(ivec3(uModelOffset) - CoarseCamera.xyz + ivec3(vPosition))
+                            - CoarseFraction.xyz;
+                        float materialShade = irisNormal < 4u ? DistantShade0[int(irisNormal)]
+                            : DistantShade1[int(irisNormal - 4u)];
+                        lanternCoarseAlbedo = uIsWhiteWorld ? vec3(1.0) : clamp(vColor.rgb / materialShade, 0.0, 1.0);
+                        lanternCoarseBlockSky = vec2(float(lights >> 4u), float(lights & 15u)) / 15.0;"""));
             }
             return;
         }

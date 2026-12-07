@@ -1,17 +1,139 @@
+#ifndef LANTERN_COARSE_DIFFUSE
+#define LANTERN_COARSE_DIFFUSE
 #include <sunsunlantern:display_mapping.glsl>
 
 // Fixed inspection transfer; no adaptive mapping.
 vec3 giToLinear(vec3 s) { return lanternSRGBToLinear(s); }
 vec3 giToDisplay(vec3 linear) { return lanternLinearToSRGB(linear); }
 
-// Same primary irradiance as VoxelTransport.direct. The coarse mesh supplies sky
-// and block light. No visibility query is available outside the local capture.
-vec3 lanternCoarseLinear(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky,
-                         vec4 primary, vec3 beam, vec4 skyLight) {
+layout(std140) uniform LanternCoarse {
+    ivec4 CoarseGrid; // known section width, height, depth, enabled
+    ivec4 CoarseMasks; // current hash mask, previous hash mask, inspection, previous enabled
+    ivec4 CoarseOrigin; // known section origin
+    ivec4 CoarseCamera; // integer world eye; retain exact block coordinates near world limits
+    vec4 CoarseFraction; // fractional eye, completed-endpoint transition
+    vec4 CoarsePrimary;
+    vec4 CoarseBeam;
+    vec4 CoarseSkyLight;
+};
+uniform isampler2D LanternCoarseKeys;
+uniform isampler2D LanternCoarsePreviousKeys;
+uniform sampler2D LanternCoarseLight;
+uniform sampler2D LanternCoarsePreviousLight;
+uniform sampler2D LanternCoarseKnown;
+
+uint lanternCoarseHash(ivec3 cell, int face) {
+    uint h = uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u
+        ^ uint(cell.z) * 83492791u ^ uint(face + 1) * 1640531513u;
+    return h ^ (h >> 16u);
+}
+
+bool lanternCoarseKnown(ivec3 cell) {
+    ivec3 section = (cell >> 4) - CoarseOrigin.xyz;
+    if (any(lessThan(section, ivec3(0))) || any(greaterThanEqual(section, CoarseGrid.xyz))) return false;
+    return texelFetch(LanternCoarseKnown,
+        ivec2(section.x, section.y * CoarseGrid.z + section.z), 0).r > 0.0;
+}
+
+// Zero means no completed exact face. A solved black face still has full coverage.
+// Only radiance is grouped by the worker; the key and primary visibility are exact.
+vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
+                           ivec3 cell, int face, vec3 albedo, int mode) {
+    if (mask < 0) return vec4(0.0);
+    uint slot = lanternCoarseHash(cell, face) & uint(mask);
+    for (int probe = 0; probe < 32; probe++) {
+        ivec2 at = ivec2(int(slot & 511u), int(slot >> 9u));
+        ivec4 key = texelFetch(keys, at, 0);
+        if (key.w == 0) break;
+        if (key.w == face + 1 && all(equal(key.xyz, cell))) {
+            ivec2 base = ivec2(at.x * 5, at.y);
+            vec4 incident = texelFetch(light, base, 0);
+            if (incident.a < 1.0) return vec4(0.0);
+            if (mode == 5) {
+                return vec4(vec3(incident.a - (incident.a >= 3.0 ? 3.0 : 1.0)), 1.0);
+            }
+            if (mode == 7) {
+                vec3 axis = face < 2 ? vec3(0,1,0) : face < 4 ? vec3(0,0,1) : vec3(1,0,0);
+                vec3 normal = ((face & 1) == 0 ? -1.0 : 1.0) * axis;
+                return vec4(0.35 + 0.35 * axis + 0.10 * normal, 1.0);
+            }
+            int layer = mode >= 1 && mode <= 4 ? max(1, mode - 1) : 0;
+            vec3 value = layer == 0 ? incident.rgb : texelFetch(light, base + ivec2(layer, 0), 0).rgb;
+            if (mode == 0 || mode == 1) {
+                value = giToLinear(albedo) * value + texelFetch(light, base + ivec2(4, 0), 0).rgb;
+            }
+            return vec4(value, 1.0);
+        }
+        slot = (slot + 1u) & uint(mask);
+    }
+    return vec4(0.0);
+}
+
+vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode) {
+    vec4 current = lanternCoarseEndpoint(LanternCoarseKeys, LanternCoarseLight,
+        CoarseMasks.x, cell, face, albedo, mode);
+    vec4 previous = CoarseMasks.w == 0 ? vec4(0.0)
+        : lanternCoarseEndpoint(LanternCoarsePreviousKeys, LanternCoarsePreviousLight,
+            CoarseMasks.y, cell, face, albedo, mode);
+    if (current.a == 0.0) return previous;
+    if (previous.a == 0.0) return current;
+    return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), 1.0);
+}
+
+// Mesh lighting is confined to sections which have no voxel snapshot. It is not
+// a substitute for an unfinished solve over known data.
+vec3 lanternCoarseMeshFallback(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky) {
     float sky = clamp(blockSky.y, 0.0, 1.0);
-    float solar = max(dot(normal, primary.xyz), 0.0) * primary.w * sky;
-    vec3 irradiance = beam * solar + skyLight.rgb * (skyLight.w * sky);
-    // Coarse geometry cannot certify an emitter's occlusion or material.
-    // Retain native emitter lighting using the measured block-light channel.
+    float solar = max(dot(normal, CoarsePrimary.xyz), 0.0) * CoarsePrimary.w * sky;
+    vec3 irradiance = CoarseBeam.rgb * solar + CoarseSkyLight.rgb * (CoarseSkyLight.w * sky);
     return mix(giToLinear(albedo) * irradiance, giToLinear(litColor), clamp(blockSky.x, 0.0, 1.0));
 }
+
+// Normal terrain and DH both sample the same world-space completed faces.
+// Position is camera relative; integer eye coordinates are added after floor.
+vec3 lanternCoarseValue(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky,
+                       vec3 position, int mode) {
+    if (CoarseGrid.w == 0) return mode == 0 ? giToLinear(litColor) : vec3(0.0);
+    vec3 local = position + CoarseFraction.xyz;
+    vec3 axis = abs(normal);
+    int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
+        : axis.x > 0.99 ? 4 + int(normal.x > 0.0) : -1;
+    bool fullFace = face >= 0 && dot(axis, abs(local - round(local))) <= 0.025;
+    bool crossed = face < 0 && axis.y < 0.05;
+    ivec3 cell = CoarseCamera.xyz + ivec3(floor(fullFace ? local - 0.025 * normal : local));
+    if (!fullFace && !crossed && normal.y < 0.99) {
+        return mode == 0 && !lanternCoarseKnown(cell)
+            ? lanternCoarseMeshFallback(albedo, litColor, normal, blockSky) : vec3(0.0);
+    }
+    // A support search must not turn a known, pending receiver into mesh
+    // fallback when its next lower candidate crosses an uncaptured section.
+    bool known = crossed && lanternCoarseKnown(cell);
+    if (!fullFace) {
+        face = 1;
+        normal = vec3(0.0, 1.0, 0.0);
+        if (crossed) cell.y--;
+    }
+    for (int depth = 0; depth < 2; depth++) {
+        vec4 completed = lanternCoarseCompleted(cell, face, albedo, mode);
+        if (completed.a > 0.0) return completed.rgb;
+        known = known || lanternCoarseKnown(cell);
+        if (!crossed || depth == 1) {
+            if (mode == 0 && !known) {
+                return lanternCoarseMeshFallback(albedo, litColor, normal, blockSky);
+            }
+            return vec3(0.0);
+        }
+        cell.y--;
+    }
+    return vec3(0.0);
+}
+
+vec3 lanternCoarseLinear(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky, vec3 position) {
+    return lanternCoarseValue(albedo, litColor, normal, blockSky, position, 0);
+}
+
+vec3 lanternCoarseInspect(vec3 albedo, vec3 normal, vec3 position, int mode) {
+    vec3 value = lanternCoarseValue(albedo, vec3(0.0), normal, vec2(0.0), position, mode);
+    return mode >= 1 && mode <= 4 ? giToDisplay(value) : value;
+}
+#endif

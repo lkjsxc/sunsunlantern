@@ -53,8 +53,10 @@ public final class ShadowClient implements ClientModInitializer {
             dispatcher.register(command);
         });
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
-        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) ->
-            volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z()));
+        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
+            volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z());
+            if (LanternOptions.giEnabled()) CoarseTerrain.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z(), false);
+        });
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
             volume.chunkChanged(level, chunk.getPos().x(), chunk.getPos().z());
             if (LanternOptions.giEnabled()) GiTerrain.chunkUnloaded(level, chunk.getPos().x(), chunk.getPos().z());

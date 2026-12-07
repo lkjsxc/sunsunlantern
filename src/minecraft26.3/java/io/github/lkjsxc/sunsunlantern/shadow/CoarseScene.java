@@ -1,0 +1,500 @@
+package io.github.lkjsxc.sunsunlantern.shadow;
+
+import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
+import io.github.lkjsxc.sunsunlantern.core.CoarseField;
+import io.github.lkjsxc.sunsunlantern.core.OpenAirSections;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
+
+/** Incremental original-voxel capture over normal render distance. Published
+ * columns and sections are immutable. This never changes the near scene. */
+final class CoarseScene {
+    private static final long CAPTURE_NS = 500_000;
+    private static final int[] AIR = new int[4096], OPEN_TOPS = new int[256];
+    private static final ShadowVolume.TransportSection OPEN;
+    static {
+        Arrays.fill(OPEN_TOPS, Integer.MIN_VALUE);
+        OPEN = new ShadowVolume.TransportSection(AIR, OPEN_TOPS, List.of());
+    }
+    private record Image(ShadowVolume.TransportSection data, boolean receivers) {}
+    private record Column(Image[] images, int[] tops) {}
+    private static final Image OPEN_IMAGE = new Image(OPEN, false);
+    private record Bounds(int x, int y, int z, int width, int height, int depth) {
+        int sections() { return width * height * depth; }
+        CoarseField.Bounds blocks() {
+            return new CoarseField.Bounds(x << 4, y << 4, z << 4, width << 4, height << 4, depth << 4);
+        }
+    }
+    record Stats(long captureNs, int capturedSections, int sharedSections, int knownSections,
+                 int receiverSections, int requestedSections, long geometryRevision, long sourceRevision,
+                 long revocationRevision) {}
+
+    private ClientLevel world;
+    private Bounds bounds;
+    private Column[] columns;
+    private ChunkAccess[] chunks;
+    private final BitSet dirty = new BitSet();
+    private final Map<Integer, int[]> uniformCells = new HashMap<>();
+    private int[] order = new int[0];
+    private int scan, known, receivers;
+    private Capture capture;
+    private long generation, geometryRevision, sourceRevision, revocationRevision, revision;
+    private boolean changed;
+    private Snapshot snapshot;
+    private Stats stats = new Stats(0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    Snapshot snapshot() { return snapshot; }
+    boolean containsColumn(int sx, int sz) { return bounds != null && column(sx, sz) >= 0; }
+    Stats stats() { return stats; }
+
+    void clear() {
+        world = null; bounds = null; columns = null; chunks = null;
+        dirty.clear(); uniformCells.clear(); capture = null; snapshot = null;
+        order = new int[0]; scan = known = receivers = 0;
+        generation++; geometryRevision++; sourceRevision++; revocationRevision++; revision++; changed = true;
+    }
+
+    Snapshot update(ClientLevel level, ShadowVolume near, BlockPos camera, int renderDistance,
+                    List<HeldLight> held) {
+        long start = System.nanoTime();
+        if (world != level) { clear(); world = level; }
+        int radius = Math.max(1, renderDistance), minY = level.getMinSectionY();
+        Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
+            2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1);
+        if (!next.equals(bounds)) move(next, camera.getY() >> 4);
+        near.sealTransportEdits();
+        // Unloads/replacement chunks revoke stale captures before drawing,
+        // independently of the budget for copying actual block states.
+        for (int i = 0; i < columns.length; i++) {
+            var chunk = level.getChunkSource().getChunk(bounds.x + i % bounds.width,
+                bounds.z + i / bounds.width, ChunkStatus.FULL, false);
+            if (chunk != chunks[i]) {
+                if (chunks[i] != null) { revocationRevision++; changed = true; }
+                invalidateColumn(i);
+                chunks[i] = chunk;
+                if (chunk == null) clearColumnDirty(i);
+            }
+        }
+        int copied = 0, shared = 0;
+        // Mandatory metadata checks cannot starve capture progress. Stats include
+        // both costs, and block copying yields every 64 voxels.
+        long deadline = System.nanoTime() + CAPTURE_NS;
+        while (System.nanoTime() < deadline) {
+            if (capture != null) {
+                if (!capture.advance(level, deadline)) break;
+                set(capture.column, capture.sy, capture.finish(uniformCells));
+                capture = null; copied++;
+                continue;
+            }
+            int slot = nextDirty();
+            if (slot < 0) break;
+            dirty.clear(slot);
+            int dy = slot / columns.length, column = slot % columns.length;
+            int sx = bounds.x + column % bounds.width, sy = bounds.y + dy, sz = bounds.z + column / bounds.width;
+            var chunk = chunks[column];
+            if (chunk == null) continue;
+            var borrowed = near.sharedTransport(level, sx, sy, sz);
+            if (borrowed != null) {
+                boolean hasReceiver = false;
+                for (int cell : borrowed.cells()) if (receiver(cell)) { hasReceiver = true; break; }
+                set(column, sy, new Image(borrowed, hasReceiver));
+                shared++;
+                continue;
+            }
+            int[] tops = columns[column].tops;
+            if (tops == null) {
+                tops = readTops(chunk);
+                columns[column] = new Column(columns[column].images, tops);
+                changed = true;
+            }
+            var section = chunk.getSection(sy - level.getMinSectionY());
+            if (section.hasOnlyAir()) {
+                set(column, sy, OpenAirSections.entirelyAbove(sy, tops) ? OPEN_IMAGE
+                    : new Image(new ShadowVolume.TransportSection(AIR, tops, List.of()), false));
+                copied++;
+            } else capture = new Capture(column, sx, sy, sz, section, tops);
+        }
+        if (snapshot == null || changed) {
+            var oldHeld = snapshot == null ? List.<HeldLight>of() : snapshot.held;
+            snapshot = new Snapshot(this, generation, ++revision, geometryRevision, sourceRevision, revocationRevision,
+                bounds, columns.clone(), oldHeld, known, receivers, null);
+            changed = false;
+        }
+        List<HeldLight> validHeld = held;
+        if (!held.isEmpty()) {
+            var valid = new ArrayList<HeldLight>(held.size());
+            for (var light : held) if (snapshot.cell((int) Math.floor(light.x()), (int) Math.floor(light.y()),
+                (int) Math.floor(light.z())) == VoxelTransport.AIR) valid.add(light);
+            validHeld = List.copyOf(valid);
+        }
+        if (!snapshot.held.equals(validHeld)) {
+            sourceRevision++;
+            snapshot = new Snapshot(this, generation, ++revision, geometryRevision, sourceRevision, revocationRevision,
+                bounds, snapshot.columns, List.copyOf(validHeld), known, receivers,
+                snapshot.nearby != null ? snapshot.nearby : snapshot.prepared == null ? null : snapshot.prepared.nearby);
+        }
+        stats = new Stats(System.nanoTime() - start, copied, shared, known, receivers, bounds.sections(),
+            geometryRevision, sourceRevision, revocationRevision);
+        return snapshot;
+    }
+
+    void chunkChanged(ClientLevel level, int sx, int sz) {
+        if (level != world || bounds == null) return;
+        int column = column(sx, sz);
+        if (column >= 0) {
+            if (chunks[column] != null) { revocationRevision++; changed = true; }
+            invalidateColumn(column);
+        }
+    }
+
+    /** Apply confirmed edits to immutable copies before the next draw. */
+    void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
+        if (level != world || bounds == null) return;
+        int column = column(pos.getX() >> 4, pos.getZ() >> 4);
+        if (column < 0) return;
+        int editedY = pos.getY() >> 4;
+        if (capture != null && capture.column == column && (edit.height() || capture.sy == editedY)) {
+            dirty.set(index(column, capture.sy)); capture = null; scan = 0;
+        }
+        var chunk = level.getChunkSource().getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, false);
+        if (chunk == null) { revocationRevision++; invalidateColumn(column); return; }
+        int at = (pos.getX() & 15) + 16 * (pos.getZ() & 15);
+        int cellIndex = at + 256 * (pos.getY() & 15);
+        int top = edit.height() ? chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, pos.getX() & 15, pos.getZ() & 15) : 0;
+        int[] updatedTops = columns[column].tops;
+        if (edit.height() && updatedTops != null) {
+            updatedTops = updatedTops.clone(); updatedTops[at] = top;
+            columns[column] = new Column(columns[column].images, updatedTops); changed = true;
+        }
+        for (int sy = bounds.y; sy < bounds.y + bounds.height; sy++) {
+            if (sy != editedY && !edit.height()) continue;
+            var image = columns[column].images[sy - bounds.y];
+            if (image == null) { dirty.set(index(column, sy)); scan = 0; continue; }
+            var previous = image.data;
+            int[] cells = previous.cells(), tops = previous.tops();
+            List<Source> sources = previous.sources();
+            if (sy == editedY) {
+                if (cells[cellIndex] != edit.before() && cells[cellIndex] != edit.after()) {
+                    revocationRevision++; set(column, sy, null); dirty.set(index(column, sy)); scan = 0; continue;
+                }
+                if (cells[cellIndex] != edit.after()) { cells = cells.clone(); cells[cellIndex] = edit.after(); }
+                if (edit.source() != null || !sources.isEmpty()) {
+                    var nextSources = new ArrayList<>(sources);
+                    nextSources.removeIf(s -> s.x() == pos.getX() && s.y() == pos.getY() && s.z() == pos.getZ());
+                    if (edit.source() != null) {
+                        int offset = 0;
+                        while (offset < nextSources.size() && sourceOrder(nextSources.get(offset)) < sourceOrder(edit.source())) offset++;
+                        nextSources.add(offset, edit.source());
+                    }
+                    if (!nextSources.equals(sources)) sources = List.copyOf(nextSources);
+                }
+            }
+            int floor = (sy << 4) - 1;
+            if (edit.height() && Math.clamp(tops[at], floor, floor + 16) != Math.clamp(top, floor, floor + 16)) {
+                tops = updatedTops == null ? tops.clone() : updatedTops; tops[at] = top;
+            }
+            if (cells != previous.cells() || tops != previous.tops() || sources != previous.sources()) {
+                set(column, sy, new Image(new ShadowVolume.TransportSection(cells, tops, sources),
+                    image.receivers || receiver(edit.after())));
+            }
+        }
+    }
+
+    private static boolean receiver(int cell) { return cell >= VoxelTransport.DIFFUSE || cell == VoxelTransport.INSET_TOP; }
+    private static int sourceOrder(Source s) { return (s.z() & 15) * 256 + (s.x() & 15) * 16 + (s.y() & 15); }
+    private static int[] readTops(ChunkAccess chunk) {
+        var tops = new int[256];
+        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+            tops[x + 16 * z] = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+        }
+        return tops;
+    }
+
+    private void move(Bounds next, int cameraY) {
+        Column[] old = columns;
+        ChunkAccess[] oldChunks = chunks;
+        Bounds prior = bounds;
+        var nextColumns = new Column[next.width * next.depth];
+        var nextChunks = new ChunkAccess[nextColumns.length];
+        dirty.clear();
+        for (int i = 0; i < nextColumns.length; i++) {
+            int x = next.x + i % next.width, z = next.z + i / next.width;
+            int from = prior == null ? -1 : column(x, z);
+            if (from >= 0 && prior.y == next.y && prior.height == next.height) {
+                nextColumns[i] = old[from]; nextChunks[i] = oldChunks[from];
+            } else nextColumns[i] = new Column(new Image[next.height], null);
+        }
+        bounds = next; columns = nextColumns; chunks = nextChunks; capture = null;
+        known = receivers = 0;
+        for (int i = 0; i < columns.length; i++) for (int y = 0; y < bounds.height; y++) {
+            var image = columns[i].images[y];
+            if (image == null) dirty.set(i + columns.length * y);
+            else { known++; if (image.receivers) receivers++; }
+        }
+        // Counting sort avoids boxing section coordinates on each chunk crossing.
+        int max = Math.max(bounds.width, Math.max(Math.abs(cameraY - bounds.y),
+            Math.abs(bounds.y + bounds.height - 1 - cameraY))) + 1;
+        int[] counts = new int[max + 1];
+        for (int i = 0; i < bounds.sections(); i++) counts[distance(i, cameraY)]++;
+        int sum = 0;
+        for (int i = 0; i < counts.length; i++) { int n = counts[i]; counts[i] = sum; sum += n; }
+        order = new int[bounds.sections()];
+        for (int i = 0; i < order.length; i++) order[counts[distance(i, cameraY)]++] = i;
+        scan = 0; geometryRevision++; revision++; changed = true;
+    }
+    private int distance(int slot, int cameraY) {
+        int x = slot % bounds.width, z = slot / bounds.width % bounds.depth;
+        int y = slot / columns.length + bounds.y;
+        return Math.max(Math.max(Math.abs(x - bounds.width / 2), Math.abs(z - bounds.depth / 2)), Math.abs(y - cameraY));
+    }
+    private int nextDirty() {
+        if (dirty.isEmpty()) return -1;
+        while (scan < order.length) { int at = order[scan++]; if (dirty.get(at)) return at; }
+        scan = 0;
+        return -1;
+    }
+    private int column(int sx, int sz) {
+        int x = sx - bounds.x, z = sz - bounds.z;
+        return x < 0 || z < 0 || x >= bounds.width || z >= bounds.depth ? -1 : x + bounds.width * z;
+    }
+    private int index(int column, int sy) { return column + columns.length * (sy - bounds.y); }
+    private void clearColumnDirty(int column) {
+        for (int y = 0; y < bounds.height; y++) dirty.clear(column + columns.length * y);
+    }
+    private void invalidateColumn(int column) {
+        if (capture != null && capture.column == column) capture = null;
+        for (int y = bounds.y; y < bounds.y + bounds.height; y++) {
+            set(column, y, null); dirty.set(index(column, y));
+        }
+        if (columns[column].tops != null) { columns[column] = new Column(columns[column].images, null); changed = true; }
+        scan = 0;
+    }
+    private void set(int column, int sy, Image next) {
+        int y = sy - bounds.y;
+        Image before = columns[column].images[y];
+        if (before == next) return;
+        if (before != null && next != null) {
+            var data = next.data.reuseGeometry(before.data);
+            next = new Image(data, next.receivers);
+            if (data == before.data && next.receivers == before.receivers) return;
+        }
+        if (before != null) { known--; if (before.receivers) receivers--; }
+        if (next != null) { known++; if (next.receivers) receivers++; }
+        boolean geometry = before == null || next == null || before.data.cells() != next.data.cells()
+            || before.data.tops() != next.data.tops();
+        boolean sources = before == null ? next != null && !next.data.sources().isEmpty()
+            : next == null ? !before.data.sources().isEmpty() : !before.data.sources().equals(next.data.sources());
+        var images = columns[column].images.clone(); images[y] = next;
+        columns[column] = new Column(images, columns[column].tops);
+        if (geometry) geometryRevision++;
+        if (sources) sourceRevision++;
+        revision++; changed = true;
+    }
+
+    /** Partial captures stay private until all 4096 voxels have been read. */
+    private static final class Capture {
+        final int column, sx, sy, sz;
+        final LevelChunkSection section;
+        final int[] tops, cells = new int[4096];
+        final ArrayList<Source> sources = new ArrayList<>();
+        final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int cursor, first;
+        boolean uniform = true, receivers;
+        Capture(int column, int sx, int sy, int sz, LevelChunkSection section, int[] tops) {
+            this.column = column; this.sx = sx; this.sy = sy; this.sz = sz; this.section = section; this.tops = tops;
+        }
+        boolean advance(ClientLevel level, long deadline) {
+            while (cursor < 4096) {
+                if ((cursor & 63) == 0 && System.nanoTime() >= deadline) return false;
+                int y = cursor & 15, x = cursor >> 4 & 15, z = cursor >> 8;
+                var state = section.getBlockState(x, y, z);
+                pos.set((sx << 4) + x, (sy << 4) + y, (sz << 4) + z);
+                int cell = ShadowVolume.transportMaterial(state, level, pos);
+                cells[x + 16 * (z + 16 * y)] = cell;
+                if (cursor == 0) first = cell; else if (cell != first) uniform = false;
+                receivers |= receiver(cell);
+                int emission = state.getLightEmission();
+                if (emission > 0) sources.add(TorchSources.from(state, pos.getX(), pos.getY(), pos.getZ(), emission));
+                cursor++;
+            }
+            return true;
+        }
+        Image finish(Map<Integer, int[]> shared) {
+            int[] data = cells;
+            if (uniform) {
+                if (first == VoxelTransport.AIR) data = AIR;
+                else if (shared.containsKey(first)) data = shared.get(first);
+                else if (shared.size() < 64) shared.put(first, data);
+            }
+            return new Image(new ShadowVolume.TransportSection(data, tops, List.copyOf(sources)), receivers);
+        }
+    }
+
+    static final class Snapshot implements CoarseField.RegionalScene {
+        private final CoarseScene owner;
+        private final long generation, revision, geometryRevision, sourceRevision, revocationRevision;
+        private final Bounds sectionBounds;
+        private final Column[] columns;
+        private final List<HeldLight> held;
+        private final int known, receivers;
+        private final Map<Integer, List<Emitter>> nearby;
+        private volatile List<CoarseField.Bounds> regions;
+        private volatile Snapshot prepared;
+        private volatile long measuredBytes = -1;
+        private Snapshot(CoarseScene owner, long generation, long revision, long geometryRevision, long sourceRevision,
+                         long revocationRevision, Bounds bounds, Column[] columns, List<HeldLight> held,
+                         int known, int receivers, Map<Integer, List<Emitter>> nearby) {
+            this.owner = owner; this.generation = generation; this.revision = revision;
+            this.geometryRevision = geometryRevision; this.sourceRevision = sourceRevision;
+            this.revocationRevision = revocationRevision; this.sectionBounds = bounds;
+            this.columns = columns; this.held = held; this.known = known; this.receivers = receivers; this.nearby = nearby;
+        }
+        CoarseField.Bounds bounds() { return sectionBounds.blocks(); }
+        int sectionX() { return sectionBounds.x; }
+        int sectionY() { return sectionBounds.y; }
+        int sectionZ() { return sectionBounds.z; }
+        int sectionWidth() { return sectionBounds.width; }
+        int sectionHeight() { return sectionBounds.height; }
+        int sectionDepth() { return sectionBounds.depth; }
+        long revision() { return revision; }
+        long geometryRevision() { return geometryRevision; }
+        long sourceRevision() { return sourceRevision; }
+        long revocationRevision() { return revocationRevision; }
+        int knownSections() { return known; }
+        int receiverSections() { return receivers; }
+        boolean sameGeometry(Snapshot other) {
+            return other != null && owner == other.owner && generation == other.generation
+                && geometryRevision == other.geometryRevision;
+        }
+
+        Snapshot prepare() {
+            if (nearby != null) return this;
+            if (prepared != null) return prepared;
+            Bounds bounds = sectionBounds;
+            var lists = new HashMap<Integer, ArrayList<Emitter>>();
+            // Traversal and source expansion match GiScene's source order.
+            for (int y = 0; y < bounds.height; y++) for (int z = 0; z < bounds.depth; z++) for (int x = 0; x < bounds.width; x++) {
+                var image = columns[x + bounds.width * z].images[y];
+                if (image == null || image.data.sources().isEmpty()) continue;
+                var expanded = new ArrayList<Emitter>();
+                for (var source : image.data.sources()) add(expanded, source);
+                for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+                    int tx = x + dx, ty = y + dy, tz = z + dz;
+                    if (tx < 0 || ty < 0 || tz < 0 || tx >= bounds.width || ty >= bounds.height || tz >= bounds.depth) continue;
+                    int at = tx + bounds.width * (tz + bounds.depth * ty);
+                    lists.computeIfAbsent(at, ignored -> new ArrayList<>()).addAll(expanded);
+                }
+            }
+            var frozen = new HashMap<Integer, List<Emitter>>();
+            lists.forEach((key, value) -> frozen.put(key, List.copyOf(value)));
+            var result = new Snapshot(owner, generation, revision, geometryRevision, sourceRevision, revocationRevision,
+                bounds, columns, held, known, receivers, Map.copyOf(frozen));
+            result.regions = regions; prepared = result;
+            return result;
+        }
+
+        private Image section(int sx, int sy, int sz) {
+            var b = sectionBounds;
+            int x = sx - b.x, y = sy - b.y, z = sz - b.z;
+            return x < 0 || y < 0 || z < 0 || x >= b.width || y >= b.height || z >= b.depth
+                ? null : columns[x + b.width * z].images[y];
+        }
+        boolean knownSection(int sx, int sy, int sz) { return section(sx, sy, sz) != null; }
+
+        void writeKnown(byte[] target) {
+            var b = sectionBounds;
+            if (target.length != b.sections()) throw new IllegalArgumentException("wrong section mask size");
+            for (int y = 0; y < b.height; y++) for (int z = 0; z < b.depth; z++) for (int x = 0; x < b.width; x++) {
+                target[x + b.width * (z + b.depth * y)] = (byte) (columns[x + b.width * z].images[y] == null ? 0 : 255);
+            }
+        }
+        @Override public List<CoarseField.Bounds> receiverRegions() {
+            var result = regions;
+            if (result == null) {
+                var b = sectionBounds;
+                var found = new ArrayList<CoarseField.Bounds>(receivers);
+                for (int y = 0; y < b.height; y++) for (int z = 0; z < b.depth; z++) for (int x = 0; x < b.width; x++) {
+                    var image = columns[x + b.width * z].images[y];
+                    if (image != null && image.receivers) found.add(new CoarseField.Bounds(
+                        (b.x + x) << 4, (b.y + y) << 4, (b.z + z) << 4, 16, 16, 16));
+                }
+                regions = result = List.copyOf(found);
+            }
+            return result;
+        }
+        @Override public int cell(int x, int y, int z) {
+            var image = section(x >> 4, y >> 4, z >> 4);
+            return image == null ? VoxelTransport.UNKNOWN : image.data.cells()[(x & 15) + 16 * ((z & 15) + 16 * (y & 15))];
+        }
+        @Override public boolean openSky(int x, int y, int z) {
+            var image = section(x >> 4, y >> 4, z >> 4);
+            return image != null && y > image.data.tops()[(x & 15) + 16 * (z & 15)];
+        }
+        @Override public int emission(int x, int y, int z) {
+            var image = section(x >> 4, y >> 4, z >> 4);
+            if (image != null) for (var source : image.data.sources()) {
+                if (source.x() == x && source.y() == y && source.z() == z) return source.emission() | source.palette() << 4;
+            }
+            return 0;
+        }
+        @Override public List<HeldLight> heldLights() { return held; }
+
+        @Override public List<Emitter> emitters(int x, int y, int z) {
+            if (nearby == null) throw new IllegalStateException("prepare coarse snapshot before solving");
+            var b = sectionBounds;
+            int dx = (x >> 4) - b.x, dy = (y >> 4) - b.y, dz = (z >> 4) - b.z;
+            if (dx < 0 || dy < 0 || dz < 0 || dx >= b.width || dy >= b.height || dz >= b.depth) return List.of();
+            return nearby.getOrDefault(dx + b.width * (dz + b.depth * dy), List.of());
+        }
+        private void add(List<Emitter> emitters, Source source) {
+            double x = source.x() + source.offsetX() / 256.0, y = source.y() + source.offsetY() / 256.0;
+            double z = source.z() + source.offsetZ() / 256.0;
+            float power = 2.2f * source.emission() / 15.0f;
+            float red = power * VoxelTransport.emitterTint(source.palette(), 0);
+            float green = power * VoxelTransport.emitterTint(source.palette(), 1), blue = power * VoxelTransport.emitterTint(source.palette(), 2);
+            if (!source.solid()) { emitters.add(new Emitter(x, y, z, red, green, blue)); return; }
+            for (int face = 0; face < 6; face++) {
+                int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
+                if (cell(source.x() + dx, source.y() + dy, source.z() + dz) == VoxelTransport.AIR) {
+                    emitters.add(new Emitter(x + dx * .51, y + dy * .51, z + dz * .51, red / 6, green / 6, blue / 6));
+                }
+            }
+        }
+        /** Referenced bytes; deduplicates shared air, uniform voxels and heights.
+         * Call outside frame/worker timing intervals. Shared near data is included. */
+        long measuredBytes() {
+            return measuredBytes >= 0 ? measuredBytes : prepared == null ? -1 : prepared.measuredBytes;
+        }
+        long bufferBytes() {
+            if (measuredBytes >= 0) return measuredBytes;
+            var arrays = new IdentityHashMap<int[], Boolean>();
+            long bytes = 8L * columns.length;
+            for (var column : columns) {
+                bytes += 8L * column.images.length;
+                if (column.tops != null) arrays.put(column.tops, Boolean.TRUE);
+                for (var image : column.images) if (image != null) {
+                    arrays.put(image.data.cells(), Boolean.TRUE); arrays.put(image.data.tops(), Boolean.TRUE);
+                    bytes += 64L + 64L * image.data.sources().size();
+                }
+            }
+            for (var array : arrays.keySet()) bytes += 4L * array.length;
+            if (nearby != null) for (var list : nearby.values()) bytes += 32L + 8L * list.size();
+            measuredBytes = bytes;
+            return bytes;
+        }
+    }
+}

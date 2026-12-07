@@ -14,6 +14,8 @@ layout(std140) uniform LanternGi {
     vec4 GiSunTags;
     vec4 GiSunWeights;
     LanternDetailSun GiDetailSun[4];
+    vec4 GiCollarBefore; // previous world-domain origin, rebased to the addressed domain
+    vec4 GiCollarAfter; // completed target origin, and shared draw-clock progress
 };
 uniform sampler2D LanternRadiance;
 uniform sampler2D LanternRadianceValid;
@@ -140,6 +142,21 @@ vec3 lanternGiSurface(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int face
     return lowerWeight > 0.0 ? lanternInsetHeight(own, incident.a, cell, size, lowerWeight, 0) : own;
 }
 
+
+// Domain relocation changes addressing immediately, but its displayed collar
+// waits for a completed ticket. Queued moves never restart a partly shown blend.
+float lanternDomainCollar(vec3 world, int size) {
+    vec3 before = world - GiCollarBefore.xyz;
+    vec3 edge = min(before, float(size) - before);
+    float a = smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)));
+    if (GiCollarAfter.w <= 0.0) return a;
+    vec3 after = world - GiCollarAfter.xyz;
+    edge = min(after, float(size) - after);
+    float b = smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)));
+    // Preserve exactly covered interiors and the old scalar arithmetic.
+    return a == b || GiCollarAfter.w >= 1.0 ? b : mix(a, b, GiCollarAfter.w);
+}
+
 vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     coverage = 0.0;
     vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
@@ -207,11 +224,9 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     }
     if (GiOptions.y == 5) return vec3(incident.a - (incident.a >= 3.0 ? 3.0 : 1.0));
 
-    vec3 edge = min(world, float(size) - world);
-    coverage = smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)));
-    // A snapped cache can move even when the receiver remains on the same face.
-    // Taper in camera space as well, so losing the far side of a tile during
-    // traversal does not switch a fully weighted receiver straight to mesh light.
+    coverage = lanternDomainCollar(world, size);
+    // The existing camera taper is unchanged. Ordinary snapped movement retires
+    // departed cells only beyond its support; overlap retains its solved light.
     vec3 distanceToEye = abs(lanternGiPosition);
     float radius = max(distanceToEye.x, max(distanceToEye.y, distanceToEye.z));
     coverage *= 1.0 - smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius);

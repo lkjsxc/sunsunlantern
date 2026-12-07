@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.core.FarOptics.DiffuseTier;
+import io.github.lkjsxc.sunsunlantern.core.FarOptics.CollarFrame;
 import io.github.lkjsxc.sunsunlantern.core.GiTracePlane;
 import io.github.lkjsxc.sunsunlantern.core.GiDisplayHistory;
 import io.github.lkjsxc.sunsunlantern.core.SunDetail;
@@ -29,6 +30,7 @@ final class GiFrameTrace {
         String event, emitterChange = "NONE";
         DiffuseTier tier;
         Domain domain;
+        CollarFrame collar;
         double cameraX, cameraY, cameraZ;
         float displayClock, displayPhase;
         final float[] tags = new float[GiDisplayHistory.SUN_GROUPS], weights = new float[GiDisplayHistory.SUN_GROUPS];
@@ -144,7 +146,7 @@ final class GiFrameTrace {
                 out.write("frame,time_ns,interval_ns,event,quality,domain_x,domain_y,domain_z,bands,sweep,worker_ns,upload_ns,"
                     + "x,y,z,state,center_y,mean_y,coverage,bounce1_y,bounce2_y,center_r,center_g,center_b,"
                     + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,detail_word,previous_detail_word,detail_fade,previous_detail_fade,detail_mean_difference,previous_detail_mean_difference,display_clock,display_phase,"
-                    + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete,radiance_bytes,radiance_writes,mask_bytes,changing_pipeline,detail_rays,detail_candidates,detail_certified,mixed_faces,core_bytes,history_detail_bytes,sun_key_reuses,cleared_sun_faces,cleared_sun_words,memory_accounting_ns\n");
+                    + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete,radiance_bytes,radiance_writes,mask_bytes,changing_pipeline,detail_rays,detail_candidates,detail_certified,mixed_faces,core_bytes,history_detail_bytes,sun_key_reuses,cleared_sun_faces,cleared_sun_words,memory_accounting_ns,collar_before_x,collar_before_y,collar_before_z,collar_after_x,collar_after_y,collar_after_z,collar_progress\n");
                 while (true) {
                     Frame f = queue.take();
                     if (f == STOP) break;
@@ -176,7 +178,8 @@ final class GiFrameTrace {
             + f.recentered + "," + f.visibility + "," + f.source + "," + f.cells + "," + f.workerSweeps + "," + f.complete
             + "," + f.radianceBytes + "," + f.radianceWrites + "," + f.maskBytes + "," + f.changing
             + "," + f.detailRays + "," + f.detailCandidates + "," + f.detailCertified + "," + f.mixedFaces
-            + "," + f.coreBytes + "," + f.historyDetailBytes + "," + f.sunReuses + "," + f.clearedSunFaces + "," + f.clearedSunWords + "," + f.memoryNs + "\n";
+            + "," + f.coreBytes + "," + f.historyDetailBytes + "," + f.sunReuses + "," + f.clearedSunFaces + "," + f.clearedSunWords + "," + f.memoryNs + collarColumns(f.collar) + "\n";
+        plane.collar(f.collar);
         plane.sunRelease(f.tags, f.weights);
         plane.detailSuns(f.detailSuns);
         plane.detailRegions(f.detailRegions);
@@ -201,6 +204,14 @@ final class GiFrameTrace {
                 out.write(suffix);
             }
         }
+    }
+
+    private static String collarColumns(CollarFrame collar) {
+        if (collar == null) return ",,,,,,,";
+        var a = collar.before();
+        var b = collar.after();
+        return "," + a.x() + "," + a.y() + "," + a.z()
+            + "," + b.x() + "," + b.y() + "," + b.z() + "," + collar.progress();
     }
 
     void close() {

@@ -39,6 +39,33 @@ final class GiFrameBridgeTest {
         }
     }
 
+
+    @Test void transportPrimaryPackingUsesTheRetainedQuantizedSourceExactly() {
+        var key = new CelestialGiKey();
+        var bytes = ByteBuffer.allocate(CelestialUniforms.PRIMARY_BYTES).order(ByteOrder.nativeOrder());
+        for (int day = 0; day < 8; day++) {
+            for (int time : new int[]{0, 4000, 6000, 11160, 12000, 18000, 23999}) {
+                for (float weather : new float[]{0, .5f, 1}) {
+                    key.update(CelestialModel.evaluate(day * 24000L + time, .75, weather, weather));
+                    var sun = key.transport();
+                    bytes.clear();
+                    CelestialUniforms.primary(bytes, sun, 1.25f);
+                    assertEquals(CelestialUniforms.PRIMARY_BYTES, bytes.position());
+                    float[] expected = {(float) sun.x(), (float) sun.y(), (float) sun.z(), sun.power(),
+                        sun.red(), sun.green(), sun.blue(), 1.25f,
+                        sun.skyRed(), sun.skyGreen(), sun.skyBlue(), sun.skyPower()};
+                    for (int i = 0; i < expected.length; i++) {
+                        assertEquals(Float.floatToRawIntBits(expected[i]), bytes.getInt(i * 4));
+                    }
+                }
+            }
+        }
+        key.update(CelestialModel.evaluate(4000, 0, 0, 0));
+        var retained = key.transport();
+        key.update(CelestialModel.evaluate(4001, 0, 0, 0));
+        assertSame(retained, key.transport());
+    }
+
     @Test void capturedSourceOnlyDeltaDoesNotInvalidateHemisphereLinks() {
         var priorCells = new int[]{1, 2, 3};
         var priorTops = new int[]{4, 5};

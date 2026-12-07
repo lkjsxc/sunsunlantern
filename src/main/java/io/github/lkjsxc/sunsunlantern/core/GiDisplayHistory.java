@@ -44,6 +44,32 @@ public final class GiDisplayHistory {
     private double clock;
     private long tick;
     private float phase;
+    private final FarOptics.Collar collar = new FarOptics.Collar();
+    private VoxelTransport.Domain collarDomain;
+    private GiPublication.Ticket collarTicket;
+    private Release release;
+
+    /** Immutable accepted-release timing for another resolution of this source.
+     * Cold light is already published progressively, so its completed stamp has
+     * duration zero. Warm ordinary and solar stamps use the actual near clock. */
+    public record Release(GiPublication.Ticket ticket, double start, double duration, float tag) {
+        public float weight(double clock) {
+            return duration == 0 ? 1 : (float) Math.clamp((clock - start) / duration, 0, 1);
+        }
+    }
+
+    public double displayClock() { return clock; }
+    public Release release() { return release; }
+
+    /** Notify before changing the addressable domain, even while an old job runs. */
+    public void domain(VoxelTransport.Domain next, boolean reset) {
+        if (reset || !next.equals(collarDomain)) collarTicket = null;
+        if (reset) release = null;
+        collarDomain = next;
+        collar.domain(next, reset, clock);
+    }
+
+    public FarOptics.CollarFrame collarFrame() { return collar.snapshot(); }
 
     public GiDisplayHistory(int size) {
         int slots = Math.multiplyExact(size, Math.multiplyExact(size, size));
@@ -138,6 +164,7 @@ public final class GiDisplayHistory {
         double ticks = clock * STEPS;
         tick = (long) ticks;
         phase = (float) (ticks - tick);
+        collar.frame(clock);
         for (int g = 0; g < SUN_GROUPS; g++) {
             if (sunTags[g] != 0) sunWeights[g] = (float) Math.clamp((clock - sunStarts[g]) / sunLengths[g], 0, 1);
         }
@@ -252,6 +279,9 @@ public final class GiDisplayHistory {
     }
 
     public void begin(GiPublication.Ticket ticket, boolean stageFinal, boolean onlySunStep) {
+        if (!ticket.domain().equals(collarDomain)) domain(ticket.domain(), false);
+        collar.pending(ticket.domain());
+        collarTicket = ticket;
         warm = stageFinal ? ticket : null;
         sunTicket = stageFinal && onlySunStep;
         pendingTag = sunTicket ? newTag() : 0;
@@ -303,8 +333,16 @@ public final class GiDisplayHistory {
 
     /** Commit only after the accepted final ranges have been submitted for this exact ticket. */
     public void finish(GiPublication.Ticket ticket) {
+        if (collarTicket == ticket) {
+            collar.complete(ticket.domain(), clock);
+            collarTicket = null;
+            if (warm == null) release = new Release(ticket, clock, 0, 0);
+        }
         if (warm == null || warm != ticket) return;
         int group = sunTicket && batch.intersects(solar) ? releaseSunGroup() : -1;
+        release = group >= 0
+            ? new Release(ticket, sunStarts[group], sunLengths[group], sunTags[group])
+            : new Release(ticket, nextTick() / (double) STEPS, 1, 0);
         if (sunTicket) lastRelease = clock;
         for (int slot = batch.nextSetBit(0); slot >= 0; slot = batch.nextSetBit(slot + 1)) {
             held.clear(slot);
