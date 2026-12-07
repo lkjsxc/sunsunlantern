@@ -17,15 +17,17 @@ layout(std140) uniform LanternCoarse {
     vec4 CoarseSkyLight;
     ivec4 CoarseSourceEdits; // current and previous byte offsets and hash masks
     vec4 CoarseMesh; // twilight weight for the coarse mesh fallback
-    ivec4 CoarseTiles; // whether the tile table is bound
+    ivec4 CoarseTiles; // tile table bound, display clock in ms, whole-domain tables lag the shown Sun
 };
 uniform isampler2D LanternCoarseKeys;
 uniform isampler2D LanternCoarsePreviousKeys;
 uniform sampler2D LanternCoarseLight;
 uniform sampler2D LanternCoarsePreviousLight;
 uniform sampler2D LanternCoarseKnown;
-// One table for every world-anchored tile. Its first 32 rows are a directory:
-// a tile's first row, its hash mask plus one, and whether it follows every edit.
+// One table for every world-anchored tile. Its first 64 rows are a directory in
+// two blocks of 32: a tile's first row, its hash mask plus one, and whether it
+// follows every edit; then the table it is fading in from, with the fade's
+// start and length in milliseconds.
 uniform isampler2D LanternCoarseTileKeys;
 uniform sampler2D LanternCoarseTileLight;
 
@@ -135,10 +137,39 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask, int first
     return vec4(0.0);
 }
 
+// The face's own tile. A tile that has just been solved again fades in from
+// the table it showed before, as the whole-domain endpoints do.
+vec4 lanternCoarseTile(ivec3 cell, int face, vec3 albedo, int mode, out bool fresh) {
+    fresh = false;
+    if (CoarseTiles.x == 0) return vec4(0.0);
+    ivec3 tile = cell >> 6;
+    int index = (tile.x & 31) + 32 * ((tile.z & 31) + 32 * (tile.y & 15));
+    ivec2 at = ivec2(index & 511, index >> 9);
+    ivec4 entry = texelFetch(LanternCoarseTileKeys, at, 0);
+    if (entry.y == 0) return vec4(0.0);
+    fresh = entry.z != 0;
+    vec4 solved = lanternCoarseEndpoint(LanternCoarseTileKeys, LanternCoarseTileLight,
+        entry.y - 1, entry.x, cell, face, albedo, mode, false, -1, -1, ivec2(-1));
+    if (solved.a <= 0.0) return solved;
+    ivec4 prior = texelFetch(LanternCoarseTileKeys, at + ivec2(0, 32), 0);
+    if (prior.y == 0) return solved;
+    float weight = clamp(float(CoarseTiles.y - prior.z) / float(prior.w), 0.0, 1.0);
+    if (weight >= 1.0) return solved;
+    vec4 before = lanternCoarseEndpoint(LanternCoarseTileKeys, LanternCoarseTileLight,
+        prior.y - 1, prior.x, cell, face, albedo, mode, false, -1, -1, ivec2(-1));
+    if (before.a <= 0.0) return solved;
+    return vec4(mix(before.rgb, solved.rgb, weight), solved.a == before.a ? solved.a : 1.0);
+}
+
 vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode, int state) {
     // Retained endpoints cover only currently addressable sections. Revocation
     // gates each endpoint before fallback, including the previous-only case.
     if ((state & 1) == 0) return vec4(0.0);
+    // A tile solved after every edit in its reach leads: it follows the Sun
+    // within seconds, where a whole-domain table needs most of a minute.
+    bool fresh;
+    vec4 solved = lanternCoarseTile(cell, face, albedo, mode, fresh);
+    if (fresh && solved.a > 0.0) return solved;
     ivec4 offsets = ivec4(-1);
     if ((state & 128) != 0) {
         int next = CoarseGrid.x * CoarseGrid.y * CoarseGrid.z * 22;
@@ -154,23 +185,20 @@ vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode, int sta
     vec4 previous = CoarseMasks.w == 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarsePreviousKeys, LanternCoarsePreviousLight,
             CoarseMasks.y, 0, cell, face, albedo, mode, (state & 4) != 0, offsets.z, offsets.w, edits.zw);
-    if (current.a > 0.0 && previous.a > 0.0) {
-        float filterClass = current.a == previous.a ? current.a : 1.0;
-        return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), filterClass);
+    // The tile is older than an edit in its reach. The whole-domain tables know
+    // which faces that edit touched and carry source corrections, so they come
+    // first while they hold the shown Sun. A face they supply was not revoked.
+    if (current.a > 0.0 || previous.a > 0.0) {
+        if (CoarseTiles.z != 0 && solved.a > 0.0) return solved;
+        if (current.a > 0.0 && previous.a > 0.0) {
+            float filterClass = current.a == previous.a ? current.a : 1.0;
+            return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), filterClass);
+        }
+        return current.a > 0.0 ? current : previous;
     }
-    if (current.a > 0.0) return current;
-    if (previous.a > 0.0) return previous;
-    // The whole-domain tables do not supply this face. Its tile solves the same
-    // transport. A darkening edit still wins: a revoked face takes only a tile
-    // solved after every change within its reach.
+    // A darkening edit still wins: a revoked face takes no table older than it.
     vec4 none = vec4(0.0, 0.0, 0.0, min(current.a, previous.a));
-    if (CoarseTiles.x == 0) return none;
-    ivec3 tile = cell >> 6;
-    int index = (tile.x & 31) + 32 * ((tile.z & 31) + 32 * (tile.y & 15));
-    ivec4 entry = texelFetch(LanternCoarseTileKeys, ivec2(index & 511, index >> 9), 0);
-    if (entry.y == 0 || entry.z == 0 && (none.a < 0.0 || (state & 6) != 0)) return none;
-    vec4 solved = lanternCoarseEndpoint(LanternCoarseTileKeys, LanternCoarseTileLight,
-        entry.y - 1, entry.x, cell, face, albedo, mode, false, -1, -1, ivec2(-1));
+    if (none.a < 0.0 || (state & 6) != 0) return none;
     return solved.a > 0.0 ? solved : none;
 }
 

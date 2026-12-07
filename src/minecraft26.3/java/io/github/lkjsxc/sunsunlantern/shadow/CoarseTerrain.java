@@ -109,6 +109,8 @@ public final class CoarseTerrain {
     // distant edit leaves alone. The shader reads them for faces that neither
     // whole-domain endpoint supplies.
     private static final CoarseTiles TILES = new CoarseTiles();
+    // The Sun the near field displays: the admitted one once its release is accepted.
+    private static Source tileShown;
 
     static final class Work {
         final long epoch, sequence, startedNs;
@@ -277,7 +279,9 @@ public final class CoarseTerrain {
         if (!unavailable) capture(level, volume, block, held);
         Source before = SOURCES.admitted();
         var release = before == null ? null : RELEASES.get(before.generation());
-        boolean predecessorSettled = current == null || before != null
+        // The tiles carry a Sun change; a whole-domain table that walking or a
+        // flowing cave keeps from finishing no longer holds the next one back.
+        boolean predecessorSettled = TILES.ready() || current == null || before != null
             && current.source.generation() == before.generation() && progress() >= 1;
         boolean settled = predecessorSettled && release != null && release.weight(clock) >= 1;
         SOURCES.request(desired, settled);
@@ -293,12 +297,14 @@ public final class CoarseTerrain {
                 if (TIMING) LanternClient.LOGGER.info("GI coarse celestial proposal ns={} generation={} time={} rain={} thunder={}",
                     proposalStartedNs, proposal.generation(), time, rain, thunder);
             }
-            if (!CAPTURE.hasRevocations() && uploading != null && uploading.rows == uploading.data.height()
-                && uploading.source.generation() == proposal.generation() && progress() >= 1
-                && SOURCES.admitReady(proposal.generation())) {
+            boolean whole = !CAPTURE.hasRevocations() && uploading != null && uploading.rows == uploading.data.height()
+                && uploading.source.generation() == proposal.generation() && progress() >= 1;
+            boolean tiles = !whole && captured != null && TILES.staged(CAPTURE, captured, proposal.generation());
+            if ((whole || tiles) && SOURCES.admitReady(proposal.generation())) {
                 admittedInput = proposalInput; proposalInput = null;
-                if (TIMING) LanternClient.LOGGER.info("GI coarse celestial admitted ns={} generation={} prepareNs={} time={}",
-                    System.nanoTime(), proposal.generation(), System.nanoTime() - proposalStartedNs, admittedInput.time());
+                if (TIMING) LanternClient.LOGGER.info("GI coarse celestial admitted ns={} generation={} prepareNs={} time={} by={}",
+                    System.nanoTime(), proposal.generation(), System.nanoTime() - proposalStartedNs, admittedInput.time(),
+                    whole ? "whole" : "tiles");
             }
         }
         return admittedInput;
@@ -406,7 +412,10 @@ public final class CoarseTerrain {
             }
             waiting = null;
         }
-        boolean tileUpload = TILES.update(CAPTURE, captured, eye, viewSun, viewGeneration, requestedQuality,
+        Source admitted = SOURCES.admitted();
+        if (tileShown == null || RELEASES.containsKey(admitted.generation())) tileShown = admitted;
+        boolean tileUpload = TILES.update(CAPTURE, captured, eye, tileShown, requestedSource, RELEASES::get,
+            displayClock, requestedQuality,
             Minecraft.getInstance().options.getEffectiveRenderDistance(), staging, now);
         boolean uploaded = false;
         // Batch speculative updates while moving to avoid submitting two
@@ -641,7 +650,10 @@ public final class CoarseTerrain {
                 .putInt(bCoverage == null ? -1 : bCoverage.sourceEditMask());
             bytes.putFloat(ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0);
             bytes.putFloat(0).putFloat(0).putFloat(0);
-            bytes.putInt(TILES.ready() ? 1 : 0).putInt(0).putInt(0).putInt(0);
+            // A whole-domain table solved for another Sun than the one shown yields to a tile.
+            boolean lags = current != null && tileShown != null
+                && current.source.generation() != tileShown.generation();
+            bytes.putInt(TILES.ready() ? 1 : 0).putInt(TILES.clockMs(displayClock)).putInt(lags ? 1 : 0).putInt(0);
             bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
@@ -674,6 +686,7 @@ public final class CoarseTerrain {
         world = null; requestedQuality = null; viewSun = null; viewGeneration = 0;
         eye = null; lastHorizontalMotion = lastAtlasUpload = 0; paceWorker = false;
         captured = knownSnapshot = null; knownCurrent = knownPrevious = null; unavailable = false; requestedSource = null; transition = null;
+        tileShown = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
     }
     static void close() {

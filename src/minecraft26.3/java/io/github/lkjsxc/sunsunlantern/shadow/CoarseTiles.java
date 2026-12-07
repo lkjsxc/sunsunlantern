@@ -11,6 +11,8 @@ import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.CoarseTileDirectory;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
+import io.github.lkjsxc.sunsunlantern.core.GiCelestialAdmission.Source;
+import io.github.lkjsxc.sunsunlantern.core.GiDisplayHistory;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
@@ -23,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.function.LongFunction;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -32,6 +35,13 @@ import net.minecraft.world.phys.Vec3;
  * its own rays read has changed: crossing a chunk border disturbs only the
  * tiles at the edge of the captured domain. A tile that keeps its ray links
  * follows the Sun for about a twentieth of the cost of a fresh solve.
+ *
+ * <p>The tiles around the camera lead a Sun change. They solve for the proposed
+ * Sun while the old one is still shown and keep the new table staged beside the
+ * shown one; the proposal is admitted to the near field once they are staged,
+ * and they fade to the staged table on the near field's own release, so near
+ * and far change together. Farther tiles follow the shown Sun, nearest first,
+ * each fading from its old table as its new one arrives.
  */
 final class CoarseTiles {
     // In sections. A solve covers the tile and a collar whose faces give the tile
@@ -40,6 +50,10 @@ final class CoarseTiles {
     static final int COLLAR = 1, LINK = 2, SUN = 4;
     private static final int UPLOAD_ROWS = 8, CHECKS = 6;
     private static final long SLICE_NS = 500_000;
+    /** Tiles this many tiles from the camera's lead a Sun change. */
+    private static final int LEAD = 1;
+    /** Seconds over which a table replaces the one shown before it, when no release times the change. */
+    private static final double FADE = 0.5;
     /** Ray links kept for the next Sun. Farther tiles give theirs up first and pay a fresh solve. */
     private static final long FIELD_BYTES = 256L << 20;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
@@ -114,6 +128,8 @@ final class CoarseTiles {
         final CoarseScene.Snapshot scene;
         final long generation, edits;
         final CompletableFuture<Result> result = new CompletableFuture<>();
+        // The tile that asked. One that left the domain and came back is another tile.
+        Tile tile;
 
         Job(Key key, Plan plan, CoarseScene.Snapshot scene, long generation, long edits) {
             this.key = key; this.plan = plan; this.scene = scene; this.generation = generation; this.edits = edits;
@@ -162,7 +178,12 @@ final class CoarseTiles {
         long generation, checkedGeneration;
         CoarseField field;
         long fieldBytes;
-        int row = -1, rows, faces;
+        // Shown rows, the rows they are fading in from, and uploaded rows not yet shown.
+        int row = -1, rows, faces, mask;
+        int priorRow = -1, priorRows;
+        double priorEnd;
+        int stagedRow = -1, stagedRows, stagedFaces, stagedMask;
+        long stagedGeneration, stagedEdits;
         // Edits in reach since the world was entered. A table solved before the
         // latest one cannot stand in for a face that edit revoked.
         long edits;
@@ -188,6 +209,7 @@ final class CoarseTiles {
     private List<Key> order = List.of();
     private Box orderReceivers;
     private int orderX, orderY, orderZ, cursor;
+    private double clockBase = Double.NaN;
     private CoarseTileDirectory directory;
     private GpuTexture keys, light;
     private GpuTextureView keysView, lightView;
@@ -201,22 +223,35 @@ final class CoarseTiles {
     GpuTextureView keysView() { return keysView; }
     GpuTextureView lightView() { return lightView; }
     long gpuBytes() { return directory == null ? 0 : (long) directory.rows() * CoarseAtlas.ROW_BYTES; }
+    /** The display clock in the directory's fade units. */
+    int clockMs(double clock) {
+        return Double.isNaN(clockBase) ? 0 : (int) Math.round((clock - clockBase) * 1000);
+    }
 
-    /** @return whether this frame's atlas upload budget was spent here */
-    boolean update(CoarseScene capture, CoarseScene.Snapshot captured, Vec3 eye, Sun sun, long generation,
+    /**
+     * @param shown the Sun the near field displays
+     * @param leading the proposed or admitted Sun the near field will display next, or {@code shown}
+     * @param releases the near field's accepted release of a generation, if any
+     * @return whether this frame's atlas upload budget was spent here
+     */
+    boolean update(CoarseScene capture, CoarseScene.Snapshot captured, Vec3 eye, Source shown, Source leading,
+                   LongFunction<GiDisplayHistory.Release> releases, double clock,
                    Quality requested, int renderDistance, ByteBuffer staging, long now) {
         if (failed) return false;
         try {
             if (quality != requested) { reset(); quality = requested; }
             resources(renderDistance, staging);
+            if (Double.isNaN(clockBase)) clockBase = clock;
+            reorder(captured, eye);
             boolean uploaded = false;
             if (pending != null && pending.result.isDone()) accept(now);
             if (uploading != null) { uploaded = true; upload(staging, now); }
+            show(shown, leading, releases, clock, now);
             for (int row = directory.takeDirtyRow(); row >= 0; row = directory.takeDirtyRow()) {
                 staging.clear(); directory.row(staging, row);
                 TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), keys, staging, 0, row, CoarseAtlas.WIDTH, 1);
             }
-            if (pending == null && uploading == null) schedule(capture, captured, eye, sun, generation, now);
+            if (pending == null && uploading == null) schedule(capture, captured, shown, leading, now);
             return uploaded;
         } catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Tile diffuse transport failed; the whole-domain field continues alone", failure);
@@ -257,7 +292,7 @@ final class CoarseTiles {
         pending = null;
         Result done = job.result.join();
         Tile tile = tiles.get(job.key);
-        if (tile == null) return;
+        if (tile == null || tile != job.tile) return;
         tile.field = done.field();
         tile.fieldBytes = done.field().approximateBytes();
         int row = done.atlas().faces() == 0 ? -1 : allocate(done.atlas().height(), tile);
@@ -296,10 +331,11 @@ final class CoarseTiles {
     }
 
     private void release(Tile tile) {
-        if (tile.row < 0) return;
-        directory.free(tile.row, tile.rows);
+        if (tile.row >= 0) directory.free(tile.row, tile.rows);
+        if (tile.priorRow >= 0) directory.free(tile.priorRow, tile.priorRows);
+        if (tile.stagedRow >= 0) directory.free(tile.stagedRow, tile.stagedRows);
         directory.clear(tile.key.x, tile.key.y, tile.key.z);
-        tile.row = -1; tile.rows = tile.faces = 0;
+        tile.row = tile.priorRow = tile.stagedRow = -1; tile.rows = tile.faces = 0;
     }
 
     private void upload(ByteBuffer staging, long now) {
@@ -313,18 +349,94 @@ final class CoarseTiles {
             CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
         uploadedRows += count;
         if (uploadedRows < atlas.height()) return;
-        // The directory moves to the new rows only now, so a draw never reads a half-written table.
+        // Whole and not yet shown: show() moves the directory, so a draw never reads a half-written table.
         Tile tile = uploading.tile;
         Job job = uploading.job;
-        if (tile.row >= 0) directory.free(tile.row, tile.rows);
-        tile.row = uploading.row; tile.rows = atlas.height(); tile.faces = atlas.faces();
-        directory.set(tile.key.x, tile.key.y, tile.key.z, tile.row, atlas.mask(), job.edits == tile.edits);
+        if (tile.stagedRow >= 0) directory.free(tile.stagedRow, tile.stagedRows);
+        tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
+        tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation; tile.stagedEdits = job.edits;
         settle(tile, job);
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={}",
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={}",
             now, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
-            uploading.done.field().faceCount(), tile.fieldBytes, directory.usedRows());
+            uploading.done.field().faceCount(), tile.fieldBytes, directory.usedRows(), job.generation);
         uploading = null;
         trimFields();
+    }
+
+    /** Moves the directory to staged tables that may be shown, and returns the rows of finished fades. */
+    private void show(Source shown, Source leading, LongFunction<GiDisplayHistory.Release> releases,
+                      double clock, long now) {
+        for (Tile tile : tiles.values()) {
+            Key key = tile.key;
+            if (tile.priorRow >= 0 && clock >= tile.priorEnd) {
+                directory.free(tile.priorRow, tile.priorRows);
+                directory.clearPrior(key.x, key.y, key.z);
+                tile.priorRow = -1;
+            }
+            if (tile.stagedRow < 0) continue;
+            long generation = tile.stagedGeneration;
+            // A table for a Sun the near field has already left is still newer than
+            // the one shown here, so it is shown and the tile is solved again.
+            if (generation > shown.generation()) {
+                if (generation != leading.generation()) {
+                    // Solved for a Sun that was never shown and no longer will be.
+                    directory.free(tile.stagedRow, tile.stagedRows);
+                    tile.stagedRow = -1; tile.generation = 0; tile.checked = null;
+                    cursor = 0;
+                    continue;
+                }
+                // Ahead of the near field: wait for its release unless nothing is shown here yet.
+                if (tile.row >= 0) continue;
+            }
+            double start = clock, duration = FADE;
+            var release = releases.apply(generation);
+            if (release != null && release.duration() > 0 && clock < release.start() + release.duration()) {
+                start = release.start(); duration = release.duration();
+            }
+            if (tile.priorRow >= 0) {
+                directory.free(tile.priorRow, tile.priorRows);
+                directory.clearPrior(key.x, key.y, key.z);
+                tile.priorRow = -1;
+            }
+            if (tile.row >= 0) {
+                tile.priorRow = tile.row; tile.priorRows = tile.rows; tile.priorEnd = start + duration;
+                directory.prior(key.x, key.y, key.z, tile.row, tile.mask, clockMs(start),
+                    Math.max(1, (int) Math.round(duration * 1000)));
+            }
+            tile.row = tile.stagedRow; tile.rows = tile.stagedRows; tile.faces = tile.stagedFaces;
+            tile.mask = tile.stagedMask;
+            tile.stagedRow = -1;
+            directory.set(key.x, key.y, key.z, tile.row, tile.mask, tile.stagedEdits == tile.edits);
+            if (TIMING) LanternClient.LOGGER.info("GI tile show ns={} tile={} generation={} clock={} start={} duration={} fades={}",
+                now, key, generation, clock, start, duration, tile.priorRow >= 0);
+        }
+    }
+
+    private boolean leads(Key key) {
+        int n = CoarseTileDirectory.SECTIONS;
+        return Math.abs(key.x - Math.floorDiv(orderX, n)) <= LEAD && Math.abs(key.y - Math.floorDiv(orderY, n)) <= LEAD
+            && Math.abs(key.z - Math.floorDiv(orderZ, n)) <= LEAD;
+    }
+
+    /**
+     * Whether every tile around the camera that can be solved holds a whole,
+     * uploaded table for this generation. A tile whose surroundings are still
+     * being captured does not hold up the Sun, and neither does a later edit.
+     */
+    boolean staged(CoarseScene capture, CoarseScene.Snapshot captured, long generation) {
+        if (!ready() || orderReceivers == null || !orderReceivers.equals(Box.receivers(captured))) return false;
+        for (Key key : order) {
+            if (!leads(key)) continue;
+            Plan plan = Plan.of(key, orderReceivers);
+            Box core = plan.core, sun = plan.sun;
+            if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) continue;
+            Tile tile = tiles.get(key);
+            if (tile != null && tile.solved != null && tile.generation == generation) continue;
+            boolean working = pending != null && pending.key.equals(key) || uploading != null && uploading.tile == tile;
+            if (!working && !capture.capturedAround(sun.minX, sun.minY, sun.minZ, sun.maxX, sun.maxY, sun.maxZ)) continue;
+            return false;
+        }
+        return true;
     }
 
     private void trimFields() {
@@ -338,23 +450,35 @@ final class CoarseTiles {
         }
     }
 
-    private void schedule(CoarseScene capture, CoarseScene.Snapshot captured, Vec3 eye, Sun sun, long generation, long now) {
+    /** Keeps the nearest-first order and drops tiles that left the receiver domain. */
+    private void reorder(CoarseScene.Snapshot captured, Vec3 eye) {
         Box receivers = Box.receivers(captured);
         int x = (int) Math.floor(eye.x) >> 4, y = (int) Math.floor(eye.y) >> 4, z = (int) Math.floor(eye.z) >> 4;
-        if (!receivers.equals(orderReceivers) || x != orderX || y != orderY || z != orderZ) {
-            orderReceivers = receivers; orderX = x; orderY = y; orderZ = z;
-            order = order(receivers, x, y, z);
-            var live = new HashSet<>(order);
-            tiles.values().removeIf(tile -> {
-                if (live.contains(tile.key)) return false;
-                release(tile);
-                return true;
-            });
-            cursor = 0;
-        }
+        if (receivers.equals(orderReceivers) && x == orderX && y == orderY && z == orderZ) return;
+        orderReceivers = receivers; orderX = x; orderY = y; orderZ = z;
+        order = order(receivers, x, y, z);
+        var live = new HashSet<>(order);
+        tiles.values().removeIf(tile -> {
+            if (live.contains(tile.key)) return false;
+            release(tile);
+            if (uploading != null && uploading.tile == tile) {
+                directory.free(uploading.row, uploading.done.atlas().height());
+                uploading = null;
+            }
+            return true;
+        });
+        cursor = 0;
+    }
+
+    private void schedule(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading, long now) {
+        Box receivers = orderReceivers;
         for (int checks = 0; checks < CHECKS && cursor < order.size(); cursor++) {
             Key key = order.get(cursor);
             Tile tile = tiles.computeIfAbsent(key, Tile::new);
+            // A tile that already holds the coming Sun keeps it when the camera moves away.
+            Source target = leads(key) || tile.solved != null && tile.generation == leading.generation()
+                ? leading : shown;
+            long generation = target.generation();
             if (tile.checked == captured && tile.checkedGeneration == generation) continue;
             checks++;
             Plan plan = Plan.of(key, receivers);
@@ -380,7 +504,8 @@ final class CoarseTiles {
             if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} tile={} need={} generation={} solve={}",
                 now, key, need, generation, plan.solve);
             pending = new Job(key, plan, captured, generation, tile.edits);
-            pending.submit(WORKER, prior, sun, quality);
+            pending.tile = tile;
+            pending.submit(WORKER, prior, target.sun(), quality);
             return;
         }
         if (cursor >= order.size()) cursor = 0;
@@ -423,6 +548,7 @@ final class CoarseTiles {
         uploading = null;
         tiles.clear();
         order = List.of(); orderReceivers = null; cursor = 0;
+        clockBase = Double.NaN;
         if (directory != null) directory = new CoarseTileDirectory(directory.rows());
         failed = false;
     }
