@@ -69,7 +69,6 @@ public final class CoarseTerrain {
     // leaves the renderer waiting several seconds after a completed solve.
     private static final int UPLOAD_ROWS = 8;
     private static final int MOVING_UPLOAD_ROWS = 2;
-    private static final int FIRST_UPLOAD_ROWS = 32;
     private static final long MOTION_GRACE_NS = 350_000_000;
     private static final long MOVING_WORKER_PAUSE_NS = 200_000;
     private static volatile boolean paceWorker;
@@ -395,25 +394,25 @@ public final class CoarseTerrain {
             waiting = null;
         }
         boolean uploaded = false;
-        // Prioritize the first complete endpoint, then spread uploads across
-        // moving frames while retained lighting still covers the view.
+        // Spread uploads across moving frames while retained lighting still
+        // covers the view. Cold and revoked endpoints rebuild at full rate.
         boolean moving = lastHorizontalMotion != 0 && now - lastHorizontalMotion < MOTION_GRACE_NS;
         boolean retainDuringUpload = current != null && !current.coverage.hasRevocations() && SOURCES.proposal() == null;
         paceWorker = moving && retainDuringUpload;
-        int uploadRows = UPLOAD_ROWS;
-        if (current == null) uploadRows = FIRST_UPLOAD_ROWS;
-        else if (paceWorker) uploadRows = MOVING_UPLOAD_ROWS;
+        int uploadRows = paceWorker ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS;
         if (uploading != null) try { uploaded = uploading.upload(uploadRows); }
         catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Coarse atlas upload failed; using native renderer routing", failure);
             invalidate(); unavailable = true; end(); return;
         }
         if (uploaded) {
-            boolean sameSource = current != null && current.source.generation() == uploading.source.generation();
-            var accepted = RELEASES.get(uploading.source.generation());
-            if (sameSource || accepted != null) {
+            long sourceGeneration = uploading.source.generation();
+            boolean firstSource = current == null && sourceGeneration == generation;
+            boolean sameSource = current != null && current.source.generation() == sourceGeneration;
+            var accepted = RELEASES.get(sourceGeneration);
+            if (firstSource || sameSource || accepted != null) {
                 previous = current; current = uploading; uploading = null; published = true;
-                transition = sameSource ? null : accepted;
+                transition = firstSource || sameSource ? null : accepted;
                 geometryTransitionStart = displayClock;
                 if (TIMING) {
                     var done = work;
@@ -422,7 +421,7 @@ public final class CoarseTerrain {
                         captured.knownSections(), done.elapsedNs, done.slices, done.maxSliceNs, done.encodeNs,
                         CAPTURE.stats().captureNs(), done.captureBytes, referencedBytes(), gpuBytes(), now - done.startedNs);
                 }
-            } else if (uploading.source.generation() != requestedSource.generation()) {
+            } else if (sourceGeneration != requestedSource.generation()) {
                 // The near owner superseded this source before accepting it.
                 uploading.close(); uploading = null; work = null;
             }
@@ -524,7 +523,7 @@ public final class CoarseTerrain {
     }
 
     private static void resources() {
-        if (staging == null) staging = MemoryUtil.memAlloc(FIRST_UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
+        if (staging == null) staging = MemoryUtil.memAlloc(UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
         if (empty == null) { empty = new Atlas(new CoarseAtlas(List.of()), null); empty.upload(1); }
     }
     private static void uploadKnown() {

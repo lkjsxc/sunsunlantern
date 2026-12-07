@@ -591,9 +591,8 @@ bits. Both endpoints are checked before lookup, and revoked known receivers stay
 black until a fresh solve replaces them. An endpoint keeps its revocation set when
 it changes from current to previous. The mask uploads after endpoint publication
 and retirement, before drawing. Stable receiver residency and endpoint validity
-reuse the mask. The first atlas uses a larger per-frame upload budget to publish
-sooner. Horizontal camera movement spreads later uploads across frames and paces
-worker slices while a valid endpoint remains available. An edit cancels the
+reuse the mask. Horizontal camera movement spreads uploads across frames and
+paces worker slices while a valid endpoint remains available. An edit cancels the
 pinned worker and retires unfinished uploads. The render thread checks the
 completed job's epoch before publication. Unaffected completed regions remain
 bound. Completed
@@ -653,7 +652,8 @@ native/legacy routing; Fast and Full select solver quality, not a different
 coarse optical model. The frame owner freezes one celestial sample and one
 camera exposure gain before submitting the near/far frame. The asynchronous
 transport uses the hysteresis-quantized celestial key, not a second time model.
-The first key is admitted immediately for progressive cold near light. A later
+The first key is admitted immediately for progressive cold near light. The
+first complete coarse atlas can publish when it matches the issued key. A later
 celestial proposal is pinned while coarse transport and row uploads prepare it;
 ordinary near geometry and source edits continue with the admitted Sun. Only a
 GPU-ready proposal is admitted to near publication, after the prior celestial
