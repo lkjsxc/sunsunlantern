@@ -55,7 +55,7 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
         ivec2 at = ivec2(int(slot & 511u), int(slot >> 9u));
         ivec4 key = texelFetch(keys, at, 0);
         if (key.w == 0) break;
-        if (key.w == face + 1 && all(equal(key.xyz, cell))) {
+        if ((key.w & 7) == face + 1 && all(equal(key.xyz, cell))) {
             if (faceMask >= 0) {
                 int bits = lanternCoarseMaskByte(faceMask + int(slot >> 3u));
                 if ((bits & (1 << (slot & 7u))) != 0) return vec4(0.0);
@@ -74,7 +74,8 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
             int layer = mode >= 1 && mode <= 4 ? max(1, mode - 1) : 0;
             vec3 value = layer == 0 ? incident.rgb : texelFetch(light, base + ivec2(layer, 0), 0).rgb;
             if (mode == 0 || mode == 1) {
-                value = giToLinear(albedo) * value + texelFetch(light, base + ivec2(4, 0), 0).rgb;
+                value = giToLinear(albedo) * value;
+                if ((key.w & 8) != 0) value += texelFetch(light, base + ivec2(4, 0), 0).rgb;
             }
             return vec4(value, 1.0);
         }
@@ -83,17 +84,18 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
     return vec4(0.0);
 }
 
-vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode) {
-    int state = lanternCoarseState(cell);
+vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode, int state) {
     // Retained endpoints cover only currently addressable sections. Revocation
     // gates each endpoint before fallback, including the previous-only case.
     if ((state & 1) == 0) return vec4(0.0);
-    int faceBase = CoarseGrid.x * CoarseGrid.y * CoarseGrid.z * 22;
-    bool hasCurrentFaces = (CoarseOrigin.w & 1) != 0;
-    bool hasPreviousFaces = (CoarseOrigin.w & 2) != 0;
-    int currentMask = (state & 128) != 0 && hasCurrentFaces ? faceBase : -1;
-    int previousMask = (state & 128) != 0 && hasPreviousFaces
-        ? faceBase + (hasCurrentFaces ? (CoarseMasks.x + 1) / 8 : 0) : -1;
+    int currentMask = -1, previousMask = -1;
+    if ((state & 128) != 0) {
+        int faceBase = CoarseGrid.x * CoarseGrid.y * CoarseGrid.z * 22;
+        bool hasCurrentFaces = (CoarseOrigin.w & 1) != 0;
+        if (hasCurrentFaces) currentMask = faceBase;
+        if ((CoarseOrigin.w & 2) != 0)
+            previousMask = faceBase + (hasCurrentFaces ? (CoarseMasks.x + 1) / 8 : 0);
+    }
     vec4 current = (state & 2) != 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarseKeys, LanternCoarseLight,
             CoarseMasks.x, cell, face, albedo, mode, currentMask);
@@ -139,9 +141,10 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 litColor, vec3 normal, vec2 blockSky,
         if (crossed) cell.y--;
     }
     for (int depth = 0; depth < 2; depth++) {
-        vec4 completed = lanternCoarseCompleted(cell, face, albedo, mode);
+        int state = lanternCoarseState(cell);
+        vec4 completed = lanternCoarseCompleted(cell, face, albedo, mode, state);
         if (completed.a > 0.0) return completed.rgb;
-        known = known || lanternCoarseKnown(cell);
+        known = known || (state & 1) != 0;
         if (!crossed || depth == 1) {
             if (mode == 0 && !known) {
                 return lanternCoarseMeshFallback(albedo, litColor, normal, blockSky);

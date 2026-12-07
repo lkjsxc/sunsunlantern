@@ -10,6 +10,8 @@ import java.util.function.Supplier;
 public final class CoarseAtlas {
     public static final int WIDTH = 512, LAYERS = 5, MAX_PROBES = 32;
     public static final int ROW_BYTES = WIDTH * (16 + LAYERS * 8);
+    // Matches coarse_diffuse.glsl. An empty slot still has a zero fourth component.
+    private static final int FACE_MASK = 7, EMISSIVE = 8;
     public record Face(int x, int y, int z, int normal, float[] primary,
                        float[] first, float[] higher, float sky, boolean sunlit,
                        int emission, boolean inset) {}
@@ -89,7 +91,8 @@ public final class CoarseAtlas {
                     int slot = hash(face.x, face.y, face.z, face.normal) & (capacity - 1), probes = 1;
                     while (key(slot, 3) != 0) {
                         if (key(slot, 0) == face.x && key(slot, 1) == face.y && key(slot, 2) == face.z
-                            && key(slot, 3) == face.normal + 1) throw new IllegalArgumentException("duplicate world face");
+                            && (key(slot, 3) & FACE_MASK) == face.normal + 1)
+                            throw new IllegalArgumentException("duplicate world face");
                         if (++probes > MAX_PROBES) break;
                         slot = (slot + 1) & (capacity - 1);
                     }
@@ -103,6 +106,7 @@ public final class CoarseAtlas {
         private void encode(int slot, Face face) {
             int[] key = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
             key[at] = face.x; key[at + 1] = face.y; key[at + 2] = face.z; key[at + 3] = face.normal + 1;
+            if ((face.emission & 15) != 0) key[at + 3] |= EMISSIVE;
             short[] values = light[slot / WIDTH]; int to = slot % WIDTH * LAYERS * 4;
             for (int c = 0; c < 3; c++) {
                 float direct = face.primary[c], first = face.first[c], higher = face.higher[c];
@@ -134,7 +138,8 @@ public final class CoarseAtlas {
         for (int probe = 0; probe < MAX_PROBES; probe++) {
             int[] row = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
             if (row[at + 3] == 0) return -1;
-            if (row[at] == x && row[at + 1] == y && row[at + 2] == z && row[at + 3] == normal + 1) return slot;
+            if (row[at] == x && row[at + 1] == y && row[at + 2] == z
+                && (row[at + 3] & FACE_MASK) == normal + 1) return slot;
             slot = (slot + 1) & mask;
         }
         return -1;

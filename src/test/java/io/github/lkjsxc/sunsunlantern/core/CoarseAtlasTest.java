@@ -68,6 +68,16 @@ class CoarseAtlasTest {
     @Test void duplicateFacesCannotSilentlyOverwriteAReceiver() {
         var f = face(1, 2, 3, 1, .5f);
         assertThrows(IllegalArgumentException.class, () -> new CoarseAtlas(List.of(f, f)));
+        var glowing = new CoarseAtlas.Face(f.x(), f.y(), f.z(), f.normal(), f.primary(), f.first(),
+            f.higher(), f.sky(), f.sunlit(), 15, f.inset());
+        assertThrows(IllegalArgumentException.class, () -> new CoarseAtlas(List.of(glowing, f)));
+        var atlas = new CoarseAtlas(List.of(glowing));
+        int slot = atlas.slot(f.x(), f.y(), f.z(), f.normal());
+        assertTrue(slot >= 0);
+        var bytes = ByteBuffer.allocate(CoarseAtlas.WIDTH * 16).order(ByteOrder.nativeOrder());
+        atlas.keys(bytes, slot / CoarseAtlas.WIDTH, 1);
+        assertEquals(10, bytes.getInt(slot % CoarseAtlas.WIDTH * 16 + 12));
+        assertEquals(1f, atlas.component(slot, 4, 0));
     }
 
     @Test void encodingYieldsAndResumesWithIdenticalPublishedRows() {

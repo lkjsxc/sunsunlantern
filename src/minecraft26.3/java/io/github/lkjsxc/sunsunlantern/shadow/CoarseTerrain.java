@@ -65,10 +65,10 @@ public final class CoarseTerrain {
         thread.setPriority(Thread.NORM_PRIORITY - 2);
         return thread;
     });
-    // Batch both textures once per frame. A small row count per submission
-    // leaves the renderer waiting several seconds after a completed solve.
     private static final int UPLOAD_ROWS = 8;
-    private static final int MOVING_UPLOAD_ROWS = 2;
+    private static final int MOVING_UPLOAD_ROWS = 48;
+    private static final long MOVING_UPLOAD_INTERVAL_NS = 800_000_000;
+    private static final int RETAINED_VIEW_MARGIN = 16;
     private static final long MOTION_GRACE_NS = 350_000_000;
     private static final long MOVING_WORKER_PAUSE_NS = 200_000;
     private static volatile boolean paceWorker;
@@ -88,7 +88,7 @@ public final class CoarseTerrain {
     private static float frameBlend;
     private static GpuBufferSlice frame;
     private static Vec3 eye;
-    private static long lastHorizontalMotion;
+    private static long lastHorizontalMotion, lastAtlasUpload;
     private static Sun viewSun;
     private static long viewGeneration;
     private static Source requestedSource;
@@ -394,13 +394,19 @@ public final class CoarseTerrain {
             waiting = null;
         }
         boolean uploaded = false;
-        // Spread uploads across moving frames while retained lighting still
-        // covers the view. Cold and revoked endpoints rebuild at full rate.
+        // Batch speculative updates while moving to avoid submitting two
+        // texture copies on every frame.
         boolean moving = lastHorizontalMotion != 0 && now - lastHorizontalMotion < MOTION_GRACE_NS;
-        boolean retainDuringUpload = current != null && !current.coverage.hasRevocations() && SOURCES.proposal() == null;
+        boolean retainDuringUpload = current != null && !current.coverage.hasRevocations() && SOURCES.proposal() == null
+            && current.scene.sourceRevision() == captured.sourceRevision() && retainedView(current.scene.bounds(), camera);
         paceWorker = moving && retainDuringUpload;
-        int uploadRows = paceWorker ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS;
-        if (uploading != null) try { uploaded = uploading.upload(uploadRows); }
+        if (uploading != null) try {
+            if (uploading.rows == uploading.data.height()) uploaded = true;
+            else if (!paceWorker || now - lastAtlasUpload >= MOVING_UPLOAD_INTERVAL_NS) {
+                uploaded = uploading.upload(paceWorker ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS);
+                lastAtlasUpload = now;
+            }
+        }
         catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Coarse atlas upload failed; using native renderer routing", failure);
             invalidate(); unavailable = true; end(); return;
@@ -448,6 +454,12 @@ public final class CoarseTerrain {
             return;
         }
         trace(now);
+    }
+
+    private static boolean retainedView(CoarseField.Bounds bounds, Vec3 camera) {
+        int x = (int) Math.floor(camera.x), y = (int) Math.floor(camera.y), z = (int) Math.floor(camera.z);
+        return bounds.contains(x - RETAINED_VIEW_MARGIN, y, z - RETAINED_VIEW_MARGIN)
+            && bounds.contains(x + RETAINED_VIEW_MARGIN, y, z + RETAINED_VIEW_MARGIN);
     }
 
     private static void trace(long now) {
@@ -523,7 +535,7 @@ public final class CoarseTerrain {
     }
 
     private static void resources() {
-        if (staging == null) staging = MemoryUtil.memAlloc(UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
+        if (staging == null) staging = MemoryUtil.memAlloc(MOVING_UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
         if (empty == null) { empty = new Atlas(new CoarseAtlas(List.of()), null); empty.upload(1); }
     }
     private static void uploadKnown() {
@@ -619,7 +631,7 @@ public final class CoarseTerrain {
     static void clear() {
         end(); invalidate();
         world = null; requestedQuality = null; viewSun = null; viewGeneration = 0;
-        eye = null; lastHorizontalMotion = 0; paceWorker = false;
+        eye = null; lastHorizontalMotion = lastAtlasUpload = 0; paceWorker = false;
         captured = knownSnapshot = null; knownCurrent = knownPrevious = null; unavailable = false; requestedSource = null; transition = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
     }
