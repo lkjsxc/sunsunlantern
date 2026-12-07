@@ -82,8 +82,7 @@ final class CelestialTransportTest {
         var source = noon.transport();
         assertTrue(source.power() > noon.primaryPower());
         assertTrue(source.skyPower() > noon.skyPower());
-        var midnight = CelestialModel.evaluate(18000, 0, 0, 0);
-        assertEquals(midnight.skyPower(), midnight.transport().skyPower());
+        assertEquals(0.54f, source.skyPower(), 1e-6f);
 
         VoxelTransport.Scene roof = new VoxelTransport.Scene() {
             public int cell(int x, int y, int z) { return y == 1 ? VoxelTransport.BLOCKER : VoxelTransport.AIR; }
@@ -98,6 +97,17 @@ final class CelestialTransportTest {
         assertTrue(light[0] < light[1] && light[1] < light[2]);
         VoxelTransport.direct(roof, source, ray, .5, .001, .5, 1, 0, light, 0);
         assertArrayEquals(new float[3], light);
+    }
+
+    @Test void nightTerrainSkyIlluminatesOpenDirectionsEvenAtNewMoon() {
+        var full = CelestialModel.evaluate(18000, 0, 0, 0);
+        var newMoon = CelestialModel.evaluate(114000, 0, 0, 0);
+        var storm = CelestialModel.evaluate(114000, 0, 1, 1);
+        assertTrue(full.transport().power() > 0);
+        assertEquals(0, newMoon.transport().power());
+        assertTrue(newMoon.transport().skyPower() > newMoon.skyPower());
+        assertTrue(full.transport().skyPower() > newMoon.transport().skyPower());
+        assertTrue(storm.transport().skyPower() < newMoon.transport().skyPower());
     }
 
     @Test void changingCelestialSourceReusesEveryLinkAndKeepsSealedRoomBlack() {

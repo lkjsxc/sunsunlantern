@@ -12,9 +12,10 @@ public final class CelestialModel {
     private static final double S = Math.sin(Math.toRadians(25));
     private static final double CI = Math.cos(Math.toRadians(6));
     private static final double SI = Math.sin(Math.toRadians(6));
-    // Scene-linear terrain irradiance at clear midday before cosine or visibility.
+    // Scene-linear terrain irradiance before cosine or visibility.
     private static final float DAYLIGHT_BEAM = 2.45f;
     private static final float DAYLIGHT_SKY = 0.54f;
+    private static final float NIGHT_SKY_FILL = 0.06f;
     private static final float SKY_BASE = 0.0015f;
     private static final float ATMOSPHERE_DAYLIGHT_SKY = 0.11f;
 
@@ -94,8 +95,10 @@ public final class CelestialModel {
         // The terrain field admits this sky only through sampled open directions.
         // Both inputs also illuminate donors for the following diffuse sweeps.
         float highDay = day * day;
+        float night = 1 - smooth(y, -0.24, -0.10);
         o.terrainSunPower = o.sunPower * mix(1, DAYLIGHT_BEAM, highDay);
-        o.terrainSkyPower = o.skyPower + (DAYLIGHT_SKY - ATMOSPHERE_DAYLIGHT_SKY) * highDay * skyWeather;
+        o.terrainSkyPower = o.skyPower + (DAYLIGHT_SKY - ATMOSPHERE_DAYLIGHT_SKY) * highDay * skyWeather
+            + NIGHT_SKY_FILL * night * skyWeather;
         // The diffuse field integrates the whole sky hemisphere. Golden-hour
         // horizon scatter must warm even surfaces whose sun ray is blocked.
         o.skyRed = mix(mix(0.32f, 0.65f, day), 0.98f, dusk);
