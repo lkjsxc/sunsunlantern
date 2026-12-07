@@ -6,6 +6,7 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
 import java.nio.ByteBuffer;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -20,16 +21,59 @@ public final class CoarseDependencies implements Scene {
     private static final int SECTION_SHIFT = 4 - TILE_SHIFT;
     private static final int TILES_PER_BYTE = 3;
     public static final int MASK_BYTES_PER_SECTION = 22;
-    private record Tile(int x, int y, int z) {
+    record Tile(int x, int y, int z) {
         static Tile at(int x, int y, int z) { return new Tile(x >> TILE_SHIFT, y >> TILE_SHIFT, z >> TILE_SHIFT); }
         Section section() { return new Section(x >> SECTION_SHIFT, y >> SECTION_SHIFT, z >> SECTION_SHIFT); }
     }
     private static final class Reads {
-        final Set<Tile> tiles = new HashSet<>(), donors = new HashSet<>();
+        final Set<Tile> tiles = new HashSet<>();
         Set<Tile> lights;
         final Set<Section> emitters = new HashSet<>();
     }
-    private record Frozen(Set<Tile> tiles, Set<Section> emitters, Set<Tile> lights, Set<Tile> donors) {}
+    private record Frozen(Set<Tile> tiles, Set<Section> emitters, Set<Tile> lights) {}
+
+    /** Reverse edges between the actual Jacobi groups. The display tiles
+     * are shared by multiple faces but never act as transport edges. */
+    static final class Topology {
+        private final Tile[] tiles;
+        private final int[] offsets, receivers;
+
+        Topology(Tile[] tiles, int[][] donors) {
+            this.tiles = tiles;
+            offsets = new int[tiles.length + 1];
+            for (var edges : donors) for (int donor : edges) offsets[donor + 1]++;
+            for (int i = 1; i < offsets.length; i++) offsets[i] += offsets[i - 1];
+            receivers = new int[offsets[tiles.length]];
+            int[] next = offsets.clone();
+            for (int group = 0; group < donors.length; group++) for (int donor : donors[group])
+                receivers[next[donor]++] = group;
+        }
+
+        void expand(Set<Tile> affected, int sweeps) {
+            if (affected.isEmpty()) return;
+            var frontier = new BitSet(tiles.length);
+            for (int group = 0; group < tiles.length; group++)
+                if (affected.contains(tiles[group])) frontier.set(group);
+            var visited = (BitSet) frontier.clone();
+            for (int sweep = 0; sweep < sweeps && !frontier.isEmpty(); sweep++) {
+                var next = new BitSet(tiles.length);
+                for (int group = frontier.nextSetBit(0); group >= 0; group = frontier.nextSetBit(group + 1)) {
+                    for (int edge = offsets[group]; edge < offsets[group + 1]; edge++) {
+                        int receiver = receivers[edge];
+                        if (visited.get(receiver)) continue;
+                        next.set(receiver);
+                        affected.add(tiles[receiver]);
+                    }
+                }
+                visited.or(next);
+                frontier = next;
+            }
+        }
+
+        long approximateBytes() {
+            return 72L + 32L * tiles.length + 4L * receivers.length;
+        }
+    }
 
     private Scene source;
     private final Map<Tile, Reads> receivers = new HashMap<>(), primary = new HashMap<>();
@@ -115,26 +159,26 @@ public final class CoarseDependencies implements Scene {
     }
     @Override public List<HeldLight> heldLights() { return source.heldLights(); }
 
-    void donor(int x, int y, int z) {
-        if (active != null) active.donors.add(Tile.at(x, y, z));
+    Snapshot snapshot(int sweeps) {
+        return snapshot(sweeps, null);
     }
 
-    Snapshot snapshot(int sweeps) {
+    Snapshot snapshot(int sweeps, Topology topology) {
         var frozen = new HashMap<Tile, Frozen>();
         receivers.forEach((tile, reads) -> {
             var sourceReads = primary.get(tile);
             var cells = new HashSet<>(reads.tiles); var emitters = new HashSet<>(reads.emitters);
             if (sourceReads != null) { cells.addAll(sourceReads.tiles); emitters.addAll(sourceReads.emitters); }
             var lights = sourceReads == null || sourceReads.lights == null ? Set.<Tile>of() : Set.copyOf(sourceReads.lights);
-            frozen.put(tile, new Frozen(Set.copyOf(cells), Set.copyOf(emitters), lights, Set.copyOf(reads.donors)));
+            frozen.put(tile, new Frozen(Set.copyOf(cells), Set.copyOf(emitters), lights));
         });
-        return new Snapshot(Map.copyOf(frozen), sweeps);
+        return new Snapshot(Map.copyOf(frozen), sweeps, topology);
     }
 
     long approximateBytes() {
         long bytes = 128;
         for (var reads : receivers.values())
-            bytes += 192L + 48L * (reads.tiles.size() + reads.emitters.size() + reads.donors.size());
+            bytes += 192L + 48L * (reads.tiles.size() + reads.emitters.size());
         for (var reads : primary.values())
             bytes += 192L + 48L * (reads.tiles.size() + reads.emitters.size() + (reads.lights == null ? 0 : reads.lights.size()));
         return bytes;
@@ -144,8 +188,9 @@ public final class CoarseDependencies implements Scene {
     public static final class Snapshot {
         private final Map<Tile, Frozen> receivers;
         private final int sweeps;
-        private Snapshot(Map<Tile, Frozen> receivers, int sweeps) {
-            this.receivers = receivers; this.sweeps = sweeps;
+        private final Topology topology;
+        private Snapshot(Map<Tile, Frozen> receivers, int sweeps, Topology topology) {
+            this.receivers = receivers; this.sweeps = sweeps; this.topology = topology;
         }
         private Set<Tile> affected(DirtyRegions dirty) {
             var affected = new HashSet<Tile>();
@@ -176,23 +221,14 @@ public final class CoarseDependencies implements Scene {
                     }
                 }
             });
-            // One synchronous expansion per Jacobi order; the tiles themselves
-            // already conservatively combine multiple receiver faces.
-            for (int order = 0; order < sweeps && !affected.isEmpty(); order++) {
-                var prior = Set.copyOf(affected);
-                receivers.forEach((receiver, reads) -> {
-                    if (!prior.contains(receiver) && reads.donors.stream().anyMatch(prior::contains))
-                        affected.add(receiver);
-                });
-                if (affected.size() == prior.size()) break;
-            }
+            if (topology != null) topology.expand(affected, sweeps);
             return affected;
         }
         public Coverage coverage() { return new Coverage(this); }
         public long approximateBytes() {
-            long bytes = 64;
+            long bytes = 64 + (topology == null ? 0 : topology.approximateBytes());
             for (var reads : receivers.values())
-                bytes += 128L + 40L * (reads.tiles.size() + reads.emitters.size() + reads.lights.size() + reads.donors.size());
+                bytes += 128L + 40L * (reads.tiles.size() + reads.emitters.size() + reads.lights.size());
             return bytes;
         }
     }

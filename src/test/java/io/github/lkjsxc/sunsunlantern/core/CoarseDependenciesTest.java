@@ -2,6 +2,8 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 import static org.junit.jupiter.api.Assertions.*;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField.Bounds;
+import io.github.lkjsxc.sunsunlantern.core.CoarseDependencies.Tile;
+import io.github.lkjsxc.sunsunlantern.core.CoarseDependencies.Topology;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
@@ -114,15 +116,18 @@ class CoarseDependenciesTest {
     @Test void donorInfluenceUsesSynchronousBoundedReverseEdges() {
         var reads = new CoarseDependencies(new World());
         reads.receiver(0, 0, 0); reads.cell(1000, 0, 0);
-        for (int x = 16; x <= 48; x += 16) {
-            reads.receiver(x, 0, 0); reads.donor(x - 16, 0, 0);
-        }
-        var coverage = reads.snapshot(2).coverage();
+        for (int x = 16; x <= 64; x += 16) reads.receiver(x, 0, 0);
+        var topology = new Topology(
+            new Tile[]{Tile.at(0, 0, 0), Tile.at(16, 0, 0), Tile.at(32, 0, 0),
+                Tile.at(48, 0, 0), Tile.at(16, 1, 0), Tile.at(64, 0, 0)},
+            new int[][]{{}, {0}, {1}, {2}, {}, {4}});
+        var coverage = reads.snapshot(2, topology).coverage();
         coverage.revoke(DirtyRegions.empty().block(1000, 0, 0));
         assertFalse(coverage.validAt(0, 0, 0));
         assertFalse(coverage.validAt(16, 0, 0));
         assertFalse(coverage.validAt(32, 0, 0));
         assertTrue(coverage.validAt(48, 0, 0), "two Jacobi orders cannot reach a third donor hop");
+        assertTrue(coverage.validAt(64, 0, 0), "independent groups that share a tile cannot bridge donor paths");
     }
 
     @Test void skyHeightsAndEmptyEmitterBinsAreDependencies() {

@@ -164,6 +164,9 @@ public final class CoarseField {
     private Scene scene;
     private final CoarseDependencies dependencies;
     private CoarseDependencies.Snapshot dependencySnapshot;
+    private CoarseDependencies.Topology dependencyTopology;
+    private CoarseDependencies.Tile[] dependencyTiles;
+    private int[][] dependencyDonors;
     private Sun sun;
     private List<HeldLight> held;
     private final Map<Key, Patch> patches = new HashMap<>();
@@ -356,7 +359,6 @@ public final class CoarseField {
             MemberState hit = find(ray.x, ray.y, ray.z, ray.normal);
             if (hit != null) {
                 group.hits[linkSample] = hit.id;
-                dependencies.donor(hit.x, hit.y, hit.z);
                 // Material is the actual hit voxel, never the patch representative.
                 group.materials[linkSample] = result;
             }
@@ -467,7 +469,13 @@ public final class CoarseField {
         if (budgetNs < 0) throw new IllegalArgumentException("negative snapshot budget");
         if (snapshot != null) return true;
         long start = clock.getAsLong();
-        if (snapshotSamples == null) snapshotSamples = new ArrayList<>(groups.size());
+        if (snapshotSamples == null) {
+            snapshotSamples = new ArrayList<>(groups.size());
+            if (dependencyTopology == null) {
+                dependencyTiles = new CoarseDependencies.Tile[groups.size()];
+                dependencyDonors = new int[groups.size()][];
+            }
+        }
         int finalOrder = (quality.finalSweep() - 1) * 3;
         while (snapshotCursor < groups.size()) {
             Group group = groups.get(snapshotCursor++);
@@ -479,6 +487,11 @@ public final class CoarseField {
                     spectrum(member.primary, 0), member.sunlit, member.emission));
             }
             var representative = group.representative;
+            if (dependencyTopology == null) {
+                int index = snapshotCursor - 1;
+                dependencyTiles[index] = CoarseDependencies.Tile.at(representative.x, representative.y, representative.z);
+                dependencyDonors[index] = donorGroups(group);
+            }
             Key key = group.patch.key;
             Spectrum higher = new Spectrum(Math.max(0, group.indirect[finalOrder] - group.indirect[0]),
                 Math.max(0, group.indirect[finalOrder + 1] - group.indirect[1]),
@@ -490,9 +503,27 @@ public final class CoarseField {
             if (clock.getAsLong() - start >= budgetNs) return false;
         }
         snapshot = new Snapshot(bounds, sun, quality, snapshotSamples, knownCells, unknownCells);
-        dependencySnapshot = dependencies.snapshot(quality.finalSweep());
+        if (dependencyTopology == null) {
+            dependencyTopology = new CoarseDependencies.Topology(dependencyTiles, dependencyDonors);
+            dependencyTiles = null;
+            dependencyDonors = null;
+        }
+        dependencySnapshot = dependencies.snapshot(quality.finalSweep(), dependencyTopology);
         snapshotSamples = null;
         return true;
+    }
+
+    private int[] donorGroups(Group group) {
+        int[] donors = new int[group.hits.length];
+        int count = 0;
+        for (int hit : group.hits) {
+            if (hit < 0) continue;
+            int donor = members.get(hit).group;
+            int at = 0;
+            while (at < count && donors[at] != donor) at++;
+            if (at == count) donors[count++] = donor;
+        }
+        return Arrays.copyOf(donors, count);
     }
 
     public CoarseDependencies.Snapshot dependencies() {
