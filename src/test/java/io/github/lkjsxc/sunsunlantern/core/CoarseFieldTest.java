@@ -346,6 +346,24 @@ final class CoarseFieldTest {
         assertEquals(15, sample(field, 0, 0, 0, 1).mask());
     }
 
+    @Test void lowSunLeavingTheCaptureSidewaysNeedsACertifiedOpenEdge() {
+        // 13 degrees above the horizon: the ray leaves the 64-block capture after 33 of its 56 blocks.
+        var low = new Sun(0.9686, 0.2254, 0.1051, 1);
+        var blocked = new World();
+        blocked.floor(0);
+        assertFalse(sample(solve(blocked, SMALL, low, Quality.FULL), 0, 0, 0, 1).sunlit());
+        var open = new World() {
+            @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
+                return !loaded.contains(nextX, y, nextZ) && openSky(x, y, z);
+            }
+        };
+        open.floor(0);
+        assertTrue(sample(solve(open, SMALL, low, Quality.FULL), 0, 0, 0, 1).sunlit());
+        // A roof over the last known cell is not an open edge.
+        for (int z = -4; z < 8; z++) open.set(31, 20, z, WHITE);
+        assertFalse(sample(solve(open, SMALL, low, Quality.FULL), 0, 0, 0, 1).sunlit());
+    }
+
     @Test void missingVoxelsCannotProvideSkyOrInventReceivers() {
         Scene unknown = new Scene() {
             @Override public int cell(int x, int y, int z) { return VoxelTransport.UNKNOWN; }

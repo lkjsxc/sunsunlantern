@@ -105,6 +105,13 @@ final class SunFootprint implements Scene {
         return open;
     }
 
+    /** The capture's own edge rule. The footprint is uniform there only if the
+     * neighbouring columns are known and as open as this one. */
+    @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
+        openSky(x, y, z);
+        return scene.openSkyEdge(x, y, z, nextX, nextZ);
+    }
+
     @Override public List<Emitter> emitters(int x, int y, int z) { return scene.emitters(x, y, z); }
 
     long bufferBytes() {
