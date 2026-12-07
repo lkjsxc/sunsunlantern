@@ -660,4 +660,84 @@ final class VoxelTransportTest {
         }
     }
 
+    @Test void boundedSkyExitSkipsAllLanesButAChangedDiagonalBlockerStillCastsItsShadow() {
+        boolean[] blocker = {false};
+        Scene scene = new Scene() {
+            public int cell(int x, int y, int z) {
+                if (blocker[0] && x == 1 && y == 4 && z == 1) return VoxelTransport.DIFFUSE | 0xffffff;
+                if (y >= 4) return VoxelTransport.UNKNOWN;
+                return y == 0 ? VoxelTransport.DIFFUSE | 0xffffff : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) {
+                return y > 0 && y < 4 && (!blocker[0] || x != 1 || z != 1);
+            }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        double length = Math.sqrt(1 + 2 * .15 * .15);
+        var light = new Sun(.15 / length, 1 / length, .15 / length, 1, 1, 1, 1, 0, 0, 0, 0);
+        var bounds = new Domain(0, 0, 0, 1);
+        for (Quality quality : Quality.values()) {
+            blocker[0] = false;
+            var field = new DiffuseField(scene, bounds, light, quality);
+            field.sunDetail(0, 0, 0, 0);
+            short[] open = finishImage(field, bounds, false);
+            assertEquals(1, field.sunDetailCandidates());
+            assertEquals(1, field.sunDetailCertified());
+            assertEquals(0, field.sunDetailRays(), "uniform UNKNOWN exits keep the lit center bit");
+            sameTransport(finishImage(new DiffuseField(scene, bounds, light, quality), bounds, false), open);
+
+            blocker[0] = true;
+            field.restart(scene, light, DirtyRegions.all());
+            field.sunDetail(0, 0, 0, 1);
+            short[] blocked = finishImage(field, bounds, true);
+            assertEquals(8, field.sunDetailRays(), "one known diagonal neighbour defeats the certificate");
+            assertEquals(255, detailWord(blocked, bounds, 0, 0, 0, 1) & SunDetail.MASK,
+                "only the upper-right lane reaches the diagonal blocker");
+            sameTransport(finishImage(new DiffuseField(scene, bounds, light, quality), bounds, false), blocked);
+
+            blocker[0] = false;
+            field.restart(scene, light, DirtyRegions.all());
+            field.sunDetail(0, 0, 0, 2);
+            short[] restored = finishImage(field, bounds, false);
+            assertEquals(8, field.sunDetailRays(), "the newly uniform exit adds no lane rays");
+            assertEquals(2, field.sunDetailCertified());
+            assertEquals(0, detailWord(restored, bounds, 0, 0, 0, 1));
+            sameTransport(open, restored);
+        }
+    }
+
+    @Test void unknownCertificatesRequireAllEightNeighboursOnEveryFacePlane() {
+        int[] known = {99, 99, 99, VoxelTransport.AIR};
+        Scene scene = new Scene() {
+            public int cell(int x, int y, int z) {
+                return x == known[0] && y == known[1] && z == known[2] ? known[3] : VoxelTransport.UNKNOWN;
+            }
+            public boolean openSky(int x, int y, int z) { return false; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        int[][] tangentU = {{1, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+        int[][] tangentV = {{0, 0, 1}, {0, 1, 0}, {0, 0, 1}};
+        var footprint = new SunFootprint();
+        for (int normal = 0; normal < 6; normal++) {
+            for (int u = -1; u <= 1; u++) for (int v = -1; v <= 1; v++) {
+                if (u == 0 && v == 0) continue;
+                for (int material : new int[]{VoxelTransport.AIR, VoxelTransport.BLOCKER, VoxelTransport.DIFFUSE | 0xffffff}) {
+                    known[0] = known[1] = known[2] = 99;
+                    footprint.bind(scene, false);
+                    footprint.begin(scene, normal);
+                    assertEquals(VoxelTransport.UNKNOWN, footprint.cell(0, 0, 0));
+                    assertTrue(footprint.uniform);
+                    for (int axis = 0; axis < 3; axis++) {
+                        known[axis] = u * tangentU[normal / 2][axis] + v * tangentV[normal / 2][axis];
+                    }
+                    known[3] = material;
+                    footprint.bind(scene, false);
+                    footprint.begin(scene, normal);
+                    assertEquals(VoxelTransport.UNKNOWN, footprint.cell(0, 0, 0));
+                    assertFalse(footprint.uniform, "mixed UNKNOWN footprint " + normal + "/" + u + "," + v);
+                }
+            }
+        }
+    }
+
 }

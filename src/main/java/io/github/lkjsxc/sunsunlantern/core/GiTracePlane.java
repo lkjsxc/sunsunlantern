@@ -4,6 +4,8 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
+import java.util.Arrays;
+import java.util.Objects;
 
 /** The upward face of one world-space plane in the submitted radiance and validity textures. */
 public final class GiTracePlane {
@@ -21,6 +23,8 @@ public final class GiTracePlane {
         }
     }
 
+    private record DetailArea(int x, int z, SunDetail.Area area) {}
+
     private record Neighbor(float y, float weight) {
         static final Neighbor NONE = new Neighbor(0, 0);
     }
@@ -31,9 +35,15 @@ public final class GiTracePlane {
     private final int size, worldY;
     private final Sun[] detailSuns = new Sun[SunDetail.KEYS];
     private final SunDetail.Region[] detailRegions = new SunDetail.Region[SunDetail.KEYS];
+    private final DetailArea[][] detailAreas;
 
     public void detailSuns(Sun[] suns) { System.arraycopy(suns, 0, detailSuns, 0, detailSuns.length); }
-    public void detailRegions(SunDetail.Region[] regions) { System.arraycopy(regions, 0, detailRegions, 0, detailRegions.length); }
+    public void detailRegions(SunDetail.Region[] regions) {
+        for (int key = 0; key < detailRegions.length; key++) {
+            if (!Objects.equals(detailRegions[key], regions[key])) Arrays.fill(detailAreas[key], null);
+            detailRegions[key] = regions[key];
+        }
+    }
 
     public void sunRelease(float[] tags, float[] weights) {
         System.arraycopy(tags, 0, sunTags, 0, sunTags.length);
@@ -57,6 +67,7 @@ public final class GiTracePlane {
         this.worldY = worldY;
         validity = new byte[size * size];
         faces = new short[size * size * FACE_WORDS];
+        detailAreas = new DetailArea[SunDetail.KEYS][size * size];
     }
 
     public boolean includesRow(int atlasRow) {
@@ -90,7 +101,7 @@ public final class GiTracePlane {
         return (int) channel(slot(x, z) * FACE_WORDS + (previous ? 15 : 11));
     }
 
-    /** Face-average taper and signed mask-weighted area term, before beam RGB and temporal weights. */
+    /** Diagnostic face-average lookup weight; it does not scale the binary correction. */
     public float detailFade(int x, int z, boolean previous) {
         int word = detailWord(x, z, previous);
         return word == 0 ? 0 : SunDetail.fadeMean(detailRegions[SunDetail.key(word)], x, worldY, z, 1);
@@ -98,7 +109,18 @@ public final class GiTracePlane {
 
     public float detailMeanDifference(int x, int z, boolean previous) {
         int word = detailWord(x, z, previous);
-        return SunDetail.meanDifference(word, detailRegions[SunDetail.key(word)], x, worldY, z, 1);
+        return detailDifference(word, x, z);
+    }
+
+    private float detailDifference(int word, int x, int z) {
+        if (word == 0) return 0;
+        int key = SunDetail.key(word), slot = slot(x, z);
+        var cached = detailAreas[key][slot];
+        if (cached == null || cached.x() != x || cached.z() != z) {
+            cached = new DetailArea(x, z, SunDetail.area(detailRegions[key], x, worldY, z, 1));
+            detailAreas[key][slot] = cached;
+        }
+        return cached.area().difference(word);
     }
 
     private float detailMean(int at, int center, int x, int z) {
@@ -113,7 +135,7 @@ public final class GiTracePlane {
             g = Math.min(g, channel(center + 1));
             b = Math.min(b, channel(center + 2));
         }
-        return SunDetail.meanDifference(word, detailRegions[SunDetail.key(word)], x, worldY, z, 1) * luminance(r, g, b);
+        return detailDifference(word, x, z) * luminance(r, g, b);
     }
 
     public void mask(ByteBuffer fullMask) {
@@ -219,7 +241,7 @@ public final class GiTracePlane {
             localMean = mean(domain, x, z, faces[at + 3], local, phase, false);
         }
         // The center sample and both bounce layers remain exactly the transport values.
-        // Each of nine nearest subcells has area 1/9, independently of base-field filtering.
+        // Binary lookup areas are exact inside the cube and midpoint quadrature in its band.
         float afterDetail = detailMean(at + 11, at, x, z);
         targetMean += afterDetail;
         localMean += (oldLight * detailMean(at + 15, at + HISTORY, x, z) + w * afterDetail) / normalization;

@@ -448,7 +448,10 @@ Chebyshev cube around the camera block captured at ticket issue: radius 8 in Fas
 56-block conservative ray, and yields before another ray. The old center ray is
 bit 4. A cached footprint certificate skips the other eight rays when translating
 the center cannot change visibility. Geometry changes invalidate that certificate;
-a range-limit tie on the normal slab cannot use it. Partial, inset, medium and
+a range-limit tie on the normal slab cannot use it. A terminal unknown cell keeps
+the certificate only when all eight in-plane neighbors are also unknown. Each lane
+then either reaches sky or copies the lit center bit without hitting a full cube.
+Mixed known/unknown footprints still trace their lanes. Partial, inset, medium and
 uncertified unknown blockers copy the center result. An unsupported blocked center
 has no detail. Certified exits to open sky retain the existing ray's sky result.
 
@@ -465,9 +468,12 @@ Regions in 192 uniform bytes, separate from the four release-clock groups. Each
 48-byte std140 entry contains direction/power, beam RGB, and a camera-block-center
 anchor plus the outer cutoff. World anchors are rebased against the current domain
 only for upload. A fragment selects its nearest subcell using
-world Y/Z for X faces, X/Z for Y faces, and X/Y for Z faces. After baseline spatial
-filtering it adds (selected bit minus center bit) times that retained Sun's
-unshadowed face beam, bounded and tapered as below. Crossed plants use the supporting upward face and world X/Z;
+world Y/Z for X faces, X/Z for Y faces, and X/Y for Z faces, with the lookup pulled
+toward the center in the outer band as below. After baseline spatial filtering it
+adds (selected bit minus center bit) times that retained Sun's unshadowed face beam.
+A zero word returns before reading any retained Sun, and each endpoint loads its
+Sun/Region once. Bounce and sky inspections and zero-coverage color fragments skip
+detail evaluation. Crossed plants use the supporting upward face and world X/Z;
 inset tops use the same indexing, with no detail word on an inset-only receiver.
 Direct and source inspections include this correction; bounce inspections do not.
 Pending, absent, revoked, coarse and far-LOD routes keep their existing early exits.
@@ -482,15 +488,17 @@ endpoint's available surface light before blending, so a negative old endpoint
 cannot cancel a positive new one. Lit-center full faces are unfiltered; any inset
 height adjustment is applied before the cap.
 
-The last two blocks of each cube continuously taper this bounded correction toward
-the original whole-face light. The weight is clamp((radius + 0.5 - distance) / 2,
-0, 1), where distance is the fragment's Chebyshev distance from the ticket camera
-block center. Thus a camera block at Z=14 with Fast radius 8 has weights 0, 0.5 and
-1 at world Z=6, 7 and 8 when Z is the limiting axis. Interior subcells remain
-binary at rest; the outer band intentionally contains intermediate values.
-Fast and Full use the same rule. Bound first, then taper, then temporally blend.
+The last two blocks of each cube pull the lookup toward the face center. The
+weight remains clamp((radius + 0.5 - distance) / 2, 0, 1), where distance is the
+fragment's Chebyshev distance from the ticket camera block center. For each tangent,
+q = 0.5 + (fract(plane) - 0.5) * (1 + 2w) / 3 selects the nearest subcell. At w=1
+this is the original 3 × 3 mask. At w=0 every fragment uses the center bit and has
+zero correction. Between them the center subcell's boundary moves from 1/6 to
+1/2 block from the face center. The correction keeps full contrast; it does not
+crossfade the whole-face and subcell edges. Fast and Full use the same rule.
 Each endpoint retains its own Region; live camera movement cannot move an
 unreleased endpoint's boundary. Cube movement joins the ticket's existing release.
+Apply the per-channel subtraction cap and then temporally blend the two endpoints.
 
 A key identifies both Sun and Region, including camera moves under an unchanged
 Sun. It stays reserved while either drawable endpoint references it, even when
@@ -502,14 +510,24 @@ are counted. Expiring a previous source preserves a released current target's Su
 reference; discarding the receiver releases both. A mixed face with a black center
 still counts as potentially lit for reopening admission.
 
-`GiTracePlane` integrates the taper over each contributing subcell, rather than
-multiplying the mask average by a face-average weight. It applies the per-channel
-subtraction cap before this exact area correction; center and bounce samples
-remain unchanged. Trace frames snapshot Regions alongside Suns, and expose both
-the face-average taper and the signed mask-weighted area term for each endpoint. The trace captures each draw's four
-Suns and retirement patches, and records current/previous words, extra ray counts,
-core/history storage, and key-retirement counts. Final cache-memory accounting has
-its own duration column and is excluded from worker solve time. The matched game
+`GiTracePlane` measures the same binary lookup with fixed 96 × 96 midpoint
+quadrature on band faces. Interior and outside faces use exact mask or center
+areas. The nine-bin lookup histogram depends only on the retained Region and
+world face, so the trace reuses it across frames and Sun/mask changes. Region
+replacement and world-coordinate changes invalidate that entry. The trace applies
+the per-channel subtraction cap before the signed area term; center and bounce
+samples remain unchanged. Band means are numerical estimates, not exact area
+integrals. Trace frames snapshot Regions alongside Suns, and expose both the exact
+face-average lookup weight (a diagnostic, never an amplitude multiplier) and the
+signed binary area correction for each endpoint. The trace captures each draw's
+four Suns and retirement patches, and records current/previous words, extra ray
+counts, core/history storage, and key-retirement counts. Final cache-memory
+accounting has its own duration column and is excluded from worker solve time.
+
+Cost probes must model the section overlap of GiScene and ShadowVolume. For the
+registered standalone domain (-4,150,-4) and camera (8,164,8), loaded data spans
+x/z [-48,48) and y [128,208); all other cells are unknown and have no heightmap.
+An infinite-air scene misses the top-exit certification cost. The matched game
 replay, registered stills and mid-motion frames decide appearance and release cost;
 loader-independent tests alone do not establish those outcomes.
 

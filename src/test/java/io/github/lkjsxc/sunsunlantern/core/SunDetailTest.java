@@ -42,19 +42,62 @@ final class SunDetailTest {
         }
     }
 
-    @Test void maskAreaIntegratesEachSubcellInsteadOfMultiplyingTwoMeans() {
+    @Test void lookupMovesOneBinaryEdgeAndExpandsTheCenterWithoutAmplitudeFading() {
+        int right = SunDetail.word(292, 0);
+        for (float weight : new float[]{0, .125f, .25f, .5f, .75f, 1}) {
+            double edge = .5 + .5 / (1 + 2 * weight);
+            int crossings = 0;
+            float prior = 0;
+            for (int i = 0; i < 2048; i++) {
+                double u = (i + .5) / 2048;
+                float shown = SunDetail.difference(right, SunDetail.sample(u, .5, weight));
+                assertTrue(shown == 0 || shown == 1, "a settled endpoint never makes a gray wedge");
+                assertEquals(u >= edge ? 1 : 0, shown);
+                if (shown != prior) crossings++;
+                prior = shown;
+            }
+            assertEquals(weight == 0 ? 0 : 1, crossings, "one moving edge");
+        }
+        for (double u : new double[]{0, .1, .25, .5, .75, .9, 1}) {
+            for (double v : new double[]{0, .1, .25, .5, .75, .9, 1}) {
+                assertEquals(SunDetail.CENTER, SunDetail.sample(u, v, 0));
+                assertEquals(SunDetail.sample(u, v), SunDetail.sample(u, v, 1));
+            }
+        }
+        assertEquals(0, SunDetail.sample(.25 - 1e-6, .25 - 1e-6, .5f));
+        assertEquals(SunDetail.CENTER, SunDetail.sample(.25 + 1e-6, .75 - 1e-6, .5f));
+        assertEquals(8, SunDetail.sample(.75 + 1e-6, .75 + 1e-6, .5f));
+    }
+
+    @Test void movedLookupAreaMatchesAnalyticBandEdgesInsteadOfAnAmplitudeProduct() {
         var region = new Region(0, 0, 0, 8);
         int left = SunDetail.word(73, 0), right = SunDetail.word(292, 3);
         int centerColumn = SunDetail.word(146, 1);
-        assertEquals(5f / 36, SunDetail.meanDifference(left, region, 8, 0, 0, 1), 1e-7);
-        assertEquals(1f / 36, SunDetail.meanDifference(right, region, 8, 0, 0, 1), 1e-7);
-        assertEquals(-1f / 6, SunDetail.meanDifference(centerColumn, region, 8, 0, 0, 1), 1e-7);
-        assertNotEquals(SunDetail.meanDifference(right) * SunDetail.fadeMean(region, 8, 0, 0, 1),
-            SunDetail.meanDifference(right, region, 8, 0, 0, 1), 1e-4);
-        for (int word : new int[] {left, right, centerColumn}) {
+        double outerStrip = (5 - Math.sqrt(17)) / 4;
+        assertEquals(outerStrip, SunDetail.meanDifference(left, region, 8, 0, 0, 1), .0015);
+        assertEquals(0, SunDetail.meanDifference(right, region, 8, 0, 0, 1));
+        assertEquals(-outerStrip, SunDetail.meanDifference(centerColumn, region, 8, 0, 0, 1), .0015);
+        assertEquals(0, SunDetail.meanDifference(left, region, -8, 0, 0, 1));
+        assertEquals(outerStrip, SunDetail.meanDifference(right, region, -8, 0, 0, 1), .0015);
+        assertEquals((1 - Math.log(2)) / 2, SunDetail.meanDifference(right, region, 0, 0, 8, 1), .0015);
+        assertNotEquals(SunDetail.meanDifference(left) * SunDetail.fadeMean(region, 8, 0, 0, 1),
+            SunDetail.meanDifference(left, region, 8, 0, 0, 1), .01);
+        for (int word : new int[]{left, right, centerColumn}) {
             assertEquals(SunDetail.meanDifference(word),
-                SunDetail.meanDifference(word, region, 0, 0, 0, 1), 1e-7);
+                SunDetail.meanDifference(word, region, 0, 0, 0, 1));
             assertEquals(0, SunDetail.meanDifference(word, region, 9, 0, 0, 1));
+        }
+    }
+
+    @Test void constantNormalWeightHasAnExactExpandedCenterFootprintOnAllFaces() {
+        for (int radius : new int[]{8, 12}) {
+            var region = new Region(-17, 11, -31, radius);
+            for (int normal = 0; normal < 6; normal++) {
+                int[] block = face(region, normal, 0, 0, radius - (normal & 1));
+                int word = SunDetail.word(16, normal % SunDetail.KEYS);
+                assertEquals(.5f, fadeMean(region, block, normal));
+                assertEquals(-.75f, SunDetail.meanDifference(word, region, block[0], block[1], block[2], normal));
+            }
         }
     }
 
@@ -79,7 +122,7 @@ final class SunDetailTest {
         }
     }
 
-    @Test void exactAreaMatchesAnIndependentDensePointIntegral() {
+    @Test void bandQuadratureMatchesAnIndependentDenseBinaryLookupIntegral() {
         for (int radius : new int[] {8, 12}) {
             var region = new Region(-33, -49, -65, radius);
             int[][] offsets = {{radius - 1, radius - 1}, {radius, radius},
@@ -91,7 +134,7 @@ final class SunDetailTest {
                 assertEquals(numeric[0], fadeMean(region, block, normal), 4e-6,
                     "full face " + radius + "/" + normal + "/" + offset[0] + "," + offset[1]);
                 assertEquals(numeric[1], SunDetail.meanDifference(word, region, block[0], block[1], block[2], normal),
-                    4e-6, "mask face " + radius + "/" + normal + "/" + offset[0] + "," + offset[1]);
+                    .003, "mask face " + radius + "/" + normal + "/" + offset[0] + "," + offset[1]);
             }
         }
     }
@@ -110,7 +153,7 @@ final class SunDetailTest {
 
     /** Midpoint quadrature independently evaluates point distances, without area clipping. */
     private static double[] numeric(Region region, int[] block, int normal, int word) {
-        int steps = 192, axis = normal / 2, side = normal % 2;
+        int steps = 384, axis = normal / 2, side = normal % 2;
         double total = 0, correction = 0;
         for (int j = 0; j < steps; j++) for (int i = 0; i < steps; i++) {
             double u = (i + .5) / steps, v = (j + .5) / steps;
@@ -120,9 +163,13 @@ final class SunDetailTest {
             double distance = Math.max(Math.abs(x - (region.x() + .5)),
                 Math.max(Math.abs(y - (region.y() + .5)), Math.abs(z - (region.z() + .5))));
             double fade = Math.max(0, Math.min(1, (region.radius() + .5 - distance) * .5));
-            int bit = i * 3 / steps + 3 * (j * 3 / steps);
+            // Solve the moving boundary directly, independently of the q mapping.
+            double half = .5 / (1 + 2 * fade);
+            int iu = u < .5 - half ? 0 : u < .5 + half ? 1 : 2;
+            int iv = v < .5 - half ? 0 : v < .5 + half ? 1 : 2;
+            int bit = iu + 3 * iv;
             total += fade;
-            correction += ((word >>> bit & 1) - (word >>> 4 & 1)) * fade;
+            correction += (word >>> bit & 1) - (word >>> 4 & 1);
         }
         return new double[] {total / (steps * steps), correction / (steps * steps)};
     }

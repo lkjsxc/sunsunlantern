@@ -435,7 +435,7 @@ final class GiTracePlaneTest {
     }
 
 
-    @Test void currentAndPreviousTapersUseCapturedRegionsAcrossLiveCameraAndDomainMovement() {
+    @Test void currentAndPreviousLookupsUseCapturedRegionsAcrossLiveCameraAndDomainMovement() {
         var suns = new VoxelTransport.Sun[SunDetail.KEYS];
         suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
         suns[1] = new VoxelTransport.Sun(0, 1, 0, 1, 2, 2, 2);
@@ -449,14 +449,15 @@ final class GiTracePlaneTest {
         setDetail(-1, -1, SunDetail.word(292, 0), SunDetail.word(292, 1), 2);
         assertEquals(.25f, plane.detailFade(-1, -1, false), 1e-6);
         assertEquals(1, plane.detailFade(-1, -1, true), 1e-6);
-        assertEquals(1f / 12, plane.detailMeanDifference(-1, -1, false), 1e-6);
+        double targetArea = (1 - Math.log(2)) / 2;
+        assertEquals(targetArea, plane.detailMeanDifference(-1, -1, false), .0015);
         assertEquals(1f / 3, plane.detailMeanDifference(-1, -1, true), 1e-6);
         for (int code : new int[]{2, 129, 255}) {
             valid(-1, -1, code);
             var shown = at(-1, -1);
             float w = shown.transitionWeight();
-            assertEquals(2 + 1f / 12, shown.targetMeanY(), 1e-6);
-            assertEquals(2 + (1 - w) * 2f / 3 + w / 12, shown.localMeanY(), 1e-6);
+            assertEquals(2 + targetArea, shown.targetMeanY(), .0015);
+            assertEquals(2 + (1 - w) * 2f / 3 + w * targetArea, shown.localMeanY(), .0015);
             assertEquals(2, shown.localCenterY());
             var moved = plane.sample(domain, -1, -1, -.5, 0, 1.5, PHASE);
             assertEquals(shown.localMeanY(), moved.localMeanY(), "a live camera move cannot move old detail");
@@ -465,7 +466,7 @@ final class GiTracePlaneTest {
         }
     }
 
-    @Test void boundaryMeanWeightsIndividualSubcellsRatherThanTheWholeFaceAverage() {
+    @Test void boundaryMeanIntegratesMovedBinaryEdgesRatherThanScalingAnOldMask() {
         var suns = new VoxelTransport.Sun[SunDetail.KEYS];
         suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
         var regions = new SunDetail.Region[SunDetail.KEYS];
@@ -476,27 +477,64 @@ final class GiTracePlaneTest {
         valid(-1, -1, 255);
         for (int bits : new int[]{73, 292}) {
             setDetail(-1, -1, SunDetail.word(bits, 0), 0, 2);
-            float expected = bits == 73 ? 1f / 36 : 5f / 36;
+            double expected = bits == 73 ? 0 : (5 - Math.sqrt(17)) / 4;
             assertEquals(.25f, plane.detailFade(-1, -1, false), 1e-6);
-            assertEquals(expected, plane.detailMeanDifference(-1, -1, false), 1e-6);
-            assertEquals(2 + expected, at(-1, -1).meanY(), 1e-6);
+            assertEquals(expected, plane.detailMeanDifference(-1, -1, false), .0015);
+            assertEquals(2 + expected, at(-1, -1).meanY(), .0015);
         }
     }
 
-    @Test void boundaryTaperInterpolatesTheAlreadyNonnegativeDetailedEndpoint() {
-        var suns = new VoxelTransport.Sun[SunDetail.KEYS];
-        suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
+    @Test void boundaryLookupCapsEachEndpointBeforeTemporalBlend() {
+        for (boolean colored : new boolean[]{false, true}) {
+            var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+            suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, colored ? .5f : 1, colored ? .25f : 1);
+            suns[1] = new VoxelTransport.Sun(0, 1, 0, 1, colored ? .125f : 1, 1, colored ? .5f : 1);
+            var regions = new SunDetail.Region[SunDetail.KEYS];
+            regions[0] = new SunDetail.Region(-1, 7, -1, 8);
+            regions[1] = new SunDetail.Region(-1, 5, -1, 8);
+            plane.detailSuns(suns);
+            plane.detailRegions(regions);
+            upload(-1, -1, 3, .5f, .25f, 1);
+            setDetail(-1, -1, SunDetail.word(16, 0), SunDetail.word(16, 1), .5f);
+            assertEquals(.5f, plane.detailFade(-1, -1, false), 1e-6);
+            assertEquals(1, plane.detailFade(-1, -1, true));
+            // The target's center footprint expands to one quarter of the face.
+            // Outside it the full beam is subtracted, capped separately in RGB.
+            float after = .125f + (colored ? .75f * .25f * .0722f : 0);
+            float before = (.25f + (colored ? 8 * .125f * .2126f : 0)) / 9;
+            for (int code : new int[]{2, 129, 255}) {
+                valid(-1, -1, code);
+                var shown = at(-1, -1);
+                float weight = shown.transitionWeight();
+                assertEquals(after, shown.targetMeanY(), 1e-6);
+                assertEquals((1 - weight) * before + weight * after, shown.localMeanY(), 1e-6);
+                assertEquals((1 - weight) * .25f + weight * .5f, shown.localCenterY(), 1e-6);
+            }
+        }
+    }
+
+    @Test void cachedLookupAreasFollowRegionReplacementAndWorldCoordinateAliases() {
         var regions = new SunDetail.Region[SunDetail.KEYS];
-        regions[0] = new SunDetail.Region(-1, 7, -1, 8);
-        plane.detailSuns(suns);
+        regions[0] = new SunDetail.Region(7, -1, -1, 8);
         plane.detailRegions(regions);
-        upload(-1, -1, 3, .5f, .5f, 1);
-        valid(-1, -1, 255);
-        setDetail(-1, -1, SunDetail.word(16, 0), 0, .5f);
-        assertEquals(.5f, plane.detailFade(-1, -1, false), 1e-6);
-        assertEquals(.5f, at(-1, -1).centerY());
-        assertEquals((.5f + 8 * .25f) / 9, at(-1, -1).meanY(), 1e-6,
-            "bound the full-strength subtraction, then interpolate it toward the whole-face endpoint");
+        upload(-1, -1, 1, 2, 2, 1);
+        setDetail(-1, -1, SunDetail.word(292, 0), 0, 2);
+        double strip = (5 - Math.sqrt(17)) / 4;
+        assertEquals(strip, plane.detailMeanDifference(-1, -1, false), .0015);
+        assertEquals(1f / 3, plane.detailMeanDifference(-1 + SIZE, -1, false));
+        assertEquals(strip, plane.detailMeanDifference(-1, -1, false), .0015);
+        // A mask changes under the same Region without changing its lookup areas.
+        setDetail(-1, -1, SunDetail.word(73, 0), 0, 2);
+        assertEquals(0, plane.detailMeanDifference(-1, -1, false));
+        regions[0] = new SunDetail.Region(5, -1, -1, 8);
+        plane.detailRegions(regions);
+        assertEquals(1f / 3, plane.detailMeanDifference(-1, -1, false));
+        regions[0] = new SunDetail.Region(20, -1, -1, 8);
+        plane.detailRegions(regions);
+        assertEquals(0, plane.detailMeanDifference(-1, -1, false));
+        regions[0] = null;
+        plane.detailRegions(regions);
+        assertEquals(1f / 3, plane.detailMeanDifference(-1, -1, false));
     }
 
 }

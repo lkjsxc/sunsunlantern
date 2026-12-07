@@ -8,7 +8,8 @@ import static io.github.lkjsxc.sunsunlantern.core.VoxelTransport.*;
  * its result. At any ray parameter a translated point is in the same normal
  * slab and at most one cell away along either tangent. If every visited cell
  * has uniform optical occupancy on that footprint, all lanes see the same
- * sequence of air and blockers. Unknown exits always take the full sample path. */
+ * sequence of air and blockers. A uniformly unknown exit also certifies a lit
+ * center: each lane reaches sky or retains that center bit without a full-cube hit. */
 final class SunFootprint implements Scene {
     private Scene scene;
     private int axis;
@@ -44,12 +45,11 @@ final class SunFootprint implements Scene {
     @Override public int cell(int x, int y, int z) {
         int value = scene.cell(x, y, z);
         if (!uniform) return value;
-        if (value == UNKNOWN) uniform = false;
-        else uniform = uniformCell(x, y, z, value == AIR);
+        uniform = uniformCell(x, y, z, value);
         return value;
     }
 
-    private boolean uniformCell(int x, int y, int z, boolean air) {
+    private boolean uniformCell(int x, int y, int z, int material) {
         int sx = x >> 4, sy = y >> 4, sz = z >> 4;
         if (last == null || sx != lastX || sy != lastY || sz != lastZ) {
             int slot = ((sy & 3) << 4) | ((sz & 3) << 2) | (sx & 3);
@@ -68,32 +68,40 @@ final class SunFootprint implements Scene {
         int tested = 1 << (2 * axis), same = tested << 1;
         int bits = last.tests[at];
         if ((bits & tested) == 0) {
-            if (neighborsAgree(x, y, z, air, false)) bits |= same;
+            if (neighborsAgree(x, y, z, material)) bits |= same;
             bits |= tested;
             last.tests[at] = (byte) bits;
         }
         return (bits & same) != 0;
     }
 
-    private boolean neighborsAgree(int x, int y, int z, boolean value, boolean sky) {
+    private boolean neighborsAgree(int x, int y, int z, int material) {
         for (int u = -1; u <= 1; u++) for (int v = -1; v <= 1; v++) {
             if (u == 0 && v == 0) continue;
             int xx = x + (axis == 2 ? 0 : u);
             int yy = y + (axis == 0 ? 0 : axis == 1 ? v : u);
             int zz = z + (axis == 1 ? 0 : v);
-            if (sky) {
-                if (scene.cell(xx, yy, zz) == UNKNOWN || scene.openSky(xx, yy, zz) != value) return false;
-            } else {
-                int neighbor = scene.cell(xx, yy, zz);
-                if (neighbor == UNKNOWN || (neighbor == AIR) != value) return false;
-            }
+            int neighbor = scene.cell(xx, yy, zz);
+            // Unknown is its own optical class. A mixed capture boundary must
+            // still trace lanes; known solids may hide an off-center blocker.
+            if ((neighbor == UNKNOWN) != (material == UNKNOWN)
+                || (neighbor == AIR) != (material == AIR)) return false;
         }
         return true;
     }
 
     @Override public boolean openSky(int x, int y, int z) {
         boolean open = scene.openSky(x, y, z);
-        if (uniform) uniform = neighborsAgree(x, y, z, open, true);
+        if (uniform) for (int u = -1; u <= 1; u++) for (int v = -1; v <= 1; v++) {
+            if (u == 0 && v == 0) continue;
+            int xx = x + (axis == 2 ? 0 : u);
+            int yy = y + (axis == 0 ? 0 : axis == 1 ? v : u);
+            int zz = z + (axis == 1 ? 0 : v);
+            if (scene.cell(xx, yy, zz) == UNKNOWN || scene.openSky(xx, yy, zz) != open) {
+                uniform = false;
+                return open;
+            }
+        }
         return open;
     }
 
