@@ -576,6 +576,8 @@ count. Section granularity conservatively includes neighboring faces in the same
 section. Primary dependencies refresh on each source key; each completed endpoint
 retains its own immutable evidence.
 
+Capture comparison and held-source removal run before celestial admission, so
+a newly discovered hazard retires the upload before it can justify a new Sun.
 The existing R8 capture texture carries known/current-revoked/previous-revoked
 bits. Both endpoints are checked before lookup, and revoked known receivers stay
 black until a fresh solve replaces them. An endpoint keeps its revocation set when

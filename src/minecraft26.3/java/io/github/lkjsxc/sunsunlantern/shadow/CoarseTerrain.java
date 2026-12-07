@@ -167,12 +167,15 @@ public final class CoarseTerrain {
 
     /** Prepare a pinned celestial proposal before issuing it to near publication.
      * Ordinary near edits keep using the admitted Sun while coarse work catches up. */
-    static CelestialInput admit(ClientLevel level, Quality quality, Sun desired,
-                                int time, int rain, int thunder, double clock) {
+    static CelestialInput admit(ClientLevel level, ShadowVolume volume, BlockPos block, List<HeldLight> held,
+                                Quality quality, Sun desired, int time, int rain, int thunder, double clock) {
         if (world != level || requestedQuality != null && requestedQuality != quality) {
             clear(); world = level;
         }
         requestedQuality = quality; displayClock = clock;
+        // Reload comparison and held-source removal must retire stale uploads
+        // before one can justify admitting the next celestial generation.
+        if (!unavailable) capture(level, volume, block, held);
         Source before = SOURCES.admitted();
         var release = before == null ? null : RELEASES.get(before.generation());
         boolean predecessorSettled = current == null || before != null
@@ -200,6 +203,17 @@ public final class CoarseTerrain {
             }
         }
         return admittedInput;
+    }
+
+    private static void capture(ClientLevel level, ShadowVolume volume, BlockPos block, List<HeldLight> held) {
+        var before = captured;
+        captured = CAPTURE.update(level, volume, block,
+            Minecraft.getInstance().options.getEffectiveRenderDistance(), held);
+        var dirty = CAPTURE.takeRevocations();
+        if (before != null) dirty.addAll(CoarseDependencies.heldRemoval(before.heldLights(), captured.heldLights(),
+            current == null ? List.of() : current.work.scene.heldLights(),
+            previous == null ? List.of() : previous.work.scene.heldLights()));
+        revoke(dirty);
     }
 
     static void released(long generation, GiDisplayHistory.Release release) {
@@ -251,23 +265,13 @@ public final class CoarseTerrain {
         knownDirty = true;
     }
 
-    static void prepare(ClientLevel level, ShadowVolume volume, Vec3 camera, BlockPos block,
-                        Sun sun, long generation, Quality quality, List<HeldLight> held, double clock, Executor executor) {
-        if (sun == null) { end(); return; }
-        if (world != level || requestedQuality != null && requestedQuality != quality) {
-            clear(); world = level;
-        }
+    static void prepare(ClientLevel level, Vec3 camera, Sun sun, long generation,
+                        Quality quality, double clock, Executor executor) {
+        if (sun == null || captured == null || world != level || requestedQuality != quality) { end(); return; }
         prepared = true; frame = null; uploadedBytes = 0; published = false; eye = camera; viewSun = sun; viewGeneration = generation; requestedQuality = quality;
         requestedSource = SOURCES.proposal() == null ? SOURCES.admitted() : SOURCES.proposal();
         displayClock = clock;
-        var before = captured;
-        captured = CAPTURE.update(level, volume, block,
-            Minecraft.getInstance().options.getEffectiveRenderDistance(), held);
-        var dirty = CAPTURE.takeRevocations();
-        if (before != null) dirty.addAll(CoarseDependencies.heldRemoval(before.heldLights(), captured.heldLights(),
-            current == null ? List.of() : current.work.scene.heldLights(),
-            previous == null ? List.of() : previous.work.scene.heldLights()));
-        revoke(dirty);
+
         if (unavailable) { end(); return; }
         try { resources(); }
         catch (RuntimeException failure) {
