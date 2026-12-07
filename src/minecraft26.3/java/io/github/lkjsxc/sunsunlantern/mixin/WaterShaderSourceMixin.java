@@ -52,18 +52,22 @@ abstract class WaterShaderSourceMixin {
                     .replace(finalColor, """
                         float coverage;
                         vec3 normal;
+                        // Preserve the mesh orientation: lanternDiffuse returns the
+                        // ground normal for a crossed plant after finding its support.
+                        vec3 coarseNormal = normalize(cross(dFdx(lanternGiPosition), dFdy(lanternGiPosition)));
+                        if (dot(coarseNormal, lanternGiPosition) > 0.0) coarseNormal = -coarseNormal;
                         // Mesh RGB includes baked AO/directional shade (Sodium packs
                         // tint * AO). The local field already integrates visibility.
                         // Restore the independent pre-AO peak when the mesh supplies it.
-                        // The coarse path still consumes the original baked mesh colour.
+                        // Both transport resolutions use this same authored material.
                         float tintPeak = max(lanternMaterialTint.r, max(lanternMaterialTint.g, lanternMaterialTint.b));
                         vec3 localTint = tintPeak > 0.0 ? (lanternMaterialTint / tintPeak) * lanternAuthoredPeak : vec3(0.0);
                         vec3 gi = lanternDiffuse(lanternAlbedo.rgb * localTint, coverage, normal);
                         if (GiOptions.y == 0) {
                             vec3 radiance = gi;
                             if (coverage < 1.0) {
-                                vec3 coarse = lanternCoarseLinear(lanternAlbedo.rgb * lanternMaterialTint,
-                                    color.rgb, normal, lanternBlockSky, GiPrimary, GiBeam.rgb, GiSkyLight);
+                                vec3 coarse = lanternCoarseLinear(lanternAlbedo.rgb * localTint,
+                                    color.rgb, coarseNormal, lanternBlockSky, lanternGiPosition);
                                 radiance = mix(coarse, gi, coverage);
                             }
                             // One mapping to the existing RGBA8_UNORM target. Native fog remains
@@ -77,7 +81,15 @@ abstract class WaterShaderSourceMixin {
                         } else if (GiOptions.y == 6) {
                             fragColor = calculateFinalColor(vec4(0, 0, 0, color.a));
                         } else {
-                            fragColor = vec4(gi, color.a);
+                            vec3 distanceToEye = abs(lanternGiPosition);
+                            vec3 inDomain = GiCameraInDomain.xyz + lanternGiPosition;
+                            bool coarseInspection = max(distanceToEye.x, max(distanceToEye.y, distanceToEye.z))
+                                > float(GiOptions.x) * LANTERN_FULL_RADIUS
+                                || any(lessThan(inDomain, vec3(0.0)))
+                                || any(greaterThanEqual(inDomain, vec3(float(GiOptions.x))));
+                            vec3 inspected = coarseInspection ? lanternCoarseInspect(
+                                lanternAlbedo.rgb * localTint, coarseNormal, lanternGiPosition, GiOptions.y) : gi;
+                            fragColor = vec4(inspected, color.a);
                         }"""));
             }
             return;

@@ -1,0 +1,165 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import java.nio.ByteBuffer;
+import java.util.Iterator;
+import java.util.List;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+
+/** Immutable sparse world-face atlas. Exact addresses keep thin-wall sides separate. */
+public final class CoarseAtlas {
+    public static final int WIDTH = 512, LAYERS = 5, MAX_PROBES = 32;
+    public static final int ROW_BYTES = WIDTH * (16 + LAYERS * 8);
+    // Matches coarse_diffuse.glsl. An empty slot still has a zero fourth component.
+    private static final int FACE_MASK = 7, EMISSIVE = 8;
+    public record Face(int x, int y, int z, int normal, float[] primary,
+                       float[] first, float[] higher, float sky, boolean sunlit,
+                       int emission, boolean inset) {}
+    private final int[][] keys;
+    private final short[][] light;
+    private final int mask, faces, probes;
+
+    public CoarseAtlas(List<Face> entries) { this(finish(new Builder(entries))); }
+    private CoarseAtlas(CoarseAtlas source) {
+        keys = source.keys; light = source.light; mask = source.mask;
+        faces = source.faces; probes = source.probes;
+    }
+    private CoarseAtlas(Builder source) {
+        keys = source.keys; light = source.light; mask = source.capacity - 1;
+        faces = source.faces; probes = source.maximum;
+    }
+    private static CoarseAtlas finish(Builder builder) {
+        while (!builder.complete()) builder.advance(Long.MAX_VALUE);
+        return builder.result();
+    }
+
+    /** Allocates one row or encodes one face between deadline checks; rehashing
+     * also yields, so completion encoding cannot monopolize the near worker. */
+    public static final class Builder {
+        private final Supplier<Iterator<Face>> source;
+        private final int faces;
+        private int[][] keys;
+        private short[][] light;
+        private int capacity, row, maximum;
+        private Iterator<Face> iterator;
+        private CoarseAtlas result;
+        public Builder(List<Face> entries) { this(entries.size(), entries::iterator); }
+        private Builder(int faces, Supplier<Iterator<Face>> source) {
+            this.source = source; this.faces = faces;
+            int capacity = WIDTH;
+            while (capacity < (long) faces * 2) capacity = Math.multiplyExact(capacity, 2);
+            reset(capacity);
+        }
+        public Builder(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene, int faces) {
+            this(faces, () -> new Iterator<>() {
+                private final Iterator<CoarseField.Sample> samples = snapshot.samples().iterator();
+                private Iterator<CoarseField.Member> members = List.<CoarseField.Member>of().iterator();
+                private CoarseField.Sample sample;
+                private float[] first, higher;
+                @Override public boolean hasNext() {
+                    while (!members.hasNext() && samples.hasNext()) {
+                        sample = samples.next(); members = sample.members().iterator();
+                        first = rgb(sample.firstBounce()); higher = rgb(sample.higherBounce());
+                    }
+                    return members.hasNext();
+                }
+                @Override public Face next() {
+                    if (!hasNext()) throw new java.util.NoSuchElementException();
+                    var m = members.next();
+                    return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
+                        sample.skyClass(), m.sunlit(), m.emission(),
+                        scene.cell(m.x(), m.y(), m.z()) == VoxelTransport.INSET_TOP);
+                }
+            });
+        }
+        private static float[] rgb(VoxelTransport.Spectrum c) { return new float[]{c.r(), c.g(), c.b()}; }
+        private void reset(int capacity) {
+            this.capacity = capacity; row = maximum = 0;
+            keys = new int[capacity / WIDTH][]; light = new short[capacity / WIDTH][];
+            iterator = source.get();
+        }
+        public void advance(long budgetNs) { advance(budgetNs, System::nanoTime); }
+        void advance(long budgetNs, LongSupplier clock) {
+            if (budgetNs < 0) throw new IllegalArgumentException("negative atlas budget");
+            long start = clock.getAsLong();
+            while (result == null) {
+                if (row < keys.length) {
+                    keys[row] = new int[WIDTH * 4]; light[row] = new short[WIDTH * LAYERS * 4]; row++;
+                } else if (iterator.hasNext()) {
+                    Face face = iterator.next();
+                    if (face.normal < 0 || face.normal >= 6) throw new IllegalArgumentException("face normal");
+                    int slot = hash(face.x, face.y, face.z, face.normal) & (capacity - 1), probes = 1;
+                    while (key(slot, 3) != 0) {
+                        if (key(slot, 0) == face.x && key(slot, 1) == face.y && key(slot, 2) == face.z
+                            && (key(slot, 3) & FACE_MASK) == face.normal + 1)
+                            throw new IllegalArgumentException("duplicate world face");
+                        if (++probes > MAX_PROBES) break;
+                        slot = (slot + 1) & (capacity - 1);
+                    }
+                    if (probes > MAX_PROBES) reset(Math.multiplyExact(capacity, 2));
+                    else { encode(slot, face); maximum = Math.max(maximum, probes); }
+                } else result = new CoarseAtlas(this);
+                if (clock.getAsLong() - start >= budgetNs) return;
+            }
+        }
+        private int key(int slot, int channel) { return keys[slot / WIDTH][slot % WIDTH * 4 + channel]; }
+        private void encode(int slot, Face face) {
+            int[] key = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
+            key[at] = face.x; key[at + 1] = face.y; key[at + 2] = face.z; key[at + 3] = face.normal + 1;
+            if ((face.emission & 15) != 0) key[at + 3] |= EMISSIVE;
+            short[] values = light[slot / WIDTH]; int to = slot % WIDTH * LAYERS * 4;
+            for (int c = 0; c < 3; c++) {
+                float direct = face.primary[c], first = face.first[c], higher = face.higher[c];
+                values[to + c] = Float.floatToFloat16(direct + first + higher);
+                values[to + 4 + c] = Float.floatToFloat16(direct);
+                values[to + 8 + c] = Float.floatToFloat16(first);
+                values[to + 12 + c] = Float.floatToFloat16(higher);
+                values[to + 16 + c] = Float.floatToFloat16((face.emission & 15) / 15.0f
+                    * VoxelTransport.emitterTint(face.emission >>> 4, c));
+            }
+            values[to + 3] = Float.floatToFloat16((face.sunlit ? 3 : 1) + face.sky);
+            values[to + 7] = Float.floatToFloat16(1);
+            if (face.inset) values[to + 19] = Float.floatToFloat16(1);
+        }
+        public boolean complete() { return result != null; }
+        public CoarseAtlas result() {
+            if (result == null) throw new IllegalStateException("atlas still encoding");
+            return result;
+        }
+    }
+
+    /** Must match the shader's unsigned wrap and logical shift. */
+    public static int hash(int x, int y, int z, int normal) {
+        int h = x * 73856093 ^ y * 19349663 ^ z * 83492791 ^ (normal + 1) * 1640531513;
+        return h ^ h >>> 16;
+    }
+    public int slot(int x, int y, int z, int normal) {
+        int slot = hash(x, y, z, normal) & mask;
+        for (int probe = 0; probe < MAX_PROBES; probe++) {
+            int[] row = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
+            if (row[at + 3] == 0) return -1;
+            if (row[at] == x && row[at + 1] == y && row[at + 2] == z
+                && (row[at + 3] & FACE_MASK) == normal + 1) return slot;
+            slot = (slot + 1) & mask;
+        }
+        return -1;
+    }
+    public float component(int slot, int layer, int channel) {
+        return Float.float16ToFloat(light[slot / WIDTH][(slot % WIDTH * LAYERS + layer) * 4 + channel]);
+    }
+    public int mask() { return mask; }
+    public int height() { return keys.length; }
+    public int faces() { return faces; }
+    public int maximumProbes() { return probes; }
+    public long bufferBytes() { return (long) keys.length * ROW_BYTES; }
+    public void keys(ByteBuffer target, int row, int rows) {
+        var integers = target.asIntBuffer();
+        for (int i = row; i < row + rows; i++) integers.put(keys[i]);
+        target.limit(rows * WIDTH * 16);
+    }
+    public void light(ByteBuffer target, int row, int rows) {
+        var shorts = target.asShortBuffer();
+        for (int i = row; i < row + rows; i++) shorts.put(light[i]);
+        target.limit(rows * WIDTH * LAYERS * 8);
+    }
+}

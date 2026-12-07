@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'io.github.lkjsxc'
-version = '0.1.0-alpha.29'
+version = '0.1.0-alpha.30'
 
 def minecraftVersion = providers.gradleProperty('minecraftVersion').orElse('26.3').get()
 def fabricByMinecraft = [
@@ -17,6 +17,7 @@ if (fabric == null) {
 if (minecraftVersion == '26.3') {
     sourceSets.main.java.srcDir('src/minecraft26.3/java')
     sourceSets.main.resources.srcDir('src/minecraft26.3/resources')
+    sourceSets.test.java.srcDir('src/minecraft26.3Test/java')
 }
 base {
     archivesName = "sunsunlantern-mc${minecraftVersion}"

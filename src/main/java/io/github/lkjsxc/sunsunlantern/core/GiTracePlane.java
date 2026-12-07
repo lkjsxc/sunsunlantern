@@ -1,8 +1,11 @@
 package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
+import java.util.Arrays;
+import java.util.Objects;
 
 /** The upward face of one world-space plane in the submitted radiance and validity textures. */
 public final class GiTracePlane {
@@ -20,6 +23,8 @@ public final class GiTracePlane {
         }
     }
 
+    private record DetailArea(int x, int z, SunDetail.Area area) {}
+
     private record Neighbor(float y, float weight) {
         static final Neighbor NONE = new Neighbor(0, 0);
     }
@@ -28,6 +33,21 @@ public final class GiTracePlane {
     private static final int FACE_WORDS = HISTORY + 4;
     private final float[] sunTags = new float[GiDisplayHistory.SUN_GROUPS], sunWeights = sunTags.clone();
     private final int size, worldY;
+    private FarOptics.CollarFrame collar;
+
+    /** The exact immutable collar snapshot uploaded for this draw. */
+    public void collar(FarOptics.CollarFrame frame) { collar = frame; }
+    private final Sun[] detailSuns = new Sun[SunDetail.KEYS];
+    private final SunDetail.Region[] detailRegions = new SunDetail.Region[SunDetail.KEYS];
+    private final DetailArea[][] detailAreas;
+
+    public void detailSuns(Sun[] suns) { System.arraycopy(suns, 0, detailSuns, 0, detailSuns.length); }
+    public void detailRegions(SunDetail.Region[] regions) {
+        for (int key = 0; key < detailRegions.length; key++) {
+            if (!Objects.equals(detailRegions[key], regions[key])) Arrays.fill(detailAreas[key], null);
+            detailRegions[key] = regions[key];
+        }
+    }
 
     public void sunRelease(float[] tags, float[] weights) {
         System.arraycopy(tags, 0, sunTags, 0, sunTags.length);
@@ -51,6 +71,7 @@ public final class GiTracePlane {
         this.worldY = worldY;
         validity = new byte[size * size];
         faces = new short[size * size * FACE_WORDS];
+        detailAreas = new DetailArea[SunDetail.KEYS][size * size];
     }
 
     public boolean includesRow(int atlasRow) {
@@ -71,6 +92,54 @@ public final class GiTracePlane {
     public void radiance(short[] upward, int atlasX, int atlasRow) {
         int offset = (atlasRow % size * size + atlasX) * FACE_WORDS;
         System.arraycopy(upward, 0, faces, offset, upward.length);
+    }
+
+    /** Two-texel retirement patch, submitted before replacing a retained Sun uniform. */
+    public void detailPatch(int face, short[] layers) {
+        if (face % 6 != 1) return;
+        int slot = face / 6, row = slot / size;
+        if (includesRow(row)) System.arraycopy(layers, 0, faces, (row % size * size + slot % size) * FACE_WORDS + 8, 8);
+    }
+
+    public int detailWord(int x, int z, boolean previous) {
+        return (int) channel(slot(x, z) * FACE_WORDS + (previous ? 15 : 11));
+    }
+
+    /** Diagnostic face-average lookup weight; it does not scale the binary correction. */
+    public float detailFade(int x, int z, boolean previous) {
+        int word = detailWord(x, z, previous);
+        return word == 0 ? 0 : SunDetail.fadeMean(detailRegions[SunDetail.key(word)], x, worldY, z, 1);
+    }
+
+    public float detailMeanDifference(int x, int z, boolean previous) {
+        int word = detailWord(x, z, previous);
+        return detailDifference(word, x, z);
+    }
+
+    private float detailDifference(int word, int x, int z) {
+        if (word == 0) return 0;
+        int key = SunDetail.key(word), slot = slot(x, z);
+        var cached = detailAreas[key][slot];
+        if (cached == null || cached.x() != x || cached.z() != z) {
+            cached = new DetailArea(x, z, SunDetail.area(detailRegions[key], x, worldY, z, 1));
+            detailAreas[key][slot] = cached;
+        }
+        return cached.area().difference(word);
+    }
+
+    private float detailMean(int at, int center, int x, int z) {
+        int word = (int) channel(at);
+        if (word == 0) return 0;
+        Sun source = detailSuns[SunDetail.key(word)];
+        float r = SunDetail.beam(source, 1, 0), g = SunDetail.beam(source, 1, 1), b = SunDetail.beam(source, 1, 2);
+        if (SunDetail.center(word) != 0) {
+            // Lit-center faces are unfiltered. A snapped mask on reconstructed RGB
+            // may request more beam than remains; floor each dark subcell per channel.
+            r = Math.min(r, channel(center));
+            g = Math.min(g, channel(center + 1));
+            b = Math.min(b, channel(center + 2));
+        }
+        return detailDifference(word, x, z) * luminance(r, g, b);
     }
 
     public void mask(ByteBuffer fullMask) {
@@ -175,12 +244,18 @@ public final class GiTracePlane {
         } else {
             localMean = mean(domain, x, z, faces[at + 3], local, phase, false);
         }
+        // The center sample and both bounce layers remain exactly the transport values.
+        // Binary lookup areas are exact inside the cube and midpoint quadrature in its band.
+        float afterDetail = detailMean(at + 11, at, x, z);
+        targetMean += afterDetail;
+        localMean += (oldLight * detailMean(at + 15, at + HISTORY, x, z) + w * afterDetail) / normalization;
         float bounce1 = luminance(at + 8), bounce2 = luminance(at + 12);
         double lx = x + 0.5 - domain.x(), ly = worldY + 1.0 - domain.y(), lz = z + 0.5 - domain.z();
         double edge = Math.min(Math.min(lx, size - lx), Math.min(Math.min(ly, size - ly), Math.min(lz, size - lz)));
         double radius = Math.max(Math.max(Math.abs(x + 0.5 - cameraX), Math.abs(worldY + 1.0 - cameraY)),
             Math.abs(z + 0.5 - cameraZ));
-        double spatialCoverage = FarOptics.coverage(size, edge, radius);
+        double spatialCoverage = collar == null ? FarOptics.coverage(size, edge, radius)
+            : collar.coverage(x + 0.5, worldY + 1.0, z + 0.5) * FarOptics.cameraCoverage(size, radius);
         return new Sample(State.valid, k * r, k * g, k * b, k * local, k * localMean, bounce1, bounce2,
             k * spatialCoverage, target, targetMean, local, localMean, k, w,
             (float) (spatialCoverage * w * (bounce1 + bounce2)));

@@ -438,17 +438,181 @@ parameters and independently samples whole diffuse paths. Its command-line
 entry point emits component RGB, convergence and the alpha.24 skylight and
 chroma encodings for the fixture.
 
+### Near-field directional visibility detail
+
+The transport center remains one sample per face. Full diffuse receivers facing the
+primary beam also carry a shading-only 3 × 3 binary visibility mask within a
+Chebyshev cube around the camera block captured at ticket issue: radius 8 in Fast,
+12 in Full, clipped to the domain. Each additional lane starts at a subcell center
+(one third of a block from the center along either tangent), uses the same
+56-block conservative ray, and yields before another ray. The old center ray is
+bit 4. A cached footprint certificate skips the other eight rays when translating
+the center cannot change visibility. Geometry changes invalidate that certificate;
+a range-limit tie on the normal slab cannot use it. A terminal unknown cell keeps
+the certificate only when all eight in-plane neighbors are also unknown. Each lane
+then either reaches sky or copies the lit center bit without hitting a full cube.
+Mixed known/unknown footprints still trace their lanes. Partial, inset, medium and
+uncertified unknown blockers copy the center result. An unsupported blocked center
+has no detail. Certified exits to open sky retain the existing ray's sky result.
+
+These directional rays retrace on every ticket, like the original primary ray.
+They do not attach the shorter 12/18-block donor dependency recorder. Neither
+mask bits nor their Sun index affect primary RGB, visibility class, donor links,
+first bounce, or higher bounce. The first-bounce texel's unused alpha holds nine
+bits and a two-bit Sun index; only mixed masks are stored, and zero means no detail.
+All words are integers below 2048, exactly representable in RGBA16F. The atlas
+keeps its six texels per face and its existing dimensions.
+
+The renderer retains four immutable transport Suns and their ticket camera/radius
+Regions in 192 uniform bytes, separate from the four release-clock groups. Each
+48-byte std140 entry contains direction/power, beam RGB, and a camera-block-center
+anchor plus the outer cutoff. World anchors are rebased against the current domain
+only for upload. A fragment selects its nearest subcell using
+world Y/Z for X faces, X/Z for Y faces, and X/Y for Z faces, with the lookup pulled
+toward the center in the outer band as below. After baseline spatial filtering it
+adds (selected bit minus center bit) times that retained Sun's unshadowed face beam.
+A zero word returns before reading any retained Sun, and each endpoint loads its
+Sun/Region once. Bounce and sky inspections and zero-coverage color fragments skip
+detail evaluation. Crossed plants use the supporting upward face and world X/Z;
+inset tops use the same indexing, with no detail word on an inset-only receiver.
+Direct and source inspections include this correction; bounce inspections do not.
+Pending, absent, revoked, coarse and far-LOD routes keep their existing early exits.
+
+The previous mask occupies the higher-bounce texel's spare alpha in the packed
+display history. Mask-only changes join the existing staging/release clock. Each
+endpoint receives its own correction before temporal blending. An interrupted
+transition retains the nearer endpoint's binary word while the center RGB follows
+the existing displayed-light reconstruction. That reconstruction can contain less
+light than the retained beam. Subtractive detail is capped per RGB channel by the
+endpoint's available surface light before blending, so a negative old endpoint
+cannot cancel a positive new one. Lit-center full faces are unfiltered; any inset
+height adjustment is applied before the cap.
+
+The last two blocks of each cube pull the lookup toward the face center. The
+weight remains clamp((radius + 0.5 - distance) / 2, 0, 1), where distance is the
+fragment's Chebyshev distance from the ticket camera block center. For each tangent,
+q = 0.5 + (fract(plane) - 0.5) * (1 + 2w) / 3 selects the nearest subcell. At w=1
+this is the original 3 × 3 mask. At w=0 every fragment uses the center bit and has
+zero correction. Between them the center subcell's boundary moves from 1/6 to
+1/2 block from the face center. The correction keeps full contrast; it does not
+crossfade the whole-face and subcell edges. Fast and Full use the same rule.
+Each endpoint retains its own Region; live camera movement cannot move an
+unreleased endpoint's boundary. Cube movement joins the ticket's existing release.
+Apply the per-channel subtraction cap and then temporally blend the two endpoints.
+
+A key identifies both Sun and Region, including camera moves under an unchanged
+Sun. It stays reserved while either drawable endpoint references it, even when
+that endpoint's current taper is zero. If all
+four indices are occupied, the renderer clears the retiring words with two-texel
+patches before replacing the uniform, preserving both bounce RGB texels. Only
+mixed faces retain these small CPU patch copies. Reuses and cleared faces/words
+are counted. Expiring a previous source preserves a released current target's Sun
+reference; discarding the receiver releases both. A mixed face with a black center
+still counts as potentially lit for reopening admission.
+
+`GiTracePlane` measures the same binary lookup with fixed 96 × 96 midpoint
+quadrature on band faces. Interior and outside faces use exact mask or center
+areas. The nine-bin lookup histogram depends only on the retained Region and
+world face, so the trace reuses it across frames and Sun/mask changes. Region
+replacement and world-coordinate changes invalidate that entry. The trace applies
+the per-channel subtraction cap before the signed area term; center and bounce
+samples remain unchanged. Band means are numerical estimates, not exact area
+integrals. Trace frames snapshot Regions alongside Suns, and expose both the exact
+face-average lookup weight (a diagnostic, never an amplitude multiplier) and the
+signed binary area correction for each endpoint. The trace captures each draw's
+four Suns and retirement patches, and records current/previous words, extra ray
+counts, core/history storage, and key-retirement counts. Final cache-memory
+accounting has its own duration column and is excluded from worker solve time.
+
+Cost probes must model the section overlap of GiScene and ShadowVolume. For the
+registered standalone domain (-4,150,-4) and camera (8,164,8), loaded data spans
+x/z [-48,48) and y [128,208); all other cells are unknown and have no heightmap.
+An infinite-air scene misses the top-exit certification cost. The matched game
+replay, registered stills and mid-motion frames decide appearance and release cost;
+loader-independent tests alone do not establish those outcomes.
+
 ### Far terrain stages and diffuse detail
 
-With experimental transport enabled, stock, Sodium and DH 3.3.4 shade opaque
-terrain with the same quantized sun direction, primary sun color and diffuse
-sky fill. Outside the cache, the shader uses the mesh sky-light and block-light
-channels. Coarse sunlight has no resolved blocker or bounce path. The 32³ cache
-blends from that estimate to traced incident radiance across a three-block
-collar at its six faces. A camera-space taper from 8 to 16 blocks reduces the
-weight before the far side of a snapped tile can leave the field. Fast and Full change the worker's sampling budget.
-Both sides of the blend use the same textured mesh color, including its face and biome tint.
-DH supplies material color and face orientation at its own mesh resolution.
+With experimental transport enabled, stock, Sodium and DH 3.3.4 obtain their
+far opaque lighting from the same voxel transport as the near field. CoarseField
+keeps original material voxels and conservative rays. It groups edge-connected,
+coplanar faces in world-aligned 2 by 2 patches, separated by normal and the
+adjacent-air sky class. Every original member keeps its exact traced sun and
+occluded point-source primary. Angular sky transfer and Jacobi bounce are shared
+at the patch representative. Donor links retain the actual hit face's primary
+and voxel albedo. Fast and Full use the near solver's directions, reach and
+sweep counts; no sub-block sun mask is computed for the coarse route.
+
+CoarseScene places receivers over normal render distance and the full world
+height. It shares immutable ShadowVolume sections for matching world coordinates
+and incrementally copies the rest, prioritizing sections around eye altitude.
+One additional ring of already resident chunks supplies voxel ray contacts.
+At the outer edge of this ring, a fully captured air section above its heightmap
+lets a rising ray exit into the sky. Empty sections carry roof-height evidence.
+The near solver uses its own capture and worker. Snapshot freezing and GPU hash encoding also
+yield between patches, rows or faces. Initial source-index construction and
+individual work units can exceed a slice target; traces report observed maximum
+slice time, rather than treating that target as a hard deadline.
+
+CoarseAtlas stores exact world-face keys and five half-float layers in a sparse
+integer hash table. Full voxel positions and normals prevent coarse cells from
+joining opposite sides of thin walls or roofs. An immutable completed table
+stays bound while its replacement is uploaded in rows. Matching completed faces
+blend; missing replacement faces retain the prior completed endpoint. A separate
+mask records section residency and endpoint validity for four-block tiles.
+Known pending receivers use retained light or black, never mesh light. Texture
+allocation checks use each format's declared device limits. An oversized or
+failed replacement is reported and selects native renderer routing until the
+world or quality state is reset; it does not silently freeze an old celestial
+key or pretend to cover the remaining render distance. Failed resources are not
+retried every frame. This is the explicit unsupported-resource exception. Only
+sections with no captured voxel data use the explicit mesh skylight/block-light
+fallback. Column load/unload events change residency, not captured geometry. Immutable
+images survive within the capture overlap; reloads refresh height metadata and
+compare voxel and source contents before advancing revisions. The first coarse solve waits for
+captured receiver data. A dedicated worker runs successive bounded solve and
+encode steps independently of render cadence. New captures extend the next solve
+while the pinned worker continues to publication. If an
+older pinned or displayed snapshot already knows that section, the returning
+capture is checked against its geometry and sources. A genuine edit or
+changed recapture revokes receiver tiles that depended on it. The coarse solver
+records exact material and sky-height reads in packed voxel masks. It records
+angular visibility reads that supplied sky or a sampled donor for each
+transport group, along with actual point-light contributions and source
+neighborhoods for bulk recapture. Revocation follows
+links between donor groups through the quality's Jacobi sweep count. The render
+mask groups the resulting receivers into tiles.
+Primary dependencies refresh on each source key. Each completed endpoint keeps
+its own immutable evidence and can share the frozen topology.
+
+Capture comparison and held-source removal run before celestial admission, so
+a newly discovered hazard retires the upload before it can justify a new Sun.
+The existing R8 capture texture carries known/current-revoked/previous-revoked
+bits. Both endpoints are checked before lookup, and revoked known receivers stay
+black until a fresh solve replaces them. An endpoint keeps its revocation set when
+it changes from current to previous. The mask uploads after endpoint publication
+and retirement, before drawing. Stable receiver residency and endpoint validity
+reuse the mask. Horizontal camera movement spreads uploads across frames and
+paces worker slices while a valid endpoint remains available. An edit cancels the
+pinned worker and retires unfinished uploads. The render thread checks the
+completed job's epoch before publication. Unaffected completed regions remain
+bound. Completed
+lookups are limited to currently captured sections, so this preserves overlap
+across relocation rather than unbounded travel history. World/quality resets and
+unsupported resources still clear the publication.
+
+The 32³ near field blends across its three-block domain collar and the existing
+camera taper from 8 to 16 blocks. Relocation retains the displayed collar until
+the exact new-domain ticket completes. An interrupted collar blend finishes
+continuously before the latest completed domain begins its blend. This protects
+overlapping, still-addressable receivers; departed near-atlas cells and large
+or vertical jumps still require a coarse handoff. The near solver's completed
+radiance bytes and fully covered pixels are unchanged. Pixels already partly
+using the former coarse estimate intentionally inherit the new transport.
+
+DH uses the shared fragment helper with its own material color and face
+orientation. Its geometry can remain coarser than the voxel receiver positions;
+this bridge does not manufacture missing faces or infer sub-voxel occlusion.
 
 Both the standalone and combined opaque passes integrate aerial perspective
 from the 24-block onset through skylight in the loaded voxel atlas. The far
@@ -489,6 +653,24 @@ native/legacy routing; Fast and Full select solver quality, not a different
 coarse optical model. The frame owner freezes one celestial sample and one
 camera exposure gain before submitting the near/far frame. The asynchronous
 transport uses the hysteresis-quantized celestial key, not a second time model.
+The first key is admitted immediately for progressive cold near light. The
+first complete coarse atlas can publish when it matches the issued key. A later
+celestial proposal is pinned while coarse transport and row uploads prepare it;
+ordinary near geometry and source edits continue with the admitted Sun. Only a
+GPU-ready proposal is admitted to near publication, after the prior celestial
+release has settled. The accepted near ticket then releases both endpoints from
+the same clock and phase zero. Each admitted celestial generation is distinct,
+including an A-to-B-to-A reversal; geometry and held-light updates do not invent
+a new celestial generation. Desired keys can coalesce while the pinned proposal
+finishes. This preserves completed near values, but can delay warm celestial
+admission relative to the former near-only scheduler. Timing logs include the
+proposal, admission and shared release events. Cold interruptions still publish
+near bands progressively. When a completed coarse predecessor exists, its
+replacement begins a fresh fade on the same history clock at the first accepted
+cold band; a later zero-duration cold finish cannot snap that fade to its end.
+Cold per-row publication and overlapping noncelestial edits have no single
+identical global near/coarse phase. The strict shared-release contract applies
+to the coordinated warm celestial transition.
 The SDR display boundary preserves exposed linear RGB up to a peak of 0.8 and
 uses a continuous, unit-slope highlight shoulder above it; one scale per RGB
 triplet preserves chromaticity. At the near/coarse transition an exactly unlit
@@ -497,9 +679,12 @@ The local solved field uses sampled albedo and the chromaticity of the baked mes
 On Minecraft 26.3 with Sodium 0.9.2's compact terrain encoder, the mesh also carries
 the maximum channel of its authored vertex RGB, captured before Sodium multiplies it by
 scalar baked AO and directional shade. The shader interpolates that 8-bit magnitude and
-restores it to the local receiver tint. This preserves biome magnitude on uniform tints.
+restores it to the shared local and coarse receiver tint. This preserves biome magnitude on uniform tints.
 Baked RGB quantization still limits hue at very deep AO. A completely black baked colour
-contains no recoverable hue. The coarse route continues using the original baked RGB.
+contains no recoverable hue. Both solved routes use this same pre-AO tint; only
+the explicit unknown-section fallback consumes the original baked light. DH
+removes its provider-authored directional shade using the same pinned provider
+values before applying the shared receiver material rule.
 
 The native 20-byte stride and attribute locations stay intact. The payload uses bits 30–31
 of both compressed position words and bits 3–7 of the material byte. The pinned native
@@ -521,12 +706,12 @@ adapter (including a future Voxy adapter) must:
   with declared clip-depth range, clear depth, inverse projection and straight
   or premultiplied alpha. Certify composition order, fog ownership and fade
   separately. Decline replacement if the stage cannot guarantee these.
-- Feed mesh albedo, normal, block/sky light to `lanternCoarseLinear` using the
-  shared primary/beam/sky UBO. `DiffuseShaderDefines` supplies the same local
-  edge taper (3 blocks) and camera-relative full/far radii (0.25/0.5 domain
-  size). Use native LOD fade and distance-dependent material detail; no far
-  hemisphere tracing or unsupported occlusion assumptions. Native block-light
-  color is an SDR-derived proxy, not recovered HDR radiance.
+- Feed the material tint, stable world-face location and normal to
+  `lanternCoarseLinear`, binding the shared coarse key/radiance tables and
+  captured-section mask. Borrow the issued quantized Sun and the frozen per-view
+  exposure. Mesh block/sky light is reserved for explicitly uncaptured sections.
+  `DiffuseShaderDefines` retains the near edge taper and 8-to-16-block camera
+  taper. Native LOD geometry, material detail and seam fade remain provider-owned.
 - Expose only the supported manual-display SDR path (RGBA8_UNORM, one color
   target). Map once after linear diffuse composition, not on each light or
   reflected pixel. Near terrain blends local and coarse radiance before the
@@ -554,12 +739,33 @@ mirrors accepted radiance upload spans and the submitted validity plane on
 the CPU. Frames use the render thread's monotonic clock. Each sample records
 its publication state, center RGB, and the area mean of the shader's incident
 luminance interpolant. The local coverage weight is evaluated at the center.
-Receiver albedo, coarse mesh lighting, exposure and fog are measured separately
+Receiver albedo, final material tint, exposure and fog are measured separately
 in registered images. A confirmed revocation gives zero. Missing or out-of-domain
 receivers carry a state and an empty radiance value. The trace is finalized
 on normal client shutdown; an interrupted or overrun recording retains the
 `.partial` suffix. The recorder allocates no GPU resource. The measurement
 fixtures and frame marker conventions are in `tools/waves`.
+
+Optional `-Dsunsunlantern.giCoarseTrace=/path/to/coarse.csv` records the coarse
+publication owner. Set `-Dsunsunlantern.giCoarsePoints=x,y,z,normal;...` for fixed
+world-face witnesses; without points it writes frame metrics only. Each selected
+receiver records retained/current source coefficients, sun, traced sky, signed
+emitter residual, first and higher bounce, total incident and self emission.
+Decoded uploaded half floats are reported separately. These are CPU values
+before material, texture, exposure and fog, not GPU readback. Unknown and pending
+samples carry a state with empty values; completed black stays valid zero.
+
+The coarse trace records capture timing and section progress, worker/encoding
+slices, row upload bytes, endpoint completion and blend, first availability,
+first positive light and settle events. Cached memory counts are referenced
+Java storage estimates, including shared near voxel arrays. Distinct captures
+can count shared arrays again, while object overhead and mutable capture-owner
+storage are not fully enumerated. These are quiescent retained-storage estimates,
+not process RSS or a measured worker peak. A running mutable worker's total
+memory is unavailable until completion. Trace memory and witness selection run
+on the worker and are included in its observed slice cost. The bounded writer
+preserves `.partial` on failure or overflow and refuses to overwrite existing
+traces. Disabled recording creates no per-frame trace data.
 
 Crossed vertical terrain quads take incident light from the upward face directly
 under their column, looking down one extra cell for a two-block plant. Both sides
@@ -573,5 +779,5 @@ up to 1 − h of the incident light to the average of connected cardinal up-faci
 receivers one voxel lower, matching the directional-beam class. If none are available
 the top uses its own field. In displayed colour, retained and incoming references use
 their admitted phase weights. The source/direct/bounce inspection layers apply the same
-spatial rule to their target components. The incident field still has one sample per exposed face. The texture, tint, distance taper, interpolation,
+spatial rule to their target components. The transport field still has one center sample per exposed face; the near-field sun mask refines only directional visibility. The texture, tint, distance taper, interpolation,
 inspection layers and immediate revocation use the existing near-terrain path.

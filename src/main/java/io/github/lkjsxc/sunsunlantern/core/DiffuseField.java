@@ -51,6 +51,14 @@ public final class DiffuseField {
 
         public int finalSweep() { return sweeps; }
 
+        // Shared angular quadratures for spatially coarsened radiance. Callers never mutate them.
+        double[][] ordinaryDirections() { return hemisphere; }
+        double[][] nearDirections() { return nearHemisphere; }
+        double[][] cornerDirections() { return cornerHemisphere; }
+        double[][] gapDirections() { return gapHemisphere; }
+        int transportReach() { return reach; }
+        int skySampleCount() { return skyHemisphere.length; }
+
         Quality(int samples, int nearbySamples, int cornerSamples, int gapSamples, int skySamples,
                 int reach, int sweeps, long sliceNs) {
             this.reach = reach;
@@ -76,7 +84,7 @@ public final class DiffuseField {
             return gapHemisphere;
         }
 
-        private double[][] risingSkyDirections(int normal) {
+        double[][] risingSkyDirections(int normal) {
             if (VoxelTransport.DX[normal] != 0) return skyFacingX;
             if (VoxelTransport.DZ[normal] != 0) return skyFacingZ;
             return skyHemisphere; // A downward face has no coarse sky hit to refine.
@@ -127,6 +135,7 @@ public final class DiffuseField {
         int material, computedLevel, tracedSamples, skyHits;
         float skyClass, directSky;
         byte emission;
+        short sunDetail;
         boolean topologyChanged, sunlit;
 
         FaceState(Quality quality) {
@@ -135,7 +144,7 @@ public final class DiffuseField {
 
         long bufferBytes() {
             // Approximate 8-byte-aligned objects with compressed references.
-            return 88L + arrayBytes(hits.length) + arrayBytes(light.length);
+            return 96L + arrayBytes(hits.length) + arrayBytes(light.length);
         }
 
         private static long arrayBytes(int length) {
@@ -163,6 +172,10 @@ public final class DiffuseField {
     private Sun sun;
     private List<HeldLight> heldLights;
     private final Ray ray = new Ray();
+    private final SunFootprint sunFootprint = new SunFootprint();
+    private int detailX, detailY, detailZ, detailKey = -1, detailMask, detailSample = 9;
+    private long detailRays, detailCandidates, detailCertified;
+    private int mixedSunFaces;
     private final int size, facesPerRow, faceCount;
     private long epoch = 1;
     private boolean reuseRadiance;
@@ -194,7 +207,8 @@ public final class DiffuseField {
         public boolean lit(int x) {
             int start = x * 6 * LAYERS * 4;
             for (int at = start; at < start + 6 * LAYERS * 4; at += LAYERS * 4) {
-                if ((texels[at] | texels[at+1] | texels[at+2] | texels[at+16] | texels[at+17] | texels[at+18]) != 0) {
+                if ((texels[at] | texels[at+1] | texels[at+2] | texels[at+11]
+                    | texels[at+16] | texels[at+17] | texels[at+18]) != 0) {
                     return true;
                 }
             }
@@ -211,6 +225,7 @@ public final class DiffuseField {
         this.domain = domain;
         this.quality = quality;
         this.sun = sun;
+        sunFootprint.bind(scene, false);
         heldLights = VoxelTransport.snapshotHeldLights(scene);
         size = domain.size();
         if (size <= 0) throw new IllegalArgumentException("empty diffuse domain");
@@ -248,6 +263,8 @@ public final class DiffuseField {
         reuseRadiance = complete();
         this.scene = scene;
         this.sun = sun;
+        sunFootprint.bind(scene, dirty.isEmpty());
+        mixedSunFaces = 0;
         heldLights = held;
         epoch++;
         if (!bounds.equals(domain)) {
@@ -276,6 +293,29 @@ public final class DiffuseField {
         previousChanges.clear();
         nextChanges.clear();
         sweep = face = phase = 0;
+    }
+
+    /** Freeze the near cube and Sun index at ticket issue, before any worker slice.
+     * Default reference callers keep the center-only transport representation. */
+    public void sunDetail(int cameraX, int cameraY, int cameraZ, int key) {
+        if (passes != null || sweep != 0 || face != 0) throw new IllegalStateException("detail must precede the first slice");
+        if (key < 0 || key >= SunDetail.KEYS) throw new IllegalArgumentException("invalid Sun index");
+        detailX = cameraX;
+        detailY = cameraY;
+        detailZ = cameraZ;
+        detailKey = key;
+    }
+
+    public int sunDetailRadius() { return quality == Quality.FAST ? 8 : 12; }
+
+    private boolean detailReceiver(int normal) {
+        int radius = sunDetailRadius();
+        return detailKey >= 0 && VoxelTransport.diffuse(surface) && sun.power() > 0
+            && VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y()
+                + VoxelTransport.DZ[normal] * sun.z() > 0
+            && Math.abs((long) blockX - detailX) <= radius
+            && Math.abs((long) blockY - detailY) <= radius
+            && Math.abs((long) blockZ - detailZ) <= radius;
     }
 
     /** Called after recenter only for a warm, same-domain edit against its fully submitted
@@ -613,8 +653,30 @@ public final class DiffuseField {
             traceLink(normal);
         } else if (phase == 2) {
             if (current.topologyChanged || current.resolvedDomain != domain) resolveLinks();
-            ray.primary.begin(scene, sun, ray, px, py, pz, normal, current.directSky, heldLights);
+            boolean detail = detailReceiver(normal);
+            boolean certify = false;
+            if (detail) {
+                detailCandidates++;
+                sunFootprint.begin(scene, normal);
+                double endNormal = VoxelTransport.DX[normal] != 0 ? px + 56 * sun.x()
+                    : VoxelTransport.DY[normal] != 0 ? py + 56 * sun.y() : pz + 56 * sun.z();
+                // Conservative DDA contacts can straddle the range cutoff on this slab.
+                certify = ray.dependencies == null
+                    && Math.abs(endNormal - Math.rint(endNormal)) > 1e-8 + 4 * Math.ulp(endNormal);
+            }
+            ray.primary.begin(certify ? sunFootprint : scene, sun, ray, px, py, pz, normal, current.directSky, heldLights);
+            detailMask = 0;
+            detailSample = 9;
+            if (detail && (ray.primary.sunlit() || ray.fullCubeHit)) {
+                if (certify && sunFootprint.uniform) detailCertified++;
+                else {
+                    detailMask = ray.primary.sunlit() ? SunDetail.MASK : 0;
+                    detailSample = 0;
+                }
+            }
             phase = 3;
+        } else if (detailSample < 9) {
+            traceSunDetail(normal);
         } else if (!ray.primary.complete()) {
             ray.primary.step(scene, ray);
         } else {
@@ -624,8 +686,11 @@ public final class DiffuseField {
             byte emission = (byte) scene.emission(blockX, blockY, blockZ);
             // A retrace can select identical sky and radiance even when its donor
             // links change. The links still drive every affected Jacobi gather.
+            short word = Float.floatToFloat16(SunDetail.word(detailMask, detailKey));
             if (changed || changedMaterial || previousSkyClass != current.skyClass || current.sunlit != ray.primary.sunlit()
-                || current.emission != emission) changedOutput(face);
+                || current.emission != emission || current.sunDetail != word) changedOutput(face);
+            current.sunDetail = word;
+            if (word != 0) mixedSunFaces++;
             current.sunlit = ray.primary.sunlit();
             current.emission = emission;
             current.primaryVersion = epoch;
@@ -636,6 +701,21 @@ public final class DiffuseField {
             phase = 0;
             face++;
         }
+    }
+
+    private void traceSunDetail(int normal) {
+        double u = (detailSample % 3 - 1) / 3.0, v = (detailSample / 3 - 1) / 3.0;
+        double x = px + (VoxelTransport.DX[normal] == 0 ? u : 0);
+        double y = py + (VoxelTransport.DY[normal] != 0 ? 0 : VoxelTransport.DX[normal] != 0 ? u : v);
+        double z = pz + (VoxelTransport.DZ[normal] == 0 ? v : 0);
+        // Like the center primary, these 56-block rays are re-traced on every ticket.
+        // The cached donor recorder only covers 12/18 blocks and is intentionally not attached.
+        int hit = ray.cast(scene, x, y, z, sun.x(), sun.y(), sun.z(), 56, true);
+        boolean lit = hit == VoxelTransport.SKY || !ray.fullCubeHit && ray.primary.sunlit();
+        if (lit) detailMask |= 1 << detailSample;
+        else detailMask &= ~(1 << detailSample);
+        detailRays++;
+        if (++detailSample == 4) detailSample++; // the center is the original primary ray
     }
 
     private void remove(int slot) {
@@ -838,6 +918,7 @@ public final class DiffuseField {
         // faces and [3, 4] for beam-lit faces. Its coarse visibility is the filter match key.
         pendingTexels[to + 3] = Float.floatToFloat16((state.sunlit ? 3 : 1) + state.skyClass);
         pendingTexels[to + 7] = Float.floatToFloat16(1);
+        pendingTexels[to + 11] = state.sunDetail;
         // The emitted RGB is unchanged. Its spare alpha certifies a dry full-footprint inset top.
         if (state.material == VoxelTransport.INSET_TOP) pendingTexels[to + 19] = Float.floatToFloat16(1);
     }
@@ -873,13 +954,17 @@ public final class DiffuseField {
     public long visibilityRebuilds() { return visibilityRebuilds; }
     public long visibilityRays() { return visibilityRays; }
     public long primaryRays() { return ray.casts - visibilityRays; }
+    public long sunDetailRays() { return detailRays; }
+    public long sunDetailCandidates() { return detailCandidates; }
+    public long sunDetailCertified() { return detailCertified; }
+    public int mixedSunFaces() { return mixedSunFaces; }
     public long gatheredFaces() { return gatheredFaces; }
     public long reusedBounceFaces() { return reusedBounceFaces; }
 
     /** Accounted cache storage, including sparse arrays and approximate object
      * headers with compressed references. Excludes transient returned bands. */
     public long bufferBytes() {
-        long base = 16L + (long) faceCount * 4 + dependencies.bufferBytes();
+        long base = 16L + (long) faceCount * 4 + dependencies.bufferBytes() + sunFootprint.bufferBytes();
         if (rowOrder != null) base += 16L + (long) rowOrder.length * Integer.BYTES;
         base += (long) (activeRows.size() + activeFaces.size() + publishedRows.size() + finalRows.size() + primaryChanges.size()
             + previousChanges.size() + nextChanges.size()) / 8;

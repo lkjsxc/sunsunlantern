@@ -645,4 +645,228 @@ final class GiDisplayHistoryTest {
         drawFor(1_000_000_000L);
         assertEquals(255, history.progressCode(0));
     }
+    private static VoxelTransport.Sun detailSource(int n) {
+        return new VoxelTransport.Sun(0, 1, 0, 1, 1 + n, 1 + n, 1 + n, 0, 0, 0, 0);
+    }
+
+    private int registerDetail(int n) {
+        return history.sunKey(detailSource(n), publications, (face, layers) -> fail("unexpected live index retirement"));
+    }
+
+    private void publishDetail(GiPublication.Ticket ticket, int y, int z, int word, float center) {
+        short[] values = new short[SIZE * 6 * DiffuseField.LAYERS * 4];
+        for (int x = 0; x < SIZE; x++) {
+            int face = x * 6 * DiffuseField.LAYERS * 4;
+            values[face] = Float.floatToFloat16(center);
+            values[face + 3] = Float.floatToFloat16(1);
+            values[face + 11] = Float.floatToFloat16(word);
+            for (int c = 0; c < 3; c++) {
+                values[face + 8 + c] = Float.floatToFloat16(center == 0 ? 0 : (c + 1) * .25f);
+                values[face + 12 + c] = Float.floatToFloat16(center == 0 ? 0 : .125f + c * .25f);
+            }
+        }
+        var band = new DiffuseField.Band(y, z, 1, values);
+        publications.publish(ticket, y, z, 1, time, band::lit, (offset, x, row, width) -> {
+            packed = ShortBuffer.allocate(width * 6 * GiDisplayHistory.LAYERS * 4);
+            history.pack(band, offset, row * SIZE + x, width, publications, packed);
+            packed.flip();
+        });
+        assertEquals(word, Float.float16ToFloat(values[11]), "packing never changes the worker word");
+        assertEquals(0, values[15], "previous mask belongs only to the display buffer");
+    }
+
+    @Test void maskOnlyTargetsUseTheExistingReleaseAndChooseTheNearerInterruptedEndpoint() {
+        int first = SunDetail.word(292, registerDetail(0));
+        publishDetail(publications.solve(true), 0, 0, first, 2);
+        drawFor(2_000_000_000L);
+        int second = SunDetail.word(73, registerDetail(1));
+        var ticket = beginSun();
+        publishDetail(ticket, 0, 0, second, 2);
+        assertEquals(first, value(15));
+        assertEquals(second, value(11));
+        assertEquals(2f, value(20));
+        assertTrue(history.fading(0), "mask-only differences start a transition");
+        float tag = value(23);
+        drawFor(900_000_000L);
+        assertEquals(0f, shaderWeight(0, tag), "subcell changes cannot escape a staged ticket");
+        history.finish(ticket);
+        drawFor(1_000_000_000L);
+        assertTrue(shaderWeight(0, tag) > 0 && shaderWeight(0, tag) < .5);
+        int third = SunDetail.word(5, registerDetail(2));
+        var interrupted = beginSun();
+        publishDetail(interrupted, 0, 0, third, 2);
+        assertEquals(first, value(15), "below half retain the older spatial endpoint");
+        history.finish(interrupted);
+        drawFor(1_300_000_000L);
+        assertTrue(history.displayedWeight(0) > .5);
+        var next = beginSun();
+        publishDetail(next, 0, 0, second, 2);
+        assertEquals(third, value(15), "above half retain the nearer target spatial endpoint");
+        assertEquals(2f, value(20), "center light is unchanged by mask history");
+    }
+
+    private int[] fillFourDetailKeys() {
+        int[] words = new int[4];
+        for (int n = 0; n < 4; n++) {
+            words[n] = SunDetail.word(292, registerDetail(n));
+            publications.sourceChanged(time);
+            var ticket = publications.solve(true);
+            history.begin(ticket, false);
+            publishDetail(ticket, n / 2, n % 2, words[n], 2);
+            drawFor(2_000_000_000L);
+        }
+        return words;
+    }
+
+    @Test void fifthSunClearsResidentWordsBeforeReuseAndPreservesBothRgbTexels() {
+        fillFourDetailKeys();
+        var patches = new java.util.HashMap<Integer, short[]>();
+        int key = history.sunKey(detailSource(4), publications, (face, layers) -> {
+            assertEquals(detailSource(0), history.detailSun(0), "GPU retirement precedes changing the Sun uniform");
+            assertEquals(0, layers[3]);
+            assertEquals(0, layers[7]);
+            for (int c = 0; c < 3; c++) {
+                assertEquals(Float.floatToFloat16((c + 1) * .25f), layers[c]);
+                assertEquals(Float.floatToFloat16(.125f + c * .25f), layers[4 + c]);
+            }
+            patches.put(face, layers.clone());
+        });
+        assertEquals(0, key);
+        assertEquals(java.util.Set.of(0, 6), patches.keySet());
+        assertEquals(1, history.sunKeyReuses());
+        assertEquals(2, history.clearedSunFaces());
+        assertEquals(2, history.clearedSunWords());
+        assertEquals(key, registerDetail(4), "equal Sun tickets keep their slot");
+        publishDetail(publications.solve(true), 0, 0, 0, 2);
+        assertEquals(0, value(11));
+        assertEquals(0, value(15));
+        assertFalse(history.fading(0), "retiring only detail leaves a settled center unchanged");
+    }
+
+    @Test void frozenPreviousMasksPinTheirKeyUntilPhysicallyCleared() {
+        int[] words = fillFourDetailKeys();
+        var ticket = beginSun();
+        publishDetail(ticket, 0, 0, words[1], 2);
+        assertEquals(words[0], value(15));
+        float tag = value(23);
+        assertEquals(0, shaderWeight(0, tag));
+        int key = history.sunKey(detailSource(4), publications, (face, layers) -> {
+            assertEquals(Float.floatToFloat16(words[1]), layers[3]);
+            assertEquals(0, layers[7], "only the retiring previous endpoint is removed");
+        });
+        assertEquals(0, key);
+        assertEquals(2, history.clearedSunWords());
+        history.confirm(0);
+        history.finish(ticket);
+        publishDetail(ticket, 0, 0, words[1], 2);
+        assertEquals(0, value(15), "a selective confirmation cannot resurrect retired history");
+    }
+
+
+    @Test void revokedAndAbsentFacesDoNotPinRetainedSunKeys() {
+        fillFourDetailKeys();
+        var region = new java.util.BitSet();
+        region.set(0, SIZE);
+        var ticket = publications.solve(true);
+        publications.sourceRemoved(time, ticket.domain(), region);
+        assertEquals(0, registerDetail(4));
+        assertEquals(0, history.clearedSunFaces(), "revoked receivers return before any detail read");
+        var mask = ByteBuffer.allocate(SIZE * SIZE * SIZE);
+        assertTrue(publications.writeMask(mask, history));
+        assertEquals(1, mask.get(0));
+        var replacement = publications.solve(false);
+        history.begin(replacement, false);
+        publishDetail(replacement, 0, 0, SunDetail.word(73, 0), 0);
+        assertEquals(0, value(15), "reopening a revoked receiver starts without old detail");
+        publications.invalidate(false);
+        assertTrue(publications.writeMask(mask.clear(), history));
+        assertEquals(0, mask.get(0));
+        assertFalse(history.transitioning());
+    }
+
+    @Test void aShadowedCenterWithLitSubcellsIsNotCertifiedBlack() {
+        int word = SunDetail.word(292, registerDetail(0));
+        publishDetail(publications.solve(true), 0, 0, word, 0);
+        drawFor(2_000_000_000L);
+        var domain = publications.solve(true).domain();
+        publications.geometryEdited(domain, new java.util.BitSet());
+        var ticket = publications.solve(false);
+        var region = new java.util.BitSet();
+        region.set(0, SIZE);
+        assertTrue(publications.beginReopening(ticket, region, 6, history).isEmpty());
+        var fade = beginSun();
+        publishDetail(fade, 0, 0, 0, 0);
+        history.finish(fade);
+        assertTrue(history.mayShowLight(0), "previous off-center light remains visible during a fade to black");
+    }
+
+    @Test void expiringOnlyPreviousLightKeepsTheDrawableTargetsSunPinned() {
+        int[] words = fillFourDetailKeys();
+        publishDetail(publications.solve(true), 0, 0, words[0], 2);
+        publications.sourceChanged(time);
+        frame(19_999_999_999L);
+        var ticket = publications.solve(true);
+        history.begin(ticket, true);
+        publishDetail(ticket, 0, 0, SunDetail.word(73, 0), 2);
+        for (int n = 1; n < 4; n++) publishDetail(ticket, n / 2, n % 2, words[n], 2);
+        history.finish(ticket);
+        publications.expire(time, history);
+        assertEquals(2, history.progressCode(0));
+        frame(1);
+        publications.expire(time, history);
+        assertEquals(255, publications.validity(0));
+        assertEquals(255, history.progressCode(0));
+        var faces = new java.util.HashSet<Integer>();
+        assertEquals(0, history.sunKey(detailSource(4), publications, (face, layers) -> {
+            assertEquals(0, layers[3]);
+            faces.add(face);
+        }));
+        assertEquals(java.util.Set.of(0, 6), faces, "released target still requires a physical retirement patch");
+    }
+
+
+    @Test void movingCameraRegionsHaveIndependentKeysAndPinAZeroFadeFrozenEndpoint() {
+        var sun = detailSource(0);
+        var regions = new SunDetail.Region[4];
+        var words = new int[4];
+        for (int n = 0; n < 4; n++) {
+            regions[n] = new SunDetail.Region(0, 8, 2 * n, 8);
+            int key = history.sunKey(sun, regions[n], publications,
+                (face, layers) -> fail("four unused slots fit"));
+            assertEquals(n, key);
+            assertEquals(key, history.sunKey(sun, new SunDetail.Region(0, 8, 2 * n, 8), publications,
+                (face, layers) -> fail("equal Sun and Region reuse the same key")));
+            words[n] = SunDetail.word(292, key);
+            publications.sourceChanged(time);
+            var ticket = publications.solve(true);
+            history.begin(ticket, false);
+            publishDetail(ticket, n / 2, n % 2, words[n], 2);
+            drawFor(2_000_000_000L);
+        }
+        assertEquals(0, SunDetail.fadeMean(regions[0], 0, 0, 0, 0),
+            "even a currently zero fade pins its physical word");
+        var staged = beginSun();
+        publishDetail(staged, 0, 0, words[1], 2);
+        assertEquals(words[0], value(15));
+        assertEquals(regions[0], history.detailRegion(SunDetail.key((int) value(15))));
+        assertEquals(regions[1], history.detailRegion(SunDetail.key((int) value(11))));
+        assertEquals(0, shaderWeight(0, value(23)));
+        var fifth = new SunDetail.Region(0, 8, 8, 8);
+        var patches = new java.util.HashMap<Integer, short[]>();
+        int key = history.sunKey(sun, fifth, publications, (face, layers) -> {
+            assertEquals(regions[0], history.detailRegion(0), "physical clear precedes replacing the Region");
+            assertEquals(Float.floatToFloat16(words[1]), layers[3]);
+            assertEquals(0, layers[7]);
+            patches.put(face, layers.clone());
+        });
+        assertEquals(0, key);
+        assertEquals(fifth, history.detailRegion(key));
+        assertEquals(java.util.Set.of(0, 6), patches.keySet());
+        assertEquals(2, history.clearedSunWords());
+        history.confirm(0);
+        history.finish(staged);
+        publishDetail(staged, 0, 0, words[1], 2);
+        assertEquals(0, value(15));
+    }
+
 }

@@ -16,11 +16,15 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.vertex.VertexFormat;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.shadow.DiffuseShaderDefines;
+import io.github.lkjsxc.sunsunlantern.shadow.CoarseTerrain;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import net.minecraft.resources.Identifier;
+import net.minecraft.client.Minecraft;
+import com.seibel.distanthorizons.common.wrappers.world.ClientLevelWrapper;
+import com.seibel.distanthorizons.core.enums.EDhDirection;
 import org.lwjgl.system.MemoryStack;
 
 /** The optional DH adapter shares optics, but samples its own opaque LOD scene and projection. */
@@ -35,7 +39,13 @@ public final class DistantTerrainPipelines {
         .withUniform("LanternDistantDepth", UniformType.COMBINED_IMAGE_SAMPLER)
         .withUniform("LanternDistantColor", UniformType.COMBINED_IMAGE_SAMPLER)
         .build();
-    private static GpuBufferSlice frame;
+    private static final BindGroupLayout MATERIAL_LAYOUT = BindGroupLayout.builder()
+        .withUniform("LanternDistantMaterial", UniformType.UNIFORM_BUFFER).build();
+    private static final EDhDirection[] FACES = {
+        EDhDirection.DOWN, EDhDirection.UP, EDhDirection.NORTH,
+        EDhDirection.SOUTH, EDhDirection.WEST, EDhDirection.EAST
+    };
+    private static GpuBufferSlice frame, material;
     private static boolean logged, coarse, loggedOpaque;
 
     private DistantTerrainPipelines() {}
@@ -61,7 +71,28 @@ public final class DistantTerrainPipelines {
     }
 
     public static void prepareOpaque() {
-        coarse = AtmosphereRenderer.frame() != null;
+        material = null;
+        var level = Minecraft.getInstance().level;
+        coarse = level != null && CoarseTerrain.ready();
+        if (!coarse) return;
+        // ColumnBox and the grass-side override bake this exact provider shade
+        // into vColor. Undo it before applying either transport resolution.
+        var wrapped = ClientLevelWrapper.getWrapper(level);
+        var device = RenderSystem.getDevice();
+        try (var stack = MemoryStack.stackPush()) {
+            var bytes = stack.malloc(32);
+            for (var face : FACES) {
+                float shade = wrapped.getShade(face);
+                if (!(shade > 0) || !Float.isFinite(shade)) {
+                    coarse = false;
+                    return;
+                }
+                bytes.putFloat(shade);
+            }
+            bytes.putFloat(0).putFloat(0).flip();
+            material = device.createCommandEncoder().transientMemory().uploadGpu(bytes,
+                device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
+        }
     }
 
     public static boolean bind(RenderPass pass, RenderPipeline original) {
@@ -72,14 +103,16 @@ public final class DistantTerrainPipelines {
         var compiled = RenderSystem.getCompiledPipelineNullable(variant);
         if (compiled == null) return false;
         pass.setPipeline(compiled);
-        AtmosphereRenderer.bind(pass);
         if (opaque) {
+            CoarseTerrain.bind(pass);
+            pass.setUniform("LanternDistantMaterial", material);
             if (!loggedOpaque) {
                 loggedOpaque = true;
-                LanternClient.LOGGER.info("Far terrain uses mesh skylight and shared diffuse lighting");
+                LanternClient.LOGGER.info("Far terrain samples the shared voxel transport; uncaptured sections use mesh fallback");
             }
             return true;
         }
+        AtmosphereRenderer.bind(pass);
         pass.setUniform("LanternDistantWater", frame);
         var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         pass.setUniform("LanternDistantDepth", DEPTH.view(), nearest);
@@ -92,7 +125,7 @@ public final class DistantTerrainPipelines {
     }
 
     public static void end() {
-        frame = null;
+        frame = material = null;
         coarse = false;
     }
 
@@ -118,8 +151,13 @@ public final class DistantTerrainPipelines {
         }
         private static ArrayList<BindGroupLayout> layouts(RenderPipeline original, Identifier shader) {
             var layouts = new ArrayList<>(original.getBindGroupLayouts());
-            layouts.add(AtmosphereRenderer.FRAME_LAYOUT);
-            if (shader == SHADER) layouts.add(WATER_LAYOUT);
+            if (shader == OPAQUE) {
+                layouts.add(CoarseTerrain.LAYOUT);
+                layouts.add(MATERIAL_LAYOUT);
+            } else {
+                layouts.add(AtmosphereRenderer.FRAME_LAYOUT);
+                layouts.add(WATER_LAYOUT);
+            }
             return layouts;
         }
     }

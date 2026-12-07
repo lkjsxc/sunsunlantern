@@ -5,7 +5,7 @@ import net.minecraft.client.renderer.ShaderDefines;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 
-/** Coarse and local diffuse shaders use exact per-frame primary/sky UBOs.
+/** Coarse and local diffuse shaders share the retained quantized primary/sky source.
  * Only provider-independent spatial handoff constants are compile-time defines. */
 public final class DiffuseShaderDefines {
     public static final ShaderDefines LIGHT = ShaderDefines.builder()

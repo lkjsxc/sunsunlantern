@@ -1,0 +1,336 @@
+package io.github.lkjsxc.sunsunlantern.core;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import io.github.lkjsxc.sunsunlantern.core.CoarseField.Bounds;
+import io.github.lkjsxc.sunsunlantern.core.CoarseField.Sample;
+import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.LongSupplier;
+import org.junit.jupiter.api.Test;
+
+final class CoarseFieldTest {
+    private static final int WHITE = VoxelTransport.DIFFUSE | 0xd0d0d0;
+    private static final Sun BEAM = new Sun(0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+    private static final Sun SKY = new Sun(0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1);
+    private static final Sun DARK = new Sun(0, 1, 0, 0);
+    private static final Bounds SMALL = new Bounds(-4, -4, -4, 12, 12, 12);
+
+    private record Cell(int x, int y, int z) {}
+
+    private static class World implements Scene {
+        final Map<Cell, Integer> blocks = new HashMap<>();
+        final Bounds loaded = new Bounds(-32, -32, -32, 64, 64, 64);
+        List<Emitter> lights = List.of();
+
+        void set(int x, int y, int z, int material) { blocks.put(new Cell(x, y, z), material); }
+
+        void floor(int y) {
+            for (int z = 0; z < 2; z++) for (int x = 0; x < 2; x++) set(x, y, z, WHITE);
+        }
+
+        @Override public int cell(int x, int y, int z) {
+            return loaded.contains(x, y, z)
+                ? blocks.getOrDefault(new Cell(x, y, z), VoxelTransport.AIR) : VoxelTransport.UNKNOWN;
+        }
+
+        @Override public boolean openSky(int x, int y, int z) {
+            if (!loaded.contains(x, y, z)) return false;
+            for (var entry : blocks.entrySet()) {
+                Cell cell = entry.getKey();
+                if (cell.x == x && cell.z == z && cell.y >= y && entry.getValue() != VoxelTransport.AIR)
+                    return false;
+            }
+            return true;
+        }
+
+        @Override public List<Emitter> emitters(int x, int y, int z) { return lights; }
+    }
+
+    private static CoarseField solve(Scene scene, Bounds bounds, Sun sun, Quality quality) {
+        var field = new CoarseField(scene, bounds, sun, quality);
+        finish(field);
+        return field;
+    }
+
+    private static void finish(CoarseField field) {
+        int slices = 0;
+        while (!field.complete()) {
+            field.advance(1_000_000);
+            assertTrue(++slices < 100_000, "coarse solve starved");
+        }
+    }
+
+    private static Sample sample(CoarseField field, int x, int y, int z, int normal) {
+        return field.snapshot().samples().stream().filter(s -> s.normal() == normal
+            && s.members().stream().anyMatch(m -> m.x() == x && m.y() == y && m.z() == z))
+            .findFirst().orElseThrow();
+    }
+
+    private static DiffuseField near(Scene scene, Domain bounds, Sun sun, Quality quality) {
+        var field = new DiffuseField(scene, bounds, sun, quality);
+        while (!field.complete()) field.advance(quality.sliceNs);
+        return field;
+    }
+
+    @Test void invalidBoundsCannotOverflowTheScanCounter() {
+        assertThrows(IllegalArgumentException.class, () -> new Bounds(0, 0, 0, 0, 1, 1));
+        assertThrows(IllegalArgumentException.class,
+            () -> new Bounds(-1, -1, -1, 2_000_000_000, 2_000_000_000, 2_000_000_000));
+        assertThrows(ArithmeticException.class, () -> new Bounds(Integer.MAX_VALUE, 0, 0, 2, 1, 1));
+    }
+
+    @Test void allNormalsUseWorldAnchoredNegativePatches() {
+        var scene = new World();
+        for (int y = -2; y <= -1; y++) for (int z = -2; z <= -1; z++)
+            for (int x = -2; x <= -1; x++) scene.set(x, y, z, WHITE);
+        for (var quality : Quality.values()) {
+            var field = solve(scene, SMALL, SKY, quality);
+            assertEquals(6, field.groupCount());
+            assertEquals(24, field.faceCount());
+            assertEquals(6, field.snapshot().samples().stream().map(Sample::normal).distinct().count());
+            for (var patch : field.snapshot().samples()) {
+                assertEquals(15, patch.mask());
+                assertEquals(4, patch.members().size());
+                for (var member : patch.members()) {
+                    var key = CoarseField.key(member.x(), member.y(), member.z(), member.normal());
+                    assertEquals(patch.anchorX(), key.x());
+                    assertEquals(patch.anchorY(), key.y());
+                    assertEquals(patch.anchorZ(), key.z());
+                    assertEquals(CoarseField.lane(member.x(), member.y(), member.z(), member.normal()), member.lane());
+                    assertTrue(member.x() < 0 && member.y() < 0 && member.z() < 0);
+                }
+            }
+        }
+    }
+
+    @Test void diagonalReceiversDoNotMergeThroughAnAbsentAirConnection() {
+        var scene = new World();
+        scene.set(0, 0, 0, WHITE);
+        scene.set(1, 0, 1, WHITE);
+        var field = solve(scene, SMALL, BEAM, Quality.FAST);
+        var first = sample(field, 0, 0, 0, 1);
+        var second = sample(field, 1, 0, 1, 1);
+        assertEquals(1, first.mask());
+        assertEquals(8, second.mask());
+        assertNotEquals(first, second);
+    }
+
+    @Test void thinRoofAndStackedPlanesKeepTheirOwnTracedPrimary() {
+        var scene = new World();
+        scene.floor(0);
+        scene.floor(2);
+        for (var quality : Quality.values()) {
+            var field = solve(scene, SMALL, BEAM, quality);
+            var floor = sample(field, 0, 0, 0, 1);
+            var roof = sample(field, 0, 2, 0, 1);
+            assertEquals(0, floor.anchorY());
+            assertEquals(2, roof.anchorY());
+            assertEquals(15, floor.mask());
+            assertEquals(15, roof.mask());
+            for (int z = 0; z < 2; z++) for (int x = 0; x < 2; x++) {
+                assertEquals(0, field.incident(x, 0, z, 1)[0]);
+                assertEquals(1, field.incident(x, 2, z, 1)[0]);
+            }
+            assertFalse(floor.sunlit());
+            assertTrue(roof.sunlit());
+        }
+    }
+
+    @Test void singleRoofBlockSplitsCoveredAndUncoveredFloor() {
+        var scene = new World();
+        scene.floor(0);
+        scene.set(0, 2, 0, WHITE);
+        for (var quality : Quality.values()) {
+            var field = solve(scene, SMALL, BEAM, quality);
+            assertEquals(1, sample(field, 0, 0, 0, 1).mask());
+            assertEquals(14, sample(field, 1, 0, 0, 1).mask());
+            assertEquals(0, field.incident(0, 0, 0, 1)[0]);
+            assertEquals(1, field.incident(1, 0, 0, 1)[0]);
+        }
+    }
+
+    @Test void eachMemberRetainsExactDirectionalAndEmitterOcclusion() {
+        var scene = new World();
+        scene.floor(0);
+        scene.set(2, 2, 0, WHITE);
+        var slant = new Sun(0.6, 0.8, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+        for (var quality : Quality.values()) {
+            var field = solve(scene, SMALL, slant, quality);
+            var patch = sample(field, 0, 0, 0, 1);
+            assertEquals(15, patch.mask());
+            assertEquals(patch, sample(field, 1, 0, 0, 1));
+            assertTrue(field.incident(0, 0, 0, 1)[0] > 0);
+            assertEquals(0, field.incident(1, 0, 0, 1)[0]);
+            assertTrue(patch.members().stream().anyMatch(m -> m.x() == 0 && m.z() == 0 && m.sunlit()));
+            assertTrue(patch.members().stream().anyMatch(m -> m.x() == 1 && m.z() == 0 && !m.sunlit()));
+
+            scene.lights = List.of(new Emitter(3.5, 5, 0.5, 2, 1, 0.2f));
+            field.restart(scene, DARK);
+            finish(field);
+            assertTrue(field.incident(0, 0, 0, 1)[0] > 0);
+            assertEquals(0, field.incident(1, 0, 0, 1)[0]);
+            scene.lights = List.of();
+        }
+    }
+
+    @Test void representativeSkyUsesTheNearQuadratureIncludingMixedSky() {
+        var scene = new VoxelTransportPacing.Rooms();
+        var bounds = new Bounds(0, 0, 0, 32, 32, 32);
+        for (var quality : Quality.values()) {
+            var coarse = solve(scene, bounds, SKY, quality);
+            var exact = near(scene, VoxelTransportPacing.START, SKY, quality);
+            int mixed = 0;
+            for (var patch : coarse.snapshot().samples()) {
+                float[] expected = exact.incident(patch.representativeX(), patch.representativeY(),
+                    patch.representativeZ(), patch.normal());
+                assertEquals(expected[0], patch.primary().r());
+                assertEquals(expected[1], patch.primary().g());
+                assertEquals(expected[2], patch.primary().b());
+                if (patch.skyVisibility() > 0 && patch.skyVisibility() < 1) mixed++;
+            }
+            assertTrue(mixed > 0);
+            assertTrue(coarse.groupCount() < coarse.faceCount());
+            assertTrue(coarse.visibilityRays() < exact.visibilityRays());
+        }
+    }
+
+    @Test void firstBounceUsesActualHitMaterialAndExactHitMemberPrimary() {
+        var scene = new VoxelTransportPacing.Rooms();
+        scene.lights(List.of(new Emitter(7.5, 5.5, 7.5, 1.4f, 0.7f, 0.25f)));
+        // Neighboring faces share incident radiance but retain different donor reflectance.
+        scene.set(3, 6, 6, VoxelTransport.DIFFUSE | 0xe03020);
+        scene.set(3, 6, 7, VoxelTransport.DIFFUSE | 0x20c0e0);
+        var bounds = new Bounds(0, 0, 0, 32, 32, 32);
+        for (var quality : Quality.values()) {
+            var coarse = solve(scene, bounds, DARK, quality);
+            var exact = near(scene, VoxelTransportPacing.START, DARK, quality);
+            double bounce = 0;
+            for (var patch : coarse.snapshot().samples()) {
+                float[] expected = exact.incident(patch.representativeX(), patch.representativeY(),
+                    patch.representativeZ(), patch.normal());
+                assertEquals(expected[3], patch.firstBounce().r());
+                assertEquals(expected[4], patch.firstBounce().g());
+                assertEquals(expected[5], patch.firstBounce().b());
+                bounce += patch.firstBounce().r();
+            }
+            assertTrue(bounce > 0);
+            assertArrayEquals(new float[9], coarse.incident(25, 3, 23, 1));
+        }
+    }
+
+    @Test void warmRestartRetainsTopologyAndMatchesAColdSolve() {
+        var scene = new VoxelTransportPacing.Rooms();
+        var bounds = new Bounds(0, 0, 0, 32, 32, 32);
+        for (var quality : Quality.values()) {
+            var field = solve(scene, bounds, BEAM, quality);
+            var old = field.snapshot();
+            long visibility = field.visibilityRays();
+            scene.lamp(true);
+            var tilted = new Sun(0.6, 0.8, 0, 1);
+            field.restart(scene, tilted);
+            assertFalse(field.complete());
+            assertThrows(IllegalStateException.class, field::snapshot);
+            assertArrayEquals(new float[9], field.incident(7, 3, 7, 1));
+            finish(field);
+            var cold = solve(scene, bounds, tilted, quality);
+            assertEquals(visibility, field.visibilityRays());
+            assertEquals(cold.snapshot(), field.snapshot());
+            for (var patch : field.snapshot().samples()) for (var member : patch.members())
+                assertArrayEquals(cold.incident(member.x(), member.y(), member.z(), member.normal()),
+                    field.incident(member.x(), member.y(), member.z(), member.normal()));
+            assertEquals(BEAM, old.sun());
+            assertThrows(UnsupportedOperationException.class, () -> old.samples().clear());
+            assertThrows(UnsupportedOperationException.class, () -> old.samples().getFirst().members().clear());
+            scene.lamp(false);
+        }
+    }
+
+    @Test void zeroBudgetYieldsAfterAtMostOneRayAndPreservesTheResult() {
+        var scene = new World();
+        scene.floor(0);
+        scene.set(2, 2, 0, WHITE);
+        scene.lights = List.of(new Emitter(3.5, 5, 0.5, 2, 1, 0.2f));
+        var bounds = new Bounds(0, 0, 0, 4, 4, 4);
+        for (var quality : Quality.values()) {
+            var field = new CoarseField(scene, bounds, BEAM, quality);
+            LongSupplier clock = new LongSupplier() {
+                long ticks;
+                @Override public long getAsLong() { return ++ticks; }
+            };
+            int steps = 0;
+            while (!field.complete()) {
+                long before = field.primaryRays() + field.visibilityRays();
+                field.advance(0, clock);
+                assertTrue(field.primaryRays() + field.visibilityRays() - before <= 1);
+                assertTrue(++steps < 50_000);
+            }
+            assertEquals(solve(scene, bounds, BEAM, quality).snapshot(), field.snapshot());
+        }
+    }
+
+    @Test void regionalCaptureScansOnlyReceiverSectionsAndClipsToBounds() {
+        var scene = new World();
+        scene.floor(0);
+        CoarseField.RegionalScene regional = new CoarseField.RegionalScene() {
+            @Override public List<Bounds> receiverRegions() {
+                return List.of(new Bounds(0, 0, 0, 2, 1, 2), new Bounds(100, 100, 100, 16, 16, 16));
+            }
+            @Override public int cell(int x, int y, int z) { return scene.cell(x, y, z); }
+            @Override public boolean openSky(int x, int y, int z) { return scene.openSky(x, y, z); }
+            @Override public List<Emitter> emitters(int x, int y, int z) { return scene.emitters(x, y, z); }
+        };
+        var bounds = new Bounds(-32, -32, -32, 64, 64, 64);
+        var field = solve(regional, bounds, BEAM, Quality.FAST);
+        assertEquals(4, field.knownCells());
+        assertEquals(0, field.unknownCells());
+        assertEquals(16, field.faceCount());
+        assertEquals(15, sample(field, 0, 0, 0, 1).mask());
+    }
+
+    @Test void missingVoxelsCannotProvideSkyOrInventReceivers() {
+        Scene unknown = new Scene() {
+            @Override public int cell(int x, int y, int z) { return VoxelTransport.UNKNOWN; }
+            @Override public boolean openSky(int x, int y, int z) { return false; }
+            @Override public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        var field = solve(unknown, new Bounds(0, 0, 0, 4, 4, 4), SKY, Quality.FAST);
+        assertEquals(0, field.groupCount());
+        assertEquals(0, field.knownCells());
+        assertEquals(64, field.unknownCells());
+        assertEquals(0, field.primaryRays() + field.visibilityRays());
+        assertTrue(field.snapshot().samples().isEmpty());
+    }
+
+    @Test void snapshotSelfEmissionUsesTheExistingLinearPalette() {
+        World scene = new World() {
+            @Override public int emission(int x, int y, int z) {
+                return x == 0 && y == 0 && z == 0 ? 15 | (1 << 4) : 0;
+            }
+        };
+        scene.set(0, 0, 0, WHITE);
+        var field = solve(scene, SMALL, DARK, Quality.FAST);
+        var member = sample(field, 0, 0, 0, 1).members().getFirst();
+        assertEquals(VoxelTransport.emitterTint(1, 0), member.emitted().r());
+        assertEquals(VoxelTransport.emitterTint(1, 1), member.emitted().g());
+        assertEquals(VoxelTransport.emitterTint(1, 2), member.emitted().b());
+    }
+
+    @Test void snapshotFreezingYieldsAndMatchesUninterruptedEndpoint() {
+        World scene = new World();
+        scene.floor(0); scene.floor(3);
+        var field = solve(scene, SMALL, SKY, Quality.FAST);
+        var expected = solve(scene, SMALL, SKY, Quality.FAST).snapshot();
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        int slices = 0;
+        while (!field.prepareSnapshot(1, clock::getAndIncrement)) assertTrue(++slices < 1000);
+        assertEquals(field.groupCount(), slices);
+        assertEquals(expected, field.snapshot());
+    }
+}

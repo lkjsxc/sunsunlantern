@@ -3,6 +3,8 @@ layout(location = 6) in vec2 lanternBlockSky;
 layout(location = 7) in vec3 lanternMaterialTint;
 layout(location = 8) in float lanternAuthoredPeak;
 
+struct LanternDetailSun { vec4 direction; vec4 beam; vec4 region; };
+
 layout(std140) uniform LanternGi {
     vec4 GiCameraInDomain;
     ivec4 GiOptions; // domain size, inspection layer, atlas origin, camera skylight flag
@@ -11,6 +13,9 @@ layout(std140) uniform LanternGi {
     vec4 GiSkyLight;
     vec4 GiSunTags;
     vec4 GiSunWeights;
+    LanternDetailSun GiDetailSun[4];
+    vec4 GiCollarBefore; // previous world-domain origin, rebased to the addressed domain
+    vec4 GiCollarAfter; // completed target origin, and shared draw-clock progress
 };
 uniform sampler2D LanternRadiance;
 uniform sampler2D LanternRadianceValid;
@@ -39,6 +44,30 @@ float lanternProgress(float validity, inout float priorCoverage) {
     return (code - 3.0 + GiCameraInDomain.w) / 252.0;
 }
 #endif
+
+// Local nearest detail. A zero word reaches no retained Sun/Region lookup.
+vec3 lanternSunDetail(float encoded, vec3 world, int face) {
+    int word = int(round(encoded));
+    if (word == 0) return vec3(0.0);
+    LanternDetailSun source = GiDetailSun[word >> 9];
+    // The Region belongs to this endpoint's ticket, not the live view.
+    vec3 delta = abs(world - source.region.xyz);
+    float distance = max(delta.x, max(delta.y, delta.z));
+    float weight = source.region.w == 0.0 ? 1.0 : clamp((source.region.w - distance) * 0.5, 0.0, 1.0);
+    if (weight == 0.0) return vec3(0.0);
+    vec2 plane = face >= 4 ? world.yz : face >= 2 ? world.xy : world.xz;
+    // Expand the center subcell toward the face edges instead of crossfading
+    // two shadow positions. Each endpoint keeps a full-contrast binary mask.
+    vec2 q = fract(plane);
+    if (weight < 1.0) q = 0.5 + (q - 0.5) * (1.0 + 2.0 * weight) / 3.0;
+    ivec2 subcell = clamp(ivec2(floor(q * 3.0)), ivec2(0), ivec2(2));
+    int bit = subcell.x + 3 * subcell.y;
+    int difference = ((word >> bit) & 1) - ((word >> 4) & 1);
+    if (difference == 0) return vec3(0.0);
+    float cosine = face < 2 ? source.direction.y : face < 4 ? source.direction.z : source.direction.x;
+    cosine *= (face & 1) == 0 ? -1.0 : 1.0;
+    return float(difference) * max(0.0, cosine) * source.direction.w * source.beam.rgb;
+}
 
 bool lanternGiMatches(float candidate, float owner, bool matchBeamOnly) {
     return matchBeamOnly ? candidate >= 1.0 && (candidate >= 3.0) == (owner >= 3.0) : candidate == owner;
@@ -113,6 +142,21 @@ vec3 lanternGiSurface(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int face
     return lowerWeight > 0.0 ? lanternInsetHeight(own, incident.a, cell, size, lowerWeight, 0) : own;
 }
 
+
+// Domain relocation changes addressing immediately, but its displayed collar
+// waits for a completed ticket. Queued moves never restart a partly shown blend.
+float lanternDomainCollar(vec3 world, int size) {
+    vec3 before = world - GiCollarBefore.xyz;
+    vec3 edge = min(before, float(size) - before);
+    float a = smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)));
+    if (GiCollarAfter.w <= 0.0) return a;
+    vec3 after = world - GiCollarAfter.xyz;
+    edge = min(after, float(size) - after);
+    float b = smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)));
+    // Preserve exactly covered interiors and the old scalar arithmetic.
+    return a == b || GiCollarAfter.w >= 1.0 ? b : mix(a, b, GiCollarAfter.w);
+}
+
 vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     coverage = 0.0;
     vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
@@ -169,17 +213,20 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         int layer = max(1, GiOptions.y - 1);
         vec3 component = texelFetch(LanternRadiance, texel + ivec2(layer, 0), 0).rgb;
         if (lowerWeight > 0.0) component = lanternInsetHeight(component, incident.a, cell, size, lowerWeight, layer);
+        if (layer == 1) {
+            float word = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
+            vec3 detail = lanternSunDetail(word, world, face);
+            component = max(vec3(0.0), component + max(detail, -component));
+        }
         if (GiOptions.y == 1) component = giToLinear(albedo) * component
             + texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
         return giToDisplay(component);
     }
     if (GiOptions.y == 5) return vec3(incident.a - (incident.a >= 3.0 ? 3.0 : 1.0));
 
-    vec3 edge = min(world, float(size) - world);
-    coverage = smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)));
-    // A snapped cache can move even when the receiver remains on the same face.
-    // Taper in camera space as well, so losing the far side of a tile during
-    // traversal does not switch a fully weighted receiver straight to mesh light.
+    coverage = lanternDomainCollar(world, size);
+    // The existing camera taper is unchanged. Ordinary snapped movement retires
+    // departed cells only beyond its support; overlap retains its solved light.
     vec3 distanceToEye = abs(lanternGiPosition);
     float radius = max(distanceToEye.x, max(distanceToEye.y, distanceToEye.z));
     coverage *= 1.0 - smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius);
@@ -187,11 +234,15 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     if (coverage == 0.0) return vec3(0.0);
     vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
     vec3 reflectance = giToLinear(albedo);
+    float detailWord = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
+    vec3 detail = lanternSunDetail(detailWord, world, face);
 #ifdef LANTERN_GI_SETTLED
-    return reflectance * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + emitted;
+    vec3 surface = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+    return reflectance * max(vec3(0.0), surface + max(detail, -surface)) + emitted;
 #else
     if (validity == 1.0) {
-        return reflectance * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + emitted;
+        vec3 surface = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+        return reflectance * max(vec3(0.0), surface + max(detail, -surface)) + emitted;
     }
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
     float t = lanternProgress(validity, prior.a);
@@ -199,16 +250,36 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     float k = a + t;
     coverage *= k;
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
+    float oldDetailWord = a > 0.0 && oldVisibility > 0.0
+        ? texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a : 0.0;
+    vec3 oldDetail = lanternSunDetail(oldDetailWord, world, face);
     vec3 result;
     if (oldVisibility == incident.a) {
+        // Retargeting reconstructs RGB but retains a binary mask. Bound each
+        // subtraction before blending so it cannot cancel the other endpoint's light.
+        // A subtractive mask has a lit center and therefore no spatial interpolation.
+        vec3 targetBase = incident.rgb, previousBase = prior.rgb;
+        if (lowerWeight > 0.0) {
+            if (any(lessThan(detail, vec3(0.0)))) {
+                targetBase = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+            }
+            if (any(lessThan(oldDetail, vec3(0.0)))) {
+                previousBase = lanternGiSurface(vec4(prior.rgb, oldVisibility), world, axis, cell, face, size, lowerWeight);
+            }
+        }
+        detail = max(detail, -targetBase);
+        oldDetail = max(oldDetail, -previousBase);
         incident.rgb = (a * prior.rgb + t * incident.rgb) / max(k, 0.000001);
         result = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
     } else {
         vec3 before = a > 0.0 && oldVisibility > 0.0
             ? lanternGiSurface(vec4(prior.rgb, oldVisibility), world, axis, cell, face, size, lowerWeight) : vec3(0.0);
         vec3 after = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+        detail = max(detail, -after);
+        oldDetail = max(oldDetail, -before);
         result = (a * before + t * after) / max(k, 0.000001);
     }
-    return reflectance * result + emitted;
+    result += (a * oldDetail + t * detail) / max(k, 0.000001);
+    return reflectance * max(vec3(0.0), result) + emitted;
 #endif
 }

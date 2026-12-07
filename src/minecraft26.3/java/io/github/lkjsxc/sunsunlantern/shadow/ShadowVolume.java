@@ -119,6 +119,13 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         OpenAirSections.copyColumn(this, x, y, z, height, min, max, OPEN_AIR, target, offset, stride);
     }
 
+    /** Borrow only an actual current captured coordinate, never a toroidal alias.
+     * The caller seals transport edits before publishing these references. */
+    TransportSection sharedTransport(ClientLevel expected, int x, int y, int z) {
+        if (expected != level || !trackTransport || !contains(origin, x, y, z)) return null;
+        return capturedSection(x, y, z);
+    }
+
     @Override
     public TransportSection capturedSection(int x, int y, int z) {
         int slot = slot(x, y, z);

@@ -2,8 +2,11 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.core.FarOptics.DiffuseTier;
+import io.github.lkjsxc.sunsunlantern.core.FarOptics.CollarFrame;
 import io.github.lkjsxc.sunsunlantern.core.GiTracePlane;
 import io.github.lkjsxc.sunsunlantern.core.GiDisplayHistory;
+import io.github.lkjsxc.sunsunlantern.core.SunDetail;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -19,6 +22,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 /** Opt-in proof harness. The writer replays accepted packed texture ranges in submission order. */
 final class GiFrameTrace {
     private record Span(short[] upward, int x, int row) {}
+    private record DetailPatch(int face, short[] layers) {}
 
     static final class Frame {
         long number, time, interval, workerNs = -1, uploadNs = -1, visibility = -1, source = -1;
@@ -26,9 +30,16 @@ final class GiFrameTrace {
         String event, emitterChange = "NONE";
         DiffuseTier tier;
         Domain domain;
+        CollarFrame collar;
         double cameraX, cameraY, cameraZ;
         float displayClock, displayPhase;
         final float[] tags = new float[GiDisplayHistory.SUN_GROUPS], weights = new float[GiDisplayHistory.SUN_GROUPS];
+        final Sun[] detailSuns = new Sun[SunDetail.KEYS];
+        final SunDetail.Region[] detailRegions = new SunDetail.Region[SunDetail.KEYS];
+        long detailRays = -1, detailCandidates = -1, detailCertified = -1, coreBytes = -1;
+        long sunReuses, clearedSunFaces, clearedSunWords, historyDetailBytes, memoryNs;
+        int mixedFaces = -1;
+        ArrayList<DetailPatch> detailPatches;
         boolean changing, bound, sunChange, geometryChange, recentered, complete;
         ArrayList<Span> spans;
         byte[] mask;
@@ -105,6 +116,12 @@ final class GiFrameTrace {
         frame.spans.add(new Span(upward, atlasX, row));
     }
 
+    void detailPatch(int face, short[] layers) {
+        if (frame == null) return;
+        if (frame.detailPatches == null) frame.detailPatches = new ArrayList<>();
+        frame.detailPatches.add(new DetailPatch(face, layers.clone()));
+    }
+
     void mask(ByteBuffer pixels) {
         if (frame == null) return;
         frame.mask = new byte[size * size];
@@ -128,14 +145,16 @@ final class GiFrameTrace {
             try (BufferedWriter out = Files.newBufferedWriter(partial, StandardOpenOption.CREATE_NEW)) {
                 out.write("frame,time_ns,interval_ns,event,quality,domain_x,domain_y,domain_z,bands,sweep,worker_ns,upload_ns,"
                     + "x,y,z,state,center_y,mean_y,coverage,bounce1_y,bounce2_y,center_r,center_g,center_b,"
-                    + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,display_clock,display_phase,"
-                    + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete,radiance_bytes,radiance_writes,mask_bytes,changing_pipeline\n");
+                    + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,detail_word,previous_detail_word,detail_fade,previous_detail_fade,detail_mean_difference,previous_detail_mean_difference,display_clock,display_phase,"
+                    + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete,radiance_bytes,radiance_writes,mask_bytes,changing_pipeline,detail_rays,detail_candidates,detail_certified,mixed_faces,core_bytes,history_detail_bytes,sun_key_reuses,cleared_sun_faces,cleared_sun_words,memory_accounting_ns,collar_before_x,collar_before_y,collar_before_z,collar_after_x,collar_after_y,collar_after_z,collar_progress\n");
                 while (true) {
                     Frame f = queue.take();
                     if (f == STOP) break;
                     if (f.spans != null) for (Span span : f.spans) {
                         plane.radiance(span.upward(), span.x(), span.row());
                     }
+                    // Key retirement follows this draw's accepted spans, before its uniform snapshot.
+                    if (f.detailPatches != null) for (DetailPatch patch : f.detailPatches) plane.detailPatch(patch.face(), patch.layers());
                     if (f.mask != null) plane.maskSlice(f.mask);
                     writeFrame(out, f);
                     out.flush();
@@ -157,8 +176,13 @@ final class GiFrameTrace {
             + "," + f.bands + "," + f.sweep + "," + f.workerNs + "," + f.uploadNs + ",";
         String suffix = "," + f.displayClock + "," + f.displayPhase + "," + f.bound + "," + f.sunChange + "," + f.geometryChange + "," + f.emitterChange + ","
             + f.recentered + "," + f.visibility + "," + f.source + "," + f.cells + "," + f.workerSweeps + "," + f.complete
-            + "," + f.radianceBytes + "," + f.radianceWrites + "," + f.maskBytes + "," + f.changing + "\n";
+            + "," + f.radianceBytes + "," + f.radianceWrites + "," + f.maskBytes + "," + f.changing
+            + "," + f.detailRays + "," + f.detailCandidates + "," + f.detailCertified + "," + f.mixedFaces
+            + "," + f.coreBytes + "," + f.historyDetailBytes + "," + f.sunReuses + "," + f.clearedSunFaces + "," + f.clearedSunWords + "," + f.memoryNs + collarColumns(f.collar) + "\n";
+        plane.collar(f.collar);
         plane.sunRelease(f.tags, f.weights);
+        plane.detailSuns(f.detailSuns);
+        plane.detailRegions(f.detailRegions);
         for (int dz = 0; dz < depth; dz++) {
             for (int dx = 0; dx < width; dx++) {
                 int x = x0 + dx, z = z0 + dz;
@@ -174,9 +198,20 @@ final class GiFrameTrace {
                         + "," + s.targetCenterY() + "," + s.targetMeanY() + "," + s.localCenterY() + "," + s.localMeanY()
                         + "," + s.transitionCoverage() + "," + s.transitionWeight() + "," + s.displayedTargetIndirectY());
                 }
+                out.write("," + plane.detailWord(x, z, false) + "," + plane.detailWord(x, z, true)
+                    + "," + plane.detailFade(x, z, false) + "," + plane.detailFade(x, z, true)
+                    + "," + plane.detailMeanDifference(x, z, false) + "," + plane.detailMeanDifference(x, z, true));
                 out.write(suffix);
             }
         }
+    }
+
+    private static String collarColumns(CollarFrame collar) {
+        if (collar == null) return ",,,,,,,";
+        var a = collar.before();
+        var b = collar.after();
+        return "," + a.x() + "," + a.y() + "," + a.z()
+            + "," + b.x() + "," + b.y() + "," + b.z() + "," + collar.progress();
     }
 
     void close() {

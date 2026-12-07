@@ -274,4 +274,267 @@ final class GiTracePlaneTest {
         // The intervening cardinal faces are revoked or unknown.
         assertEquals(0, at(-1, -1).meanY());
     }
+
+    private void setDetail(int x, int z, int targetWord, int oldWord, float center) {
+        short[] layers = new short[8];
+        for (int c = 0; c < 3; c++) {
+            layers[c] = Float.floatToFloat16(.25f * center);
+            layers[4 + c] = Float.floatToFloat16(.125f * center);
+        }
+        layers[3] = Float.floatToFloat16(targetWord);
+        layers[7] = Float.floatToFloat16(oldWord);
+        int cell = ((SIZE - 1) * SIZE + Math.floorMod(z, SIZE)) * SIZE + Math.floorMod(x, SIZE);
+        plane.detailPatch(cell * 6 + 1, layers);
+    }
+
+    @Test void nearestSubcellAreaMeanUsesEachRetainedSunAndNeverChangesCenterOrBounce() {
+        var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+        suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
+        suns[1] = new VoxelTransport.Sun(0, 1, 0, 1, 2, 2, 2);
+        plane.detailSuns(suns);
+        suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 100, 100, 100);
+        upload(-1, -1, 3, 3, 3, 1, 1);
+        valid(-1, -1, 255);
+        var baseline = at(-1, -1);
+        setDetail(-1, -1, SunDetail.word(438, 0), SunDetail.word(292, 1), 3);
+        var settled = at(-1, -1);
+        assertEquals(3 - 1f / 3, settled.targetMeanY(), 1e-6);
+        assertEquals(settled.targetMeanY(), settled.localMeanY(), 1e-6);
+        assertEquals(baseline.centerY(), settled.centerY());
+        assertEquals(baseline.red(), settled.red());
+        assertEquals(baseline.bounce1Y(), settled.bounce1Y());
+        assertEquals(baseline.bounce2Y(), settled.bounce2Y());
+        valid(-1, -1, 129);
+        var blended = at(-1, -1);
+        float w = blended.transitionWeight();
+        assertEquals(3 + (1 - w) * 2f / 3 - w / 3, blended.localMeanY(), 1e-6);
+        assertEquals(3f, blended.localCenterY());
+        valid(-1, -1, 1);
+        assertEquals(State.revoked, at(-1, -1).state());
+        assertEquals(0, at(-1, -1).meanY());
+        valid(-1, -1, 0);
+        assertEquals(State.pending, at(-1, -1).state());
+        assertTrue(Float.isNaN(at(-1, -1).meanY()));
+        upload(-1, -1, 0, 3, 3, 1);
+        setDetail(-1, -1, SunDetail.word(438, 0), SunDetail.word(292, 1), 3);
+        valid(-1, -1, 255);
+        assertEquals(State.absent, at(-1, -1).state());
+    }
+
+    @Test void physicalMaskRetirementPatchesPreserveTraceBounceAndDropOnlyTheCorrection() {
+        var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+        suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
+        plane.detailSuns(suns);
+        upload(-1, -1, 1, 2, 2, 1);
+        valid(-1, -1, 255);
+        setDetail(-1, -1, SunDetail.word(292, 0), 0, 2);
+        var before = at(-1, -1);
+        assertEquals(2 + 1f / 3, before.meanY(), 1e-6);
+        setDetail(-1, -1, 0, 0, 2);
+        var after = at(-1, -1);
+        assertEquals(2f, after.meanY());
+        assertEquals(before.centerY(), after.centerY());
+        assertEquals(before.bounce1Y(), after.bounce1Y());
+        assertEquals(before.bounce2Y(), after.bounce2Y());
+        assertEquals(0, plane.detailWord(-1, -1, false));
+    }
+
+
+    @Test void subtractiveDetailFloorsRgbPerEndpointBeforeAveragingOrBlending() {
+        for (boolean colored : new boolean[]{false, true}) {
+            var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+            suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, colored ? .5f : 1, colored ? .25f : 1);
+            suns[1] = new VoxelTransport.Sun(0, 1, 0, 1, colored ? .25f : 1, 1, colored ? .5f : 1);
+            plane.detailSuns(suns);
+            upload(-1, -1, 3, .5f, .5f, 1);
+            valid(-1, -1, 255);
+            var baseline = at(-1, -1);
+            setDetail(-1, -1, SunDetail.word(16, 0), SunDetail.word(16, 1), .5f);
+            // Only the center is lit. In the colored case the eight dark cells retain
+            // blue from the target and red from the previous endpoint after RGB flooring.
+            float targetMean = (.5f + 8 * (colored ? .25f * .0722f : 0)) / 9;
+            float priorMean = (.5f + 8 * (colored ? .25f * .2126f : 0)) / 9;
+            for (int code : new int[]{2, 129, 255}) {
+                valid(-1, -1, code);
+                var shown = at(-1, -1);
+                float w = shown.transitionWeight();
+                assertEquals(targetMean, shown.targetMeanY(), 1e-6);
+                assertEquals((1 - w) * priorMean + w * targetMean, shown.localMeanY(), 1e-6);
+                assertEquals(baseline.centerY(), shown.centerY());
+                assertEquals(baseline.red(), shown.red());
+                assertEquals(baseline.bounce1Y(), shown.bounce1Y());
+                assertEquals(baseline.bounce2Y(), shown.bounce2Y());
+            }
+        }
+    }
+
+    @Test void interruptedHistoryKeepsNearerMaskWithoutSubtractingMoreThanItsBlendedCenter() {
+        for (boolean initiallyLit : new boolean[]{false, true}) {
+            var bounds = new Domain(0, 0, 0, SIZE);
+            var publication = new GiPublication(SIZE);
+            var history = new GiDisplayHistory(SIZE);
+            var trace = new GiTracePlane(SIZE, 0);
+            publication.domain(bounds);
+            history.frame(0);
+            var sun = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
+            int key = history.sunKey(sun, publication, (face, layers) -> fail("unexpected retirement"));
+            int word = SunDetail.word(16, key);
+            var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+            suns[key] = sun;
+            trace.detailSuns(suns);
+            class Replay {
+                long now;
+                void mask() {
+                    var submitted = ByteBuffer.allocate(SIZE * SIZE * SIZE);
+                    if (publication.writeMask(submitted, history)) trace.mask(submitted);
+                }
+                void advance(int frames) {
+                    for (int i = 0; i < frames; i++) {
+                        now += 100_000_000L;
+                        history.frame(now);
+                        mask();
+                    }
+                }
+                void submit(float center, boolean lit) {
+                    int faceWords = 4 * DiffuseField.LAYERS;
+                    var values = new short[SIZE * 6 * faceWords];
+                    int face = 7 * faceWords; // x=1, upward face
+                    for (int c = 0; c < 3; c++) values[face + c] = Float.floatToFloat16(center);
+                    values[face + 3] = Float.floatToFloat16(lit ? 3 : 1);
+                    values[face + 11] = Float.floatToFloat16(lit ? word : 0);
+                    var band = new DiffuseField.Band(0, 1, 6, values);
+                    publication.publish(publication.solve(true), 0, 1, 6, now, band::lit,
+                        (offset, x, row, width) -> {
+                            var staging = ShortBuffer.allocate(width * 6 * WORDS);
+                            history.pack(band, offset, row * SIZE + x, width, publication, staging);
+                            staging.flip();
+                            trace.radiance(trace.capture(staging, row, width), x, row);
+                        });
+                    mask();
+                }
+                GiTracePlane.Sample sample() {
+                    return trace.sample(bounds, 1, 1, 1, 1, 1, history.shaderPhase());
+                }
+            }
+            var replay = new Replay();
+            replay.submit(initiallyLit ? 1 : 0, initiallyLit);
+            replay.advance(20);
+            replay.submit(initiallyLit ? 0 : 1, !initiallyLit);
+            replay.advance(initiallyLit ? 8 : 12); // retain the lit mask on either side of halfway
+            float before = replay.sample().localCenterY();
+            assertTrue(before > .5f && before < 1);
+            replay.submit(1.25f, true);
+            var interrupted = replay.sample();
+            assertEquals(word, trace.detailWord(1, 1, true), "the nearer binary endpoint is unchanged");
+            assertEquals(0, interrupted.transitionWeight());
+            assertEquals(before, interrupted.localCenterY(), .001f, "baseline center history is unchanged");
+            assertEquals(interrupted.localCenterY() / 9, interrupted.localMeanY(), 1e-6,
+                "eight dark subcells are black, while the reconstructed center stays lit");
+            assertEquals(.25f + 1f / 9, interrupted.targetMeanY(), 1e-6);
+        }
+    }
+
+
+    @Test void currentAndPreviousLookupsUseCapturedRegionsAcrossLiveCameraAndDomainMovement() {
+        var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+        suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
+        suns[1] = new VoxelTransport.Sun(0, 1, 0, 1, 2, 2, 2);
+        var regions = new SunDetail.Region[SunDetail.KEYS];
+        regions[0] = new SunDetail.Region(-1, -1, 7, 8);
+        regions[1] = new SunDetail.Region(-1, -1, 5, 8);
+        plane.detailSuns(suns);
+        plane.detailRegions(regions);
+        regions[0] = null; // queued trace snapshots own the array
+        upload(-1, -1, 1, 2, 2, 1);
+        setDetail(-1, -1, SunDetail.word(292, 0), SunDetail.word(292, 1), 2);
+        assertEquals(.25f, plane.detailFade(-1, -1, false), 1e-6);
+        assertEquals(1, plane.detailFade(-1, -1, true), 1e-6);
+        double targetArea = (1 - Math.log(2)) / 2;
+        assertEquals(targetArea, plane.detailMeanDifference(-1, -1, false), .0015);
+        assertEquals(1f / 3, plane.detailMeanDifference(-1, -1, true), 1e-6);
+        for (int code : new int[]{2, 129, 255}) {
+            valid(-1, -1, code);
+            var shown = at(-1, -1);
+            float w = shown.transitionWeight();
+            assertEquals(2 + targetArea, shown.targetMeanY(), .0015);
+            assertEquals(2 + (1 - w) * 2f / 3 + w * targetArea, shown.localMeanY(), .0015);
+            assertEquals(2, shown.localCenterY());
+            var moved = plane.sample(domain, -1, -1, -.5, 0, 1.5, PHASE);
+            assertEquals(shown.localMeanY(), moved.localMeanY(), "a live camera move cannot move old detail");
+            var recentered = plane.sample(new Domain(-1, -2, -1, SIZE), -1, -1, -.5, 0, 1.5, PHASE);
+            assertEquals(shown.localMeanY(), recentered.localMeanY(), "domain coordinates do not define the Region");
+        }
+    }
+
+    @Test void boundaryMeanIntegratesMovedBinaryEdgesRatherThanScalingAnOldMask() {
+        var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+        suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1);
+        var regions = new SunDetail.Region[SunDetail.KEYS];
+        regions[0] = new SunDetail.Region(7, -1, -1, 8);
+        plane.detailSuns(suns);
+        plane.detailRegions(regions);
+        upload(-1, -1, 1, 2, 2, 1);
+        valid(-1, -1, 255);
+        for (int bits : new int[]{73, 292}) {
+            setDetail(-1, -1, SunDetail.word(bits, 0), 0, 2);
+            double expected = bits == 73 ? 0 : (5 - Math.sqrt(17)) / 4;
+            assertEquals(.25f, plane.detailFade(-1, -1, false), 1e-6);
+            assertEquals(expected, plane.detailMeanDifference(-1, -1, false), .0015);
+            assertEquals(2 + expected, at(-1, -1).meanY(), .0015);
+        }
+    }
+
+    @Test void boundaryLookupCapsEachEndpointBeforeTemporalBlend() {
+        for (boolean colored : new boolean[]{false, true}) {
+            var suns = new VoxelTransport.Sun[SunDetail.KEYS];
+            suns[0] = new VoxelTransport.Sun(0, 1, 0, 1, 1, colored ? .5f : 1, colored ? .25f : 1);
+            suns[1] = new VoxelTransport.Sun(0, 1, 0, 1, colored ? .125f : 1, 1, colored ? .5f : 1);
+            var regions = new SunDetail.Region[SunDetail.KEYS];
+            regions[0] = new SunDetail.Region(-1, 7, -1, 8);
+            regions[1] = new SunDetail.Region(-1, 5, -1, 8);
+            plane.detailSuns(suns);
+            plane.detailRegions(regions);
+            upload(-1, -1, 3, .5f, .25f, 1);
+            setDetail(-1, -1, SunDetail.word(16, 0), SunDetail.word(16, 1), .5f);
+            assertEquals(.5f, plane.detailFade(-1, -1, false), 1e-6);
+            assertEquals(1, plane.detailFade(-1, -1, true));
+            // The target's center footprint expands to one quarter of the face.
+            // Outside it the full beam is subtracted, capped separately in RGB.
+            float after = .125f + (colored ? .75f * .25f * .0722f : 0);
+            float before = (.25f + (colored ? 8 * .125f * .2126f : 0)) / 9;
+            for (int code : new int[]{2, 129, 255}) {
+                valid(-1, -1, code);
+                var shown = at(-1, -1);
+                float weight = shown.transitionWeight();
+                assertEquals(after, shown.targetMeanY(), 1e-6);
+                assertEquals((1 - weight) * before + weight * after, shown.localMeanY(), 1e-6);
+                assertEquals((1 - weight) * .25f + weight * .5f, shown.localCenterY(), 1e-6);
+            }
+        }
+    }
+
+    @Test void cachedLookupAreasFollowRegionReplacementAndWorldCoordinateAliases() {
+        var regions = new SunDetail.Region[SunDetail.KEYS];
+        regions[0] = new SunDetail.Region(7, -1, -1, 8);
+        plane.detailRegions(regions);
+        upload(-1, -1, 1, 2, 2, 1);
+        setDetail(-1, -1, SunDetail.word(292, 0), 0, 2);
+        double strip = (5 - Math.sqrt(17)) / 4;
+        assertEquals(strip, plane.detailMeanDifference(-1, -1, false), .0015);
+        assertEquals(1f / 3, plane.detailMeanDifference(-1 + SIZE, -1, false));
+        assertEquals(strip, plane.detailMeanDifference(-1, -1, false), .0015);
+        // A mask changes under the same Region without changing its lookup areas.
+        setDetail(-1, -1, SunDetail.word(73, 0), 0, 2);
+        assertEquals(0, plane.detailMeanDifference(-1, -1, false));
+        regions[0] = new SunDetail.Region(5, -1, -1, 8);
+        plane.detailRegions(regions);
+        assertEquals(1f / 3, plane.detailMeanDifference(-1, -1, false));
+        regions[0] = new SunDetail.Region(20, -1, -1, 8);
+        plane.detailRegions(regions);
+        assertEquals(0, plane.detailMeanDifference(-1, -1, false));
+        regions[0] = null;
+        plane.detailRegions(regions);
+        assertEquals(1f / 3, plane.detailMeanDifference(-1, -1, false));
+    }
+
 }

@@ -39,6 +39,33 @@ final class GiFrameBridgeTest {
         }
     }
 
+
+    @Test void transportPrimaryPackingUsesTheRetainedQuantizedSourceExactly() {
+        var key = new CelestialGiKey();
+        var bytes = ByteBuffer.allocate(CelestialUniforms.PRIMARY_BYTES).order(ByteOrder.nativeOrder());
+        for (int day = 0; day < 8; day++) {
+            for (int time : new int[]{0, 4000, 6000, 11160, 12000, 18000, 23999}) {
+                for (float weather : new float[]{0, .5f, 1}) {
+                    key.update(CelestialModel.evaluate(day * 24000L + time, .75, weather, weather));
+                    var sun = key.transport();
+                    bytes.clear();
+                    CelestialUniforms.primary(bytes, sun, 1.25f);
+                    assertEquals(CelestialUniforms.PRIMARY_BYTES, bytes.position());
+                    float[] expected = {(float) sun.x(), (float) sun.y(), (float) sun.z(), sun.power(),
+                        sun.red(), sun.green(), sun.blue(), 1.25f,
+                        sun.skyRed(), sun.skyGreen(), sun.skyBlue(), sun.skyPower()};
+                    for (int i = 0; i < expected.length; i++) {
+                        assertEquals(Float.floatToRawIntBits(expected[i]), bytes.getInt(i * 4));
+                    }
+                }
+            }
+        }
+        key.update(CelestialModel.evaluate(4000, 0, 0, 0));
+        var retained = key.transport();
+        key.update(CelestialModel.evaluate(4001, 0, 0, 0));
+        assertSame(retained, key.transport());
+    }
+
     @Test void capturedSourceOnlyDeltaDoesNotInvalidateHemisphereLinks() {
         var priorCells = new int[]{1, 2, 3};
         var priorTops = new int[]{4, 5};
@@ -69,5 +96,34 @@ final class GiFrameBridgeTest {
         assertTrue(dirty.columns().contains(new DirtyRegions.Column(0, 2)));
     }
 
+
+
+    @Test void retainedDetailUniformsPackThreeVec4sAndRebaseWorldAnchorsWithoutPrecisionLoss() {
+        var sun = new VoxelTransport.Sun(0, 1, 0, .75f, 2, 3, 4);
+        var region = new SunDetail.Region(30_000_009, 164, -30_000_014, 8);
+        var first = new VoxelTransport.Domain(30_000_000, 148, -30_000_032, 32);
+        var shifted = new VoxelTransport.Domain(29_999_992, 148, -30_000_024, 32);
+        var bytes = ByteBuffer.allocate(SunDetail.UNIFORM_BYTES).order(ByteOrder.nativeOrder());
+        CelestialUniforms.detailSun(bytes, sun, region, first);
+        assertEquals(48, bytes.position());
+        assertEquals(.75f, bytes.getFloat(12));
+        assertEquals(2, bytes.getFloat(16));
+        assertEquals(9.5f, bytes.getFloat(32));
+        assertEquals(16.5f, bytes.getFloat(36));
+        assertEquals(18.5f, bytes.getFloat(40));
+        assertEquals(8.5f, bytes.getFloat(44));
+        CelestialUniforms.detailSun(bytes, null, null, first);
+        for (int at = 48; at < 96; at += 4) assertEquals(0, bytes.getFloat(at));
+        CelestialUniforms.detailSun(bytes, sun, null, first);
+        for (int at = 128; at < 144; at += 4) assertEquals(0, bytes.getFloat(at));
+        CelestialUniforms.detailSun(bytes, sun, region, shifted);
+        assertEquals(192, bytes.position());
+        assertEquals(SunDetail.UNIFORM_BYTES, bytes.position());
+        assertEquals(17.5f, bytes.getFloat(176));
+        assertEquals(16.5f, bytes.getFloat(180));
+        assertEquals(10.5f, bytes.getFloat(184));
+        assertEquals(8.5f, bytes.getFloat(188));
+        assertEquals(30_000_009, region.x(), "rebasing never mutates the retained ticket");
+    }
 
 }
