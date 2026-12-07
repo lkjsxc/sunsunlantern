@@ -75,7 +75,8 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
                 return vec4(0.35 + 0.35 * axis + 0.10 * normal, 1.0);
             }
             if (lanternCoarseRevoked(sourceMask, slot)) {
-                if (mode > 1) return vec4(0.0, 0.0, 0.0, 1.0);
+                // The retained atmospheric sum has no separate inspection layers.
+                if (mode != 0) return vec4(0.0, 0.0, 0.0, 1.0);
                 vec3 celestial = vec3(texelFetch(light, base + ivec2(1, 0), 0).a,
                     texelFetch(light, base + ivec2(2, 0), 0).a, texelFetch(light, base + ivec2(3, 0), 0).a);
                 return vec4(giToLinear(albedo) * celestial, 1.0);
