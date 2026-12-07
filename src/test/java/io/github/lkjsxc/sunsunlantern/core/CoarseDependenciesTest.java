@@ -142,9 +142,9 @@ class CoarseDependenciesTest {
         var topology = new Topology(tiles, new int[][]{{}, {0}, {1}}, shapes,
             new short[][]{{}, {64}, {64}});
         var proof = new float[]{
-            1, 0, 1, 1, 0, 0,
-            1, 0, 0.00001f, 0.00001f, 0, 0,
-            1, 0, 0.00001f, 0.00001f, 0, 0
+            1, 0, 1, 1, 0, 0, 0,
+            1, 0, 0.00001f, 0.00001f, 0, 0, 0,
+            1, 0, 0.00001f, 0.00001f, 0, 0, 0
         };
         float[] zero = new float[3];
         var atlas = new CoarseAtlas(List.of(
@@ -223,7 +223,10 @@ class CoarseDependenciesTest {
         };
         var topology = new Topology(tiles, new int[][]{{}, {0}}, shapes,
             new short[][]{{}, {(short) 32768}});
-        var proof = new float[]{2, 0, 1, 1, 0.25f, 1.2f, 1, 0, 0.5f, 0.1f, 0, 0};
+        var proof = new float[]{
+            2, 0, 1, 1, 0.25f, 1.2f, 0,
+            1, 0, 0.5f, 0.1f, 0, 0, 0
+        };
         float[] zero = new float[3];
         var atlas = new CoarseAtlas(List.of(
             new CoarseAtlas.Face(0, 0, 0, 1, zero, zero, zero, 0, false, 0, false),

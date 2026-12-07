@@ -88,7 +88,9 @@ public final class CoarseDependencies implements Scene {
     /** Reverse edges between the actual Jacobi groups. The display tiles
      * are shared by multiple faces but never act as transport edges. */
     static final class Topology {
-        static final int PROOF_FIELDS = 6;
+        static final int PROOF_FIELDS = 7;
+        static final int LATER_ROUNDING = 1;
+        static final int FIRST_ROUNDING = 6;
         private final Tile[] tiles;
         private final int[] offsets, receivers;
         private final short[] groupFaces, transferWeights;
@@ -184,8 +186,9 @@ public final class CoarseDependencies implements Scene {
                         reached.set(receiver);
                     }
                 }
+                int roundingField = order == 1 ? FIRST_ROUNDING : LATER_ROUNDING;
                 for (int group = reached.nextSetBit(0); group >= 0; group = reached.nextSetBit(group + 1))
-                    next[group] += proof[group * PROOF_FIELDS + 1];
+                    next[group] = Math.nextUp(next[group] + proof[group * PROOF_FIELDS + roundingField]);
                 if (order == 1) System.arraycopy(next, 0, first, 0, next.length);
                 double[] scratch = incoming;
                 incoming = next;

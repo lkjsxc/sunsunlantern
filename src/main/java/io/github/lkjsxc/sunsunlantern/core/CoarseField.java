@@ -412,7 +412,33 @@ public final class CoarseField {
 
     private void bounceStep() {
         Group group = groups.get(bounceCursor);
+        if (sweep == 1) firstBounce(group);
+        else higherBounce(group);
+        if (++bounceCursor == groups.size()) {
+            bounceCursor = 0;
+            if (++sweep > quality.finalSweep()) phase = Phase.COMPLETE;
+        }
+    }
+
+    // Preserve the near solver's exact first bounce for the representative.
+    private void firstBounce(Group group) {
         float red = 0, green = 0, blue = 0;
+        for (int i = 0; i < group.hits.length; i++) {
+            int hit = group.hits[i];
+            if (hit < 0) continue;
+            float[] primary = members.get(hit).primary;
+            int material = group.materials[i];
+            red += VoxelTransport.albedo(material, 0) * primary[0];
+            green += VoxelTransport.albedo(material, 1) * primary[1];
+            blue += VoxelTransport.albedo(material, 2) * primary[2];
+        }
+        group.indirect[0] = red / group.hits.length;
+        group.indirect[1] = green / group.hits.length;
+        group.indirect[2] = blue / group.hits.length;
+    }
+
+    private void higherBounce(Group group) {
+        double red = 0, green = 0, blue = 0;
         int from = (sweep - 2) * 3;
         for (int i = 0; i < group.hits.length; i++) {
             int hit = group.hits[i];
@@ -421,20 +447,16 @@ public final class CoarseField {
             Group donorGroup = groups.get(donor.group);
             int material = group.materials[i];
             red += VoxelTransport.albedo(material, 0)
-                * (donor.primary[0] + (sweep == 1 ? 0 : donorGroup.indirect[from]));
+                * ((double) donor.primary[0] + donorGroup.indirect[from]);
             green += VoxelTransport.albedo(material, 1)
-                * (donor.primary[1] + (sweep == 1 ? 0 : donorGroup.indirect[from + 1]));
+                * ((double) donor.primary[1] + donorGroup.indirect[from + 1]);
             blue += VoxelTransport.albedo(material, 2)
-                * (donor.primary[2] + (sweep == 1 ? 0 : donorGroup.indirect[from + 2]));
+                * ((double) donor.primary[2] + donorGroup.indirect[from + 2]);
         }
         int to = (sweep - 1) * 3;
-        group.indirect[to] = red / group.hits.length;
-        group.indirect[to + 1] = green / group.hits.length;
-        group.indirect[to + 2] = blue / group.hits.length;
-        if (++bounceCursor == groups.size()) {
-            bounceCursor = 0;
-            if (++sweep > quality.finalSweep()) phase = Phase.COMPLETE;
-        }
+        group.indirect[to] = (float) (red / group.hits.length);
+        group.indirect[to + 1] = (float) (green / group.hits.length);
+        group.indirect[to + 2] = (float) (blue / group.hits.length);
     }
 
     private MemberState find(int x, int y, int z, int normal) {
@@ -555,7 +577,7 @@ public final class CoarseField {
     }
 
     private void recordLossProof(Group group, int finalOrder, int index) {
-        float source = 0, maxBounce = 0, nonBeam = 0;
+        float source = 0, maxFirst = 0, maxBounce = 0, nonBeam = 0;
         float firstMargin = Float.POSITIVE_INFINITY, finalMargin = Float.POSITIVE_INFINITY;
         int normal = group.representative.normal;
         float beam = (float) (VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y()
@@ -571,6 +593,7 @@ public final class CoarseField {
             float subtraction = 2 * Math.ulp(last);
             firstMargin = Math.min(firstMargin, halfMargin(first));
             finalMargin = Math.min(finalMargin, halfMargin(higher) - subtraction);
+            maxFirst = Math.max(maxFirst, first);
             maxBounce = Math.max(maxBounce, last);
             for (int members = group.mask; members != 0; members &= members - 1) {
                 MemberState member = group.patch.members[Integer.numberOfTrailingZeros(members)];
@@ -586,13 +609,16 @@ public final class CoarseField {
         }
         int base = index * CoarseDependencies.Topology.PROOF_FIELDS;
         dependencyProof[base] = source;
-        // Bound rounding in the old and diminished nonnegative sums of a
-        // Jacobi row, including the multiply, the donor sum and division.
-        dependencyProof[base + 1] = Math.nextUp(maxBounce * (4 * (group.hits.length + 4) * 0x1.0p-24f));
+        // Higher orders accumulate in double and round once to float. Two
+        // float ulps cover both endpoints and the preceding double operations.
+        dependencyProof[base + CoarseDependencies.Topology.LATER_ROUNDING] = 2 * Math.ulp(maxBounce);
         dependencyProof[base + 2] = firstMargin;
         dependencyProof[base + 3] = finalMargin;
         dependencyProof[base + 4] = maxBounce;
         dependencyProof[base + 5] = nonBeam;
+        // First order uses the near field's float products and sum.
+        dependencyProof[base + CoarseDependencies.Topology.FIRST_ROUNDING] =
+            Math.nextUp(maxFirst * (4 * (group.hits.length + 4) * 0x1.0p-24f));
     }
 
     private static float halfMargin(float value) {
