@@ -7,8 +7,10 @@ import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
 import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.core.GiCelestialAdmission;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
 import net.minecraft.core.BlockPos;
@@ -73,6 +75,50 @@ class CoarseSceneTest {
             }
         }
         fail("the pinned solve and atlas must finish while new sections are arriving");
+    }
+
+    @Test void backgroundJobsFinishWithoutFramesAndKeepUnknownSunRaysConservative() {
+        var image = floor(List.of());
+        var scene = scene(image);
+        var sun = new Sun(0.8, 0.6, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+        var source = new GiCelestialAdmission.Source(1, sun);
+        var queue = new ArrayDeque<Runnable>();
+        var early = new CoarseTerrain.Job(scene.snapshot(), source);
+        early.submit(queue::add, null, 0, 1, System.nanoTime(), Quality.FULL);
+
+        scene.set(1, 0, image, early.target);
+        scene.set(2, 0, image, early.target);
+        var ready = new CoarseTerrain.Job(scene.publish(), source);
+        ready.submit(queue::add, null, 0, 2, System.nanoTime(), Quality.FULL);
+        assertTrue(scene.takeRevocations().isEmpty());
+
+        assertEquals(2, queue.size());
+        queue.remove().run();
+        queue.remove().run();
+
+        var before = early.result.join();
+        var after = ready.result.join();
+        assertTrue(before.slices > 1);
+        assertTrue(after.slices > 1);
+        assertFalse(before.scene.knownSection(1, 0, 0));
+        assertTrue(after.scene.knownSection(1, 0, 0));
+        var earlyAtlas = before.builder.result();
+        var readyAtlas = after.builder.result();
+        int earlyFace = earlyAtlas.slot(15, 0, 0, 1), readyFace = readyAtlas.slot(15, 0, 0, 1);
+        assertTrue(earlyFace >= 0 && readyFace >= 0);
+        assertEquals(0, earlyAtlas.component(earlyFace, 1, 0));
+        assertEquals(0.6, readyAtlas.component(readyFace, 1, 0), 0.001);
+    }
+
+    @Test void canceledBackgroundJobCannotSupplyAnAtlas() {
+        var scene = scene(floor(List.of()));
+        var queue = new ArrayDeque<Runnable>();
+        var source = new GiCelestialAdmission.Source(1, SUN);
+        var job = new CoarseTerrain.Job(scene.snapshot(), source);
+        job.submit(queue::add, null, 0, 1, System.nanoTime(), Quality.FAST);
+        job.cancel();
+        queue.remove().run();
+        assertTrue(job.result.isCancelled());
     }
 
     @Test void unchangedUnloadReloadKeepsRevisionsSnapshotAndCoverage() {

@@ -627,7 +627,7 @@ public final class GiTerrain extends RenderPipeline {
             }
         }
         CoarseTerrain.prepare(level, camera.pos, issuedSun, issuedCelestial, quality,
-            history.displayClock(), WORKER);
+            history.displayClock());
         prepared = CoarseTerrain.ready();
     }
 

@@ -568,8 +568,10 @@ retried every frame. This is the explicit unsupported-resource exception. Only
 sections with no captured voxel data use the explicit mesh skylight/block-light
 fallback. Column load/unload events change residency, not captured geometry. Immutable
 images survive within the capture overlap; reloads refresh height metadata and
-compare voxel and source contents before advancing revisions. A first capture
-extends the next solve while the pinned worker continues to publication. If an
+compare voxel and source contents before advancing revisions. The first coarse solve waits for
+captured receiver data. A dedicated worker runs successive bounded solve and
+encode steps independently of render cadence. New captures extend the next solve
+while the pinned worker continues to publication. If an
 older pinned or displayed snapshot already knows that section, the returning
 capture is checked against its geometry and sources. A genuine edit or
 changed recapture revokes receiver sections that depended on it. The coarse
@@ -585,8 +587,9 @@ The existing R8 capture texture carries known/current-revoked/previous-revoked
 bits. Both endpoints are checked before lookup, and revoked known receivers stay
 black until a fresh solve replaces them. An endpoint keeps its revocation set when
 it changes from current to previous. The mask uploads after endpoint publication
-and retirement, before drawing. Pre-edit workers and unfinished uploads are
-rejected by epoch while unaffected completed regions remain bound. Completed
+and retirement, before drawing. An edit cancels the pinned worker and retires
+unfinished uploads. The render thread checks the completed job's epoch before
+publication. Unaffected completed regions remain bound. Completed
 lookups are limited to currently captured sections, so this preserves overlap
 across relocation rather than unbounded travel history. World/quality resets and
 unsupported resources still clear the publication.

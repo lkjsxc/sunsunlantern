@@ -30,6 +30,7 @@ import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -57,6 +58,12 @@ public final class CoarseTerrain {
     private static boolean published;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final long SLICE_NS = 500_000;
+    private static final Executor WORKER = Executors.newSingleThreadExecutor(task -> {
+        var thread = new Thread(task, "Sunsun Lantern coarse diffuse field");
+        thread.setDaemon(true);
+        thread.setPriority(Thread.NORM_PRIORITY - 2);
+        return thread;
+    });
     private static final int UPLOAD_ROWS = 2;
     private static ClientLevel world;
     private static long epoch, sequence;
@@ -75,12 +82,11 @@ public final class CoarseTerrain {
     private static Vec3 eye;
     private static Sun viewSun;
     private static long viewGeneration;
-    private static Source requestedSource, pendingSource;
+    private static Source requestedSource;
     private static Quality requestedQuality;
-    private static CoarseScene.Snapshot captured, knownSnapshot, pendingCapture;
-    private static Work work;
-    private static CompletableFuture<Step> pending;
-    private static Step waiting;
+    private static CoarseScene.Snapshot captured, knownSnapshot;
+    private static Work work, waiting;
+    private static Job pending;
     private static WorkerStats observed;
     private static Atlas current, previous, uploading, empty;
     private static GpuTexture known;
@@ -88,7 +94,7 @@ public final class CoarseTerrain {
     private static int knownWidth, knownHeight;
     private static ByteBuffer staging, knownStaging;
 
-    private static final class Work {
+    static final class Work {
         final long epoch, sequence, startedNs;
         final Source source;
         final CoarseScene.Snapshot scene;
@@ -107,6 +113,26 @@ public final class CoarseTerrain {
             this.epoch = epoch; this.sequence = sequence; this.startedNs = startedNs;
             this.scene = scene; this.source = source; this.sun = source.sun(); this.quality = quality; this.field = field;
         }
+
+        void advance(long start) {
+            if (!field.complete()) field.advance(remaining(start));
+            if (!field.complete()) return;
+            long encodeStart = System.nanoTime();
+            if (remaining(start) > 0 && field.prepareSnapshot(remaining(start))) {
+                if (snapshot == null) {
+                    snapshot = field.snapshot();
+                    dependencies = field.dependencies();
+                }
+                if (builder == null) builder = new CoarseAtlas.Builder(snapshot, scene, field.faceCount());
+                if (remaining(start) > 0) builder.advance(remaining(start));
+                done = builder.complete();
+            }
+            encodeNs += System.nanoTime() - encodeStart;
+        }
+
+        private static long remaining(long start) {
+            return Math.max(0, SLICE_NS - (System.nanoTime() - start));
+        }
     }
     private record WorkerStats(long ticket, long startedNs, long elapsedNs, long sliceNs, long slices,
                                long maxSliceNs, long encodeNs, boolean complete) {
@@ -115,7 +141,60 @@ public final class CoarseTerrain {
                 work.maxSliceNs, work.encodeNs, work.done);
         }
     }
-    private record Step(Work work, CoarseAtlas atlas, CoarseField.Snapshot snapshot, WorkerStats stats) {}
+    /** One immutable render-thread capture runs to completion, independent of frame cadence. */
+    static final class Job {
+        final CoarseScene.Snapshot target;
+        final Source source;
+        final CompletableFuture<Work> result = new CompletableFuture<>();
+        volatile WorkerStats stats;
+
+        Job(CoarseScene.Snapshot target, Source source) {
+            this.target = target; this.source = source;
+        }
+
+        void submit(Executor executor, Work prior, long revision, long key, long now, Quality quality) {
+            executor.execute(() -> {
+                if (result.isCancelled()) return;
+                try {
+                    long start = System.nanoTime();
+                    var prepared = target.prepare();
+                    CoarseField field;
+                    if (prior != null && prior.epoch == revision && prior.quality == quality
+                        && prior.scene.sameGeometry(prepared) && prior.scene.bounds().equals(prepared.bounds())) {
+                        field = prior.field;
+                        field.restart(prepared, source.sun());
+                    } else field = new CoarseField(prepared, prepared.bounds(), source.sun(), quality);
+                    var next = new Work(revision, key, now, prepared, source, quality, field);
+                    if (TIMING || TRACE != null) next.captureBytes = prepared.bufferBytes();
+
+                    while (!result.isCancelled()) {
+                        next.advance(start);
+                        long elapsed = System.nanoTime() - start;
+                        next.lastSliceNs = elapsed;
+                        next.elapsedNs += elapsed;
+                        next.maxSliceNs = Math.max(next.maxSliceNs, elapsed);
+                        next.slices++;
+                        if (TRACE != null) stats = new WorkerStats(next);
+                        if (next.done) {
+                            if (TIMING || TRACE != null) {
+                                next.snapshotBytes = 224L * next.snapshot.groupCount() + 96L * next.field.faceCount();
+                                next.coreBytes = next.field.approximateBytes() - next.snapshotBytes;
+                            }
+                            if (TRACE != null) next.trace = TRACE.endpoint(next.sequence, next.epoch, next.startedNs,
+                                next.snapshot, next.builder.result());
+                            result.complete(next);
+                            return;
+                        }
+                        start = System.nanoTime();
+                    }
+                } catch (Throwable failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
+        }
+
+        void cancel() { result.cancel(false); }
+    }
 
     private static final class Atlas implements AutoCloseable {
         final CoarseAtlas data;
@@ -210,7 +289,7 @@ public final class CoarseTerrain {
         captured = CAPTURE.update(level, volume, block,
             Minecraft.getInstance().options.getEffectiveRenderDistance(), held,
             current == null ? null : current.work.scene, previous == null ? null : previous.work.scene,
-            work == null ? null : work.scene, pendingCapture);
+            work == null ? null : work.scene, pending == null ? null : pending.target);
         var dirty = CAPTURE.takeRevocations();
         if (before != null) dirty.addAll(CoarseDependencies.heldRemoval(before.heldLights(), captured.heldLights(),
             current == null ? List.of() : current.work.scene.heldLights(),
@@ -248,10 +327,10 @@ public final class CoarseTerrain {
         CAPTURE.chunkChanged(level, x, z, unloaded);
     }
     private static void retireWork() {
-        // A pre-edit worker/upload may finish, but cannot publish in this epoch.
         epoch++;
+        if (pending != null) { pending.cancel(); pending = null; }
         if (uploading != null) { uploading.close(); uploading = null; }
-        waiting = null; work = null; observed = null; pendingCapture = null;
+        waiting = null; work = null; observed = null;
     }
     private static void revoke(DirtyRegions dirty) {
         if (dirty.isEmpty()) return;
@@ -268,7 +347,7 @@ public final class CoarseTerrain {
     }
 
     static void prepare(ClientLevel level, Vec3 camera, Sun sun, long generation,
-                        Quality quality, double clock, Executor executor) {
+                        Quality quality, double clock) {
         if (sun == null || captured == null || world != level || requestedQuality != quality) { end(); return; }
         prepared = true; frame = null; uploadedBytes = 0; published = false; eye = camera; viewSun = sun; viewGeneration = generation; requestedQuality = quality;
         requestedSource = SOURCES.proposal() == null ? SOURCES.admitted() : SOURCES.proposal();
@@ -283,24 +362,25 @@ public final class CoarseTerrain {
         }
         long now = System.nanoTime();
         if (previous != null && progress() >= 1) { previous.close(); previous = null; }
-        if (pending != null && pending.isDone()) {
+        if (pending != null && pending.result.isDone()) {
             try {
-                Step result = pending.join();
-                if (result.work.epoch == epoch) {
-                    work = result.work; observed = result.stats;
-                    if (result.atlas != null) waiting = result;
+                Work result = pending.result.join();
+                if (result.epoch == epoch) {
+                    work = waiting = result;
+                    observed = pending.stats;
                 }
             } catch (RuntimeException failure) {
                 LanternClient.LOGGER.error("Coarse diffuse transport failed", failure);
                 work = null;
             }
-            pending = null; pendingSource = null; pendingCapture = null;
+            pending = null;
         }
         if (uploading == null && waiting != null && previous == null) {
-            try { uploading = new Atlas(waiting.atlas, waiting.work, waiting.snapshot); }
+            var atlas = waiting.builder.result();
+            try { uploading = new Atlas(atlas, waiting, waiting.snapshot); }
             catch (RuntimeException failure) {
                 LanternClient.LOGGER.error("Coarse atlas allocation unsupported; using native renderer routing. faces={} height={} bytes={}",
-                    waiting.atlas.faces(), waiting.atlas.height(), waiting.atlas.bufferBytes(), failure);
+                    atlas.faces(), atlas.height(), atlas.bufferBytes(), failure);
                 invalidate(); unavailable = true; end(); return;
             }
             waiting = null;
@@ -331,13 +411,16 @@ public final class CoarseTerrain {
             }
         }
         frameBlend = progress();
-        if (pending == null && waiting == null && uploading == null) {
-            boolean continuing = work != null && !work.done;
+        if (pending == null && waiting == null && uploading == null
+            && (captured.receiverSections() != 0 || current != null || SOURCES.proposal() != null)) {
             boolean changed = work == null || !work.scene.sameGeometry(captured)
                 || !work.scene.heldLights().equals(captured.heldLights())
                 || work.source.generation() != requestedSource.generation()
                 || work.scene.sourceRevision() != captured.sourceRevision();
-            if (continuing || changed) schedule(executor, now, continuing);
+            if (changed) {
+                pending = new Job(captured, requestedSource);
+                pending.submit(WORKER, work, epoch, ++sequence, now, requestedQuality);
+            }
         }
         RELEASES.keySet().removeIf(source -> !liveSource(source));
         // Endpoint roles may have changed above. Publish their exact validity
@@ -358,16 +441,17 @@ public final class CoarseTerrain {
         traceFrame.capture(CAPTURE.stats());
         traceFrame.requestedSun = viewSun; traceFrame.nearGeneration = viewGeneration;
         traceFrame.prepared = prepared; traceFrame.published = published; traceFrame.blend = frameBlend;
-        traceFrame.complete = observed != null && observed.complete;
+        var stats = pending == null ? observed : pending.stats;
+        traceFrame.complete = stats != null && stats.complete;
         traceFrame.replacementPending = pending != null || waiting != null || uploading != null
             || SOURCES.proposal() != null;
         traceFrame.uploadBytes = uploadedBytes; traceFrame.gpuBytes = gpuBytes();
         traceFrame.captureBytes = captured.measuredBytes(); traceFrame.cpuBytes = referencedBytes();
-        if (observed != null) {
-            traceFrame.workerTicket = observed.ticket; traceFrame.workerStartedNs = observed.startedNs;
-            traceFrame.workerNs = observed.elapsedNs; traceFrame.workerSliceNs = observed.sliceNs;
-            traceFrame.workerSlices = observed.slices; traceFrame.workerMaxSliceNs = observed.maxSliceNs;
-            traceFrame.encodeNs = observed.encodeNs;
+        if (stats != null) {
+            traceFrame.workerTicket = stats.ticket; traceFrame.workerStartedNs = stats.startedNs;
+            traceFrame.workerNs = stats.elapsedNs; traceFrame.workerSliceNs = stats.sliceNs;
+            traceFrame.workerSlices = stats.slices; traceFrame.workerMaxSliceNs = stats.maxSliceNs;
+            traceFrame.encodeNs = stats.encodeNs;
         }
         traceCapture = captured; traceCurrent = current == null ? null : current.trace;
         tracePrevious = previous == null ? null : previous.trace;
@@ -378,7 +462,7 @@ public final class CoarseTerrain {
     /** Quiescent retained-storage estimate. Shared captures may be counted twice,
      * while object/driver overhead is omitted. Do not inspect mutable work. */
     private static long referencedBytes() {
-        if (pending != null || work != null && !work.done || captured.measuredBytes() < 0) return -1;
+        if (pending != null || captured.measuredBytes() < 0) return -1;
         long bytes = captured.measuredBytes() + (staging == null ? 0 : staging.capacity())
             + (knownStaging == null ? 0 : knownStaging.capacity());
         var works = new java.util.IdentityHashMap<Work, Boolean>();
@@ -386,14 +470,14 @@ public final class CoarseTerrain {
         var captures = new java.util.IdentityHashMap<CoarseScene.Snapshot, Boolean>();
         captures.put(captured, Boolean.TRUE);
         if (work != null) works.put(work, Boolean.TRUE);
-        if (waiting != null) works.put(waiting.work, Boolean.TRUE);
+        if (waiting != null) works.put(waiting, Boolean.TRUE);
         for (Atlas atlas : new Atlas[] {current, previous, uploading, empty}) {
             if (atlas == null) continue;
             bytes += atlas.data.bufferBytes();
             if (atlas.coverage != null) bytes += atlas.coverage.approximateBytes();
             if (atlas.work != null) works.put(atlas.work, Boolean.TRUE);
         }
-        if (waiting != null) bytes += waiting.atlas.bufferBytes();
+        if (waiting != null) bytes += waiting.builder.result().bufferBytes();
         for (Work value : works.keySet()) {
             if (value.coreBytes < 0) return -1;
             if (fields.put(value.field, Boolean.TRUE) == null) bytes += value.coreBytes;
@@ -406,58 +490,12 @@ public final class CoarseTerrain {
     private static boolean liveSource(long generation) {
         return SOURCES.admitted() != null && SOURCES.admitted().generation() == generation
             || SOURCES.proposal() != null && SOURCES.proposal().generation() == generation
-            || pendingSource != null && pendingSource.generation() == generation
+            || pending != null && pending.source.generation() == generation
             || work != null && work.source.generation() == generation
             || current != null && current.work.source.generation() == generation
             || previous != null && previous.work.source.generation() == generation
             || uploading != null && uploading.work.source.generation() == generation
-            || waiting != null && waiting.work.source.generation() == generation;
-    }
-
-    private static void schedule(Executor executor, long now, boolean continuing) {
-        final Work prior = work;
-        final CoarseScene.Snapshot target = captured;
-        final Source source = requestedSource;
-        final Quality quality = requestedQuality;
-        final long revision = epoch, key = continuing ? prior.sequence : ++sequence;
-        pendingSource = continuing ? prior.source : source;
-        pendingCapture = continuing ? null : target;
-        pending = CompletableFuture.supplyAsync(() -> {
-            long start = System.nanoTime();
-            Work next = prior;
-            if (!continuing) {
-                var prepared = target.prepare();
-                CoarseField field;
-                if (prior != null && prior.epoch == revision && prior.quality == quality
-                    && prior.scene.sameGeometry(prepared) && prior.scene.bounds().equals(prepared.bounds())) {
-                    field = prior.field; field.restart(prepared, source.sun());
-                } else field = new CoarseField(prepared, prepared.bounds(), source.sun(), quality);
-                next = new Work(revision, key, now, prepared, source, quality, field);
-                if (TIMING || TRACE != null) next.captureBytes = prepared.bufferBytes();
-            }
-            if (!next.field.complete()) next.field.advance(Math.max(0, SLICE_NS - (System.nanoTime() - start)));
-            long encodeStart = System.nanoTime();
-            if (next.field.complete() && System.nanoTime() - start < SLICE_NS
-                && next.field.prepareSnapshot(Math.max(0, SLICE_NS - (System.nanoTime() - start)))) {
-                if (next.snapshot == null) {
-                    next.snapshot = next.field.snapshot();
-                    next.dependencies = next.field.dependencies();
-                }
-                if (next.builder == null) next.builder = new CoarseAtlas.Builder(next.snapshot, next.scene, next.field.faceCount());
-                if (System.nanoTime() - start < SLICE_NS) next.builder.advance(Math.max(0, SLICE_NS - (System.nanoTime() - start)));
-                next.done = next.builder.complete();
-            }
-            next.encodeNs += System.nanoTime() - encodeStart;
-            if (next.done && (TIMING || TRACE != null)) {
-                next.snapshotBytes = 224L * next.snapshot.groupCount() + 96L * next.field.faceCount();
-                next.coreBytes = next.field.approximateBytes() - next.snapshotBytes;
-                if (TRACE != null) next.trace = TRACE.endpoint(next.sequence, next.epoch, next.startedNs,
-                    next.snapshot, next.builder.result());
-            }
-            long elapsed = System.nanoTime() - start;
-            next.lastSliceNs = elapsed; next.elapsedNs += elapsed; next.maxSliceNs = Math.max(next.maxSliceNs, elapsed); next.slices++;
-            return new Step(next, next.done ? next.builder.result() : null, next.snapshot, TRACE == null ? null : new WorkerStats(next));
-        }, executor);
+            || waiting != null && waiting.source.generation() == generation;
     }
 
     private static void checkTexture(GpuFormat format, int width, int height) {
@@ -552,9 +590,8 @@ public final class CoarseTerrain {
     }
     static void clear() {
         end(); invalidate();
-        // An obsolete job can finish safely against its immutable scene.
-        pending = null; world = null; requestedQuality = null; viewSun = null; viewGeneration = 0;
-        captured = knownSnapshot = null; knownCurrent = knownPrevious = null; unavailable = false; requestedSource = pendingSource = null; transition = null;
+        world = null; requestedQuality = null; viewSun = null; viewGeneration = 0;
+        captured = knownSnapshot = null; knownCurrent = knownPrevious = null; unavailable = false; requestedSource = null; transition = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
     }
     static void close() {
