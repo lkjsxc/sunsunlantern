@@ -77,6 +77,29 @@ final class CelestialTransportTest {
         return Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, y))));
     }
 
+    @Test void terrainDaylightIlluminatesRoofShadeOnlyThroughVisibleSky() {
+        var noon = CelestialModel.evaluate(6000, 0, 0, 0);
+        var source = noon.transport();
+        assertTrue(source.power() > noon.primaryPower());
+        assertTrue(source.skyPower() > noon.skyPower());
+        var midnight = CelestialModel.evaluate(18000, 0, 0, 0);
+        assertEquals(midnight.skyPower(), midnight.transport().skyPower());
+
+        VoxelTransport.Scene roof = new VoxelTransport.Scene() {
+            public int cell(int x, int y, int z) { return y == 1 ? VoxelTransport.BLOCKER : VoxelTransport.AIR; }
+            public boolean openSky(int x, int y, int z) { return y > 1; }
+            public List<VoxelTransport.Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        var ray = new VoxelTransport.Ray();
+        float[] light = new float[3];
+        VoxelTransport.direct(roof, source, ray, .5, .001, .5, 1, .5f, light, 0);
+        assertArrayEquals(new float[]{source.skyPower() * .5f * source.skyRed(),
+            source.skyPower() * .5f * source.skyGreen(), source.skyPower() * .5f * source.skyBlue()}, light);
+        assertTrue(light[0] < light[1] && light[1] < light[2]);
+        VoxelTransport.direct(roof, source, ray, .5, .001, .5, 1, 0, light, 0);
+        assertArrayEquals(new float[3], light);
+    }
+
     @Test void changingCelestialSourceReusesEveryLinkAndKeepsSealedRoomBlack() {
         for (var quality : Quality.values()) {
             var scene = new Rooms();

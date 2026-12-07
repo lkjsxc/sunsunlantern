@@ -51,22 +51,24 @@ final class CelestialModelTest {
             for (float x : new float[]{b.daylight(), b.sunPower(), b.moonPower(), b.sunRed(), b.sunGreen(),
                 b.sunBlue(), b.skyPower(), b.skyRed(), b.skyGreen(), b.skyBlue(), b.zenithRed(),
                 b.zenithGreen(), b.zenithBlue(), b.horizonRed(), b.horizonGreen(), b.horizonBlue()}) bounded(x);
-            // Exact frame consumers and the unquantized GI adapter agree component-for-component.
+            // Exact frame consumers and the unquantized GI adapter share caster direction and tint.
             var source = b.transport();
             assertEquals(b.primaryX(), source.x());
             assertEquals(b.primaryY(), source.y());
             assertEquals(b.primaryZ(), source.z());
-            assertEquals(b.primaryPower(), source.power());
             assertEquals(b.primaryRed(), source.red());
             assertEquals(b.primaryGreen(), source.green());
             assertEquals(b.primaryBlue(), source.blue());
-            assertEquals(b.skyPower(), source.skyPower());
+            assertTrue(Float.isFinite(source.skyPower()) && source.skyPower() >= b.skyPower());
             if (b.primaryBody() == CelestialState.Body.SUN) {
                 assertEquals(b.sunX(), source.x()); assertEquals(b.sunY(), source.y()); assertEquals(b.sunZ(), source.z());
                 assertEquals(0, b.moonPower());
+                assertTrue(Float.isFinite(source.power()) && source.power() >= b.sunPower());
+                if (b.sunPower() == 0) assertEquals(0, source.power());
             } else {
                 assertEquals(b.moonX(), source.x()); assertEquals(b.moonY(), source.y()); assertEquals(b.moonZ(), source.z());
                 assertEquals(0, b.sunPower());
+                assertEquals(b.moonPower(), source.power());
             }
             if (source.power() > 0) assertTrue(source.y() > CelestialModel.MIN_DIRECT_Y);
             if (a.primaryBody() != b.primaryBody()) {

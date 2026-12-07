@@ -14,6 +14,7 @@ public final class CelestialState {
     int phaseIndex;
     float rain, thunder, daylight, sunPower, sunRed, sunGreen, sunBlue, moonPower;
     float skyPower, skyRed, skyGreen, skyBlue;
+    float terrainSunPower, terrainSkyPower;
     float zenithRed, zenithGreen, zenithBlue, horizonRed, horizonGreen, horizonBlue;
     Body body = Body.SUN;
 
@@ -66,12 +67,12 @@ public final class CelestialState {
     public float primaryBlue() { return body == Body.SUN ? sunBlue : moonBlue(); }
 
     /**
-     * Exact shared direction and radiance; allocate only for an actual GI submission.
-     * Shadows use primaryX/Y/Z/Power directly. A nonzero caster is always safely
-     * above the minimum ray elevation, so no direction-changing clamp is needed.
+     * GI uses the same caster direction and tint as the atmosphere, with
+     * scene-linear terrain irradiance. Allocate only for a GI submission.
      */
     public VoxelTransport.Sun transport() {
-        return new VoxelTransport.Sun(primaryX(), primaryY(), primaryZ(), primaryPower(),
-            primaryRed(), primaryGreen(), primaryBlue(), skyPower, skyRed, skyGreen, skyBlue);
+        float beam = body == Body.SUN ? terrainSunPower : moonPower;
+        return new VoxelTransport.Sun(primaryX(), primaryY(), primaryZ(), beam,
+            primaryRed(), primaryGreen(), primaryBlue(), terrainSkyPower, skyRed, skyGreen, skyBlue);
     }
 }
