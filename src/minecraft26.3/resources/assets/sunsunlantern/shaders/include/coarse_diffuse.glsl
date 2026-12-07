@@ -17,15 +17,17 @@ layout(std140) uniform LanternCoarse {
     vec4 CoarseSkyLight;
     ivec4 CoarseSourceEdits; // current and previous byte offsets and hash masks
     vec4 CoarseMesh; // twilight weight for the coarse mesh fallback
-    ivec4 CoarseLocal; // hash mask of the field around the camera or -1, solved after every change in its reach
+    ivec4 CoarseTiles; // whether the tile table is bound
 };
 uniform isampler2D LanternCoarseKeys;
 uniform isampler2D LanternCoarsePreviousKeys;
 uniform sampler2D LanternCoarseLight;
 uniform sampler2D LanternCoarsePreviousLight;
 uniform sampler2D LanternCoarseKnown;
-uniform isampler2D LanternCoarseLocalKeys;
-uniform sampler2D LanternCoarseLocalLight;
+// One table for every world-anchored tile. Its first 32 rows are a directory:
+// a tile's first row, its hash mask plus one, and whether it follows every edit.
+uniform isampler2D LanternCoarseTileKeys;
+uniform sampler2D LanternCoarseTileLight;
 
 uint lanternCoarseHash(ivec3 cell, int face) {
     uint h = uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u
@@ -86,13 +88,13 @@ vec3 lanternCoarseEditedRgb(int offset) {
 
 // Alpha is negative for revoked faces, zero for missing faces, one for faces
 // excluded from filtering, and sky class plus one for eligible faces.
-vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
+vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask, int firstRow,
                            ivec3 cell, int face, vec3 albedo, int mode, bool revoked,
                            int faceMask, int sourceMask, ivec2 edits) {
     if (mask < 0) return vec4(0.0);
     uint slot = lanternCoarseHash(cell, face) & uint(mask);
     for (int probe = 0; probe < 32; probe++) {
-        ivec2 at = ivec2(int(slot & 511u), int(slot >> 9u));
+        ivec2 at = ivec2(int(slot & 511u), firstRow + int(slot >> 9u));
         ivec4 key = texelFetch(keys, at, 0);
         if (key.w == 0) break;
         if ((key.w & 7) == face + 1 && all(equal(key.xyz, cell))) {
@@ -148,24 +150,28 @@ vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode, int sta
     }
     ivec4 edits = (state & 128) == 0 ? ivec4(-1) : CoarseSourceEdits;
     vec4 current = lanternCoarseEndpoint(LanternCoarseKeys, LanternCoarseLight,
-        CoarseMasks.x, cell, face, albedo, mode, (state & 2) != 0, offsets.x, offsets.y, edits.xy);
+        CoarseMasks.x, 0, cell, face, albedo, mode, (state & 2) != 0, offsets.x, offsets.y, edits.xy);
     vec4 previous = CoarseMasks.w == 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarsePreviousKeys, LanternCoarsePreviousLight,
-            CoarseMasks.y, cell, face, albedo, mode, (state & 4) != 0, offsets.z, offsets.w, edits.zw);
+            CoarseMasks.y, 0, cell, face, albedo, mode, (state & 4) != 0, offsets.z, offsets.w, edits.zw);
     if (current.a > 0.0 && previous.a > 0.0) {
         float filterClass = current.a == previous.a ? current.a : 1.0;
         return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), filterClass);
     }
     if (current.a > 0.0) return current;
     if (previous.a > 0.0) return previous;
-    // The whole-domain tables do not supply this face. The field around the
-    // camera solves the same transport. A darkening edit still wins: a revoked
-    // face takes only a table solved after every change within its reach.
+    // The whole-domain tables do not supply this face. Its tile solves the same
+    // transport. A darkening edit still wins: a revoked face takes only a tile
+    // solved after every change within its reach.
     vec4 none = vec4(0.0, 0.0, 0.0, min(current.a, previous.a));
-    if (CoarseLocal.y == 0 && (none.a < 0.0 || (state & 6) != 0)) return none;
-    vec4 local = lanternCoarseEndpoint(LanternCoarseLocalKeys, LanternCoarseLocalLight,
-        CoarseLocal.x, cell, face, albedo, mode, false, -1, -1, ivec2(-1));
-    return local.a > 0.0 ? local : none;
+    if (CoarseTiles.x == 0) return none;
+    ivec3 tile = cell >> 6;
+    int index = (tile.x & 31) + 32 * ((tile.z & 31) + 32 * (tile.y & 15));
+    ivec4 entry = texelFetch(LanternCoarseTileKeys, ivec2(index & 511, index >> 9), 0);
+    if (entry.y == 0 || entry.z == 0 && (none.a < 0.0 || (state & 6) != 0)) return none;
+    vec4 solved = lanternCoarseEndpoint(LanternCoarseTileKeys, LanternCoarseTileLight,
+        entry.y - 1, entry.x, cell, face, albedo, mode, false, -1, -1, ivec2(-1));
+    return solved.a > 0.0 ? solved : none;
 }
 
 vec4 lanternCoarseNeighbor(ivec3 cell, int face, vec3 albedo, float filterClass) {

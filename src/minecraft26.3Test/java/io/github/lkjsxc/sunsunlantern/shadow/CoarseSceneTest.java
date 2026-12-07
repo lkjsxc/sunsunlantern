@@ -140,53 +140,76 @@ class CoarseSceneTest {
         assertFalse(occluded.sameReceiverMask(scene.publish()));
     }
 
-    @Test void localFieldSolvesTheSameTransportOverTheChunksAroundTheCamera() {
+    @Test void tileSolvesTheSameTransportAndPublishesOnlyItsOwnFaces() {
         var scene = scene(floor(List.of()));
-        var capture = scene.snapshot();
-        var key = CoarseTerrain.LocalKey.around(capture, new net.minecraft.world.phys.Vec3(130.5, 2, 8.5), 0, 3, 1, Quality.FAST);
-        assertEquals(new CoarseField.Bounds(96, 0, 0, 64, 64, 16), key.bounds());
-        assertEquals(2, key.minX());
-        assertEquals(13, key.maxX());
-        assertEquals(-2, key.minY());
-        assertEquals(7, key.maxY());
+        scene.set(7, 0, floor(List.of()));
+        var capture = scene.publish();
+        var receivers = CoarseTiles.Box.receivers(capture);
+        assertEquals(new CoarseTiles.Box(0, 0, 0, 9, 3, 0), receivers);
+        var key = new CoarseTiles.Key(2, 0, 0);
+        var plan = CoarseTiles.Plan.of(key, receivers);
+        assertEquals(new CoarseTiles.Box(8, 0, 0, 9, 3, 0), plan.core());
+        assertEquals(new CoarseTiles.Box(7, 0, 0, 9, 3, 0), plan.solve());
+        assertEquals(new CoarseTiles.Box(5, -2, -2, 11, 5, 2), plan.link());
+        assertEquals(new CoarseTiles.Box(3, -2, -4, 13, 7, 4), plan.sun());
+        assertNull(CoarseTiles.Plan.of(new CoarseTiles.Key(3, 0, 0), receivers));
+        assertEquals(key, CoarseTiles.order(receivers, 8, 0, 0).get(0));
+        assertEquals(new CoarseTiles.Key(0, 0, 0), CoarseTiles.order(receivers, 1, 0, 0).get(0));
 
-        var job = new CoarseTerrain.LocalJob(key, capture, 0);
-        job.submit(Runnable::run, null, SUN);
+        var job = new CoarseTiles.Job(key, plan, capture, 1, 0);
+        job.submit(Runnable::run, null, SUN, Quality.FAST);
         var first = job.result.join();
-        assertFalse(first.reused());
+        assertFalse(first.relit());
         int near = first.atlas().slot(131, 0, 5, 1);
         assertTrue(near >= 0);
-        // The far floor is a receiver of the whole domain only.
-        assertTrue(first.atlas().slot(3, 0, 5, 1) < 0);
         var whole = solve(capture, SUN);
         assertEquals(whole.incident(131, 0, 5, 1)[0], first.atlas().component(near, 1, 0));
-        assertTrue(whole.incident(3, 0, 5, 1)[0] > 0);
+        // The collar is solved for its bounce and left to the tile that owns it.
+        assertTrue(first.field().incident(120, 0, 5, 1)[0] > 0);
+        assertTrue(first.atlas().slot(120, 0, 5, 1) < 0);
+        assertTrue(first.atlas().slot(3, 0, 5, 1) < 0);
+        assertEquals(256, first.atlas().faces());
 
+        var tile = new CoarseTiles.Tile(key);
+        assertEquals(CoarseTiles.Need.FRESH, tile.need(plan, capture, 1));
+        tile.solved = plan; tile.scene = capture; tile.generation = 1; tile.field = first.field();
+        assertEquals(CoarseTiles.Need.NONE, tile.need(plan, capture, 1));
         // An unchanged neighbourhood keeps its ray links for the next Sun.
+        assertEquals(CoarseTiles.Need.RELIGHT, tile.need(plan, capture, 2));
         var dim = new Sun(0, 1, 0, 0.5f, 1, 1, 1, 0, 0, 0, 0);
-        var next = new CoarseTerrain.LocalJob(key, capture, 0);
-        next.submit(Runnable::run, first.field(), dim);
+        var next = new CoarseTiles.Job(key, plan, capture, 2, 0);
+        next.submit(Runnable::run, first.field(), dim, Quality.FAST);
         var second = next.result.join();
-        assertTrue(second.reused());
+        assertTrue(second.relit());
         assertEquals(0.5, second.atlas().component(second.atlas().slot(131, 0, 5, 1), 1, 0), 0.001);
 
-        // Sections out of reach leave the solve alone; one in reach does not.
+        // Sections out of reach leave the tile alone. One the Sun ray can read
+        // re-lights it; one a gather ray can read needs new links.
         scene.set(0, 1, floor(List.of()));
-        var distant = scene.publish();
-        assertNotSame(capture, distant);
-        assertTrue(distant.sameSections(capture, key.minX(), key.minY(), key.minZ(), key.maxX(), key.maxY(), key.maxZ()));
-        scene.set(7, 1, floor(List.of()));
-        assertFalse(scene.publish().sameSections(capture, key.minX(), key.minY(), key.minZ(), key.maxX(), key.maxY(), key.maxZ()));
-        assertTrue(scene.capturedAround(key.minX(), key.minY(), key.minZ(), key.maxX(), key.maxY(), key.maxZ()));
+        assertEquals(CoarseTiles.Need.NONE, tile.need(plan, scene.publish(), 1));
+        scene.set(4, 1, floor(List.of()));
+        assertEquals(CoarseTiles.Need.RELIGHT, tile.need(plan, scene.publish(), 1));
+        tile.field = null;
+        assertEquals(CoarseTiles.Need.FRESH, tile.need(plan, scene.publish(), 1));
+        tile.field = first.field();
+        scene.set(6, 1, floor(List.of()));
+        assertEquals(CoarseTiles.Need.FRESH, tile.need(plan, scene.publish(), 1));
+        assertTrue(scene.capturedAround(3, -2, -4, 13, 7, 4));
+
+        // A domain that moved away keeps what was solved; one that grew over the tile does not.
+        var wider = CoarseTiles.Plan.of(key, new CoarseTiles.Box(0, 0, 0, 11, 3, 0));
+        assertEquals(CoarseTiles.Need.FRESH, tile.need(wider, capture, 1));
+        tile.solved = wider;
+        assertEquals(CoarseTiles.Need.NONE, tile.need(plan, capture, 1));
     }
 
-    @Test void canceledLocalJobCannotSupplyAnAtlas() {
+    @Test void canceledTileJobCannotSupplyAnAtlas() {
         var scene = scene(floor(List.of()));
         var capture = scene.snapshot();
-        var key = CoarseTerrain.LocalKey.around(capture, new net.minecraft.world.phys.Vec3(8.5, 2, 8.5), 0, 3, 1, Quality.FAST);
+        var key = new CoarseTiles.Key(0, 0, 0);
         var queue = new ArrayDeque<Runnable>();
-        var job = new CoarseTerrain.LocalJob(key, capture, 0);
-        job.submit(queue::add, null, SUN);
+        var job = new CoarseTiles.Job(key, CoarseTiles.Plan.of(key, CoarseTiles.Box.receivers(capture)), capture, 1, 0);
+        job.submit(queue::add, null, SUN, Quality.FAST);
         job.result.cancel(false);
         queue.remove().run();
         assertTrue(job.result.isCancelled());

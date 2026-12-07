@@ -624,28 +624,42 @@ using the former coarse estimate intentionally inherit the new transport.
 A whole-domain solve starts again whenever its bounds move, a section is
 captured or a block changes. Over render distance 8 it has about 230,000 faces
 and needs many seconds, so a walking player would leave it behind and see the
-mesh fallback just past the near field. A second CoarseField therefore covers
-the five by five chunks around the camera and seven sections of height. It
-reads the same captured voxels with the same rays, reach, materials and sweep
-counts on its own low-priority worker, and publishes its own world-face table
-(two more textures in the shared coarse bind group). The shader consults it for
-a face that neither whole-domain endpoint supplies, whether missing or revoked,
-through the same lookup and the same coplanar filter. It solves again only when
-its bounds, a section its rays can read, the issued Sun or the quality change,
-and it keeps its ray links when only the Sun changed. That reach is four chunks
-sideways and four sections up for the 56-block Sun ray, and two sections down
-for an 18-block gather ray. It starts once every resident section in the reach
-has been read, because an unread neighbour would stop rays and publish shade
-that is not there; capture reads those sections before the rest of the domain. After a revocation within the reach of a live table, that table keeps lighting
-faces nothing else supplies, but cannot stand in for a revoked face until a
-solve begun after the change has replaced it, so a darkening edit still shows
-black first. The running solve is left to finish and the next starts from the
-edited geometry: lava or water creeping through a cave revokes every second or
-two, and a solve cancelled on each step would never end. Changes outside the
-reach, such as that cave far below the surface, do not disturb it. It carries no
-held light, whose reach ends inside the near field. Donors outside its bounds
-add no bounce, so indirect light is slightly low in its outermost blocks until
-the whole-domain table covers them.
+mesh fallback just past the near field. CoarseTiles therefore solves the same
+transport in world-anchored tiles of four by four chunks and four sections of
+height, nearest first on its own low-priority worker. One CoarseField covers a
+tile and a collar of one section, with the same captured voxels, rays, reach,
+materials and sweep counts. The collar's faces give the tile its bounce across
+the border and are left to the tiles that own them.
+
+Every tile keeps its own small hash table in consecutive rows of one shared
+pair of textures (CoarseTileDirectory). The first 32 rows of the key texture are
+a directory with one texel per tile: first row, hash mask, and whether the table
+was solved after every edit in its reach. A finished tile is uploaded into
+free rows and the directory moves to them only when the last row is written, so
+replacing a tile touches no other tile and a draw never reads a half-written
+table. The shader consults the directory for a face that neither whole-domain
+endpoint supplies, whether missing or revoked, through the same lookup and the
+same coplanar filter; both sides of a tile border are entries of one table.
+
+A tile is solved once every resident section its rays can read has been
+captured, because an unread neighbour would stop rays and publish shade that is
+not there. An 18-block gather ray reads two sections past the solve; the
+56-block Sun ray reads four sideways and up. A change within gather reach, or a
+domain that has grown over more of the tile, needs new ray links. A change only
+the Sun ray can read, or a new Sun, re-lights the tile with its links kept, at
+about a twentieth of the cost; links are kept within a memory budget, nearest
+tiles first. Crossing a chunk border therefore disturbs only tiles near the
+edge of the captured domain, and a domain that has moved away leaves a tile as
+it was. When the table is full, nearer tiles take the rows of the farthest.
+
+After an edit within a tile's reach, its table keeps lighting faces nothing else
+supplies, but cannot stand in for a revoked face until a solve begun after the
+change has replaced it, so a darkening edit still shows black first. No tile
+solve is cancelled: lava or water creeping through a cave revokes every second
+or two, and a solve stopped on each step would never end. Changes outside the
+reach, such as that cave far below the surface, do not disturb a tile. Tiles
+carry no held light, whose reach ends inside the near field. Light bounced more
+than once from beyond the collar is slightly low at a tile's edge.
 
 DH uses the shared fragment helper with its own material color and face
 orientation. Its geometry can remain coarser than the voxel receiver positions;
