@@ -225,6 +225,29 @@ class CoarseSceneTest {
         assertTrue(scene.hasRevocations());
     }
 
+    @Test void staleArchiveSolveCannotReplaceReceiversRecapturedOnTheReturn() {
+        var original = floor(List.of());
+        var archived = new CoarseScene.Image(original.data(), true, true);
+        var scene = new CoarseScene();
+        var bounds = new CoarseScene.Bounds(0, 0, 0, 10, 4, 1, 0, 1);
+        scene.move(bounds, 0);
+        scene.set(0, 0, archived);
+        scene.set(8, 0, original);
+        var retained = scene.publish();
+        scene.discardArchivedOutside(new DhCoarseArchive.Window(bounds, 1, 4));
+        var away = scene.publish();
+        assertFalse(away.losesRetainedReceivers(retained, away));
+
+        scene.set(0, 0, archived, retained);
+        var returned = scene.publish();
+        assertEquals(retained.revocationRevision(), returned.revocationRevision());
+        assertTrue(returned.losesRetainedReceivers(retained, away));
+        assertFalse(returned.losesRetainedReceivers(retained, returned));
+
+        scene.discardArchivedOutside(null);
+        assertFalse(scene.publish().losesRetainedReceivers(retained, away));
+    }
+
     @Test void residentHeightBelowArchivedSectionDoesNotInvalidateItsLight() {
         var original = floor(List.of());
         original.data().cells()[0] = VoxelTransport.AIR;

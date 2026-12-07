@@ -417,7 +417,11 @@ public final class CoarseTerrain {
             boolean firstSource = current == null && sourceGeneration == generation;
             boolean sameSource = current != null && current.source.generation() == sourceGeneration;
             var accepted = RELEASES.get(sourceGeneration);
-            if (firstSource || sameSource || accepted != null) {
+            if (sameSource && captured.losesRetainedReceivers(current.scene, uploading.scene)) {
+                // An archive solve can finish after the camera returns to sections
+                // that this solve never captured. Keep their atlas until a fresh solve.
+                uploading.close(); uploading = null;
+            } else if (firstSource || sameSource || accepted != null) {
                 previous = current; current = uploading; uploading = null; published = true;
                 transition = firstSource || sameSource ? null : accepted;
                 geometryTransitionStart = displayClock;

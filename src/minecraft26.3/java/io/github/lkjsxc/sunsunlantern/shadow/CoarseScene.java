@@ -608,6 +608,22 @@ final class CoarseScene {
                 && receiverMaskRevision == other.receiverMaskRevision;
         }
 
+        boolean losesRetainedReceivers(Snapshot retained, Snapshot replacement) {
+            if (sectionBounds.archiveMargin == 0 || sameReceiverMask(replacement)
+                || retained.revocationRevision != revocationRevision) return false;
+            for (var region : retained.receiverRegions()) {
+                int x = region.x() >> 4, y = region.y() >> 4, z = region.z() >> 4;
+                if (hasReceivers(x, y, z) && !replacement.hasReceivers(x, y, z)) return true;
+            }
+            return false;
+        }
+
+        private boolean hasReceivers(int x, int y, int z) {
+            if (!sectionBounds.receiverColumn(x, z)) return false;
+            var image = section(x, y, z);
+            return image != null && image.receivers;
+        }
+
         Snapshot prepare() {
             if (nearby != null) return this;
             if (prepared != null) return prepared;
