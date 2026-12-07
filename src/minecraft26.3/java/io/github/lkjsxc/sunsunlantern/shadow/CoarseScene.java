@@ -70,7 +70,8 @@ final class CoarseScene {
     private ChunkAccess[] chunks;
     private long[] unloadedAt;
     private final BitSet dirty = new BitSet();
-    private final DhCoarseArchive archive = DistantHorizonsSupport.available() ? new DhCoarseArchive() : null;
+    private final DhCoarseArchive archive = DistantHorizonsSupport.available()
+        && Boolean.getBoolean("sunsunlantern.dhArchive") ? new DhCoarseArchive() : null;
     private final Map<Integer, int[]> uniformCells = new HashMap<>();
     private int[] order = new int[0];
     private int scan, known, receivers;
