@@ -489,13 +489,17 @@ final class CoarseScene {
             return x < 0 || y < 0 || z < 0 || x >= b.width || y >= b.height || z >= b.depth
                 ? null : columns[x + b.width * z].images[y];
         }
-        boolean knownSection(int sx, int sy, int sz) { return section(sx, sy, sz) != null; }
+        boolean knownSection(int sx, int sy, int sz) {
+            return sectionBounds.receiverColumn(sx, sz) && section(sx, sy, sz) != null;
+        }
 
         void writeKnown(byte[] target) {
             var b = sectionBounds;
-            if (target.length != b.sections()) throw new IllegalArgumentException("wrong section mask size");
-            for (int y = 0; y < b.height; y++) for (int z = 0; z < b.depth; z++) for (int x = 0; x < b.width; x++) {
-                target[x + b.width * (z + b.depth * y)] = (byte) (columns[x + b.width * z].images[y] == null ? 0 : 1);
+            int width = b.receiverWidth(), depth = b.receiverDepth();
+            if (target.length != width * b.height * depth) throw new IllegalArgumentException("wrong section mask size");
+            for (int y = 0; y < b.height; y++) for (int z = 0; z < depth; z++) for (int x = 0; x < width; x++) {
+                int column = x + b.support + b.width * (z + b.support);
+                target[x + width * (z + depth * y)] = (byte) (columns[column].images[y] == null ? 0 : 1);
             }
         }
         @Override public List<CoarseField.Bounds> receiverRegions() {
