@@ -221,7 +221,7 @@ public final class CoarseTerrain {
             this.source = work == null ? null : work.source;
             this.scene = work == null ? null : work.scene;
             this.trace = work == null ? null : work.trace;
-            this.coverage = work == null ? null : work.dependencies.coverage();
+            this.coverage = work == null ? null : work.dependencies.coverage(data);
             var device = RenderSystem.getDevice();
             checkTexture(GpuFormat.RGBA32_SINT, CoarseAtlas.WIDTH, data.height());
             checkTexture(GpuFormat.RGBA16_FLOAT, CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, data.height());
@@ -530,7 +530,10 @@ public final class CoarseTerrain {
         if (!knownDirty && knownCurrent == current && knownPrevious == previous
             && knownSnapshot != null && knownSnapshot.sameReceiverMask(captured)) { knownSnapshot = captured; return; }
         int sections = captured.sectionWidth() * captured.sectionHeight() * captured.sectionDepth();
-        int maskBytes = Math.multiplyExact(sections, CoarseDependencies.MASK_BYTES_PER_SECTION);
+        var currentCoverage = current == null ? null : current.coverage;
+        var previousCoverage = previous == null ? null : previous.coverage;
+        int maskBytes = Math.multiplyExact(sections, CoarseDependencies.MASK_BYTES_PER_SECTION)
+            + CoarseDependencies.faceMaskBytes(currentCoverage) + CoarseDependencies.faceMaskBytes(previousCoverage);
         int width = MASK_WIDTH, height = Math.ceilDiv(maskBytes, width);
         int size = Math.multiplyExact(width, height);
         checkTexture(GpuFormat.R8_UNORM, width, height);
@@ -553,7 +556,7 @@ public final class CoarseTerrain {
         knownStaging.clear().limit(size);
         CoarseDependencies.mask(available, captured.sectionX(), captured.sectionY(), captured.sectionZ(),
             captured.sectionWidth(), captured.sectionHeight(), captured.sectionDepth(), knownStaging,
-            current == null ? null : current.coverage, previous == null ? null : previous.coverage);
+            currentCoverage, previousCoverage);
         while (knownStaging.hasRemaining()) knownStaging.put((byte) 0);
         knownStaging.flip();
         TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), known, knownStaging, 0, 0, width, height);
@@ -578,7 +581,10 @@ public final class CoarseTerrain {
             bytes.putInt(captured.sectionWidth()).putInt(captured.sectionHeight()).putInt(captured.sectionDepth()).putInt(1);
             bytes.putInt(current == null ? -1 : current.data.mask()).putInt(previous == null ? -1 : previous.data.mask())
                 .putInt(InspectionLayer.current().ordinal()).putInt(previous == null ? 0 : 1);
-            bytes.putInt(captured.sectionX()).putInt(captured.sectionY()).putInt(captured.sectionZ()).putInt(0);
+            int currentFaces = CoarseDependencies.faceMaskBytes(current == null ? null : current.coverage);
+            int previousFaces = CoarseDependencies.faceMaskBytes(previous == null ? null : previous.coverage);
+            bytes.putInt(captured.sectionX()).putInt(captured.sectionY()).putInt(captured.sectionZ())
+                .putInt((currentFaces > 0 ? 1 : 0) | (previousFaces > 0 ? 2 : 0));
             int x = (int) Math.floor(eye.x), y = (int) Math.floor(eye.y), z = (int) Math.floor(eye.z);
             bytes.putInt(x).putInt(y).putInt(z).putInt(0);
             bytes.putFloat((float) (eye.x - x)).putFloat((float) (eye.y - y)).putFloat((float) (eye.z - z))

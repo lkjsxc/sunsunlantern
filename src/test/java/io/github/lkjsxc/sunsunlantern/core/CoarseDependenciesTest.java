@@ -120,7 +120,7 @@ class CoarseDependenciesTest {
         var topology = new Topology(
             new Tile[]{Tile.at(0, 0, 0), Tile.at(16, 0, 0), Tile.at(32, 0, 0),
                 Tile.at(48, 0, 0), Tile.at(16, 1, 0), Tile.at(64, 0, 0)},
-            new int[][]{{}, {0}, {1}, {2}, {}, {4}});
+            new int[][]{{}, {0}, {1}, {2}, {}, {4}}, new short[6]);
         var coverage = reads.snapshot(2, topology).coverage();
         coverage.revoke(DirtyRegions.empty().block(1000, 0, 0));
         assertFalse(coverage.validAt(0, 0, 0));
@@ -128,6 +128,41 @@ class CoarseDependenciesTest {
         assertFalse(coverage.validAt(32, 0, 0));
         assertTrue(coverage.validAt(48, 0, 0), "two Jacobi orders cannot reach a third donor hop");
         assertTrue(coverage.validAt(64, 0, 0), "independent groups that share a tile cannot bridge donor paths");
+    }
+
+    @Test void angularInvalidationRespectsExactFacesAndHalfFloatPrecision() {
+        var reads = new CoarseDependencies(new World());
+        reads.receiver(0, 0, 0); reads.cell(1, 4, 0);
+        var tiles = new Tile[]{Tile.at(0, 0, 0), Tile.at(16, 0, 0), Tile.at(32, 0, 0)};
+        var shapes = new short[]{
+            Topology.groupFaces(CoarseField.key(0, 0, 0, 1), 1),
+            Topology.groupFaces(CoarseField.key(16, 0, 0, 2), 1),
+            Topology.groupFaces(CoarseField.key(32, 0, 0, 1), 1)
+        };
+        var topology = new Topology(tiles, new int[][]{{}, {0}, {1}}, shapes,
+            new short[][]{{}, {64}, {64}});
+        var proof = new float[]{1, 0, 1, 1, 1, 0, 0.00001f, 0.00001f, 1, 0, 0.00001f, 0.00001f};
+        float[] zero = new float[3];
+        var atlas = new CoarseAtlas(List.of(
+            new CoarseAtlas.Face(0, 0, 0, 1, zero, zero, zero, 0, false, 0, false),
+            new CoarseAtlas.Face(16, 0, 0, 2, zero, zero, zero, 0, false, 0, false),
+            new CoarseAtlas.Face(16, 0, 0, 1, zero, zero, zero, 0, false, 0, false),
+            new CoarseAtlas.Face(32, 0, 0, 1, zero, zero, zero, 0, false, 0, false)));
+        var precise = reads.snapshot(2, topology, proof).coverage(atlas);
+        assertTrue(precise.revoke(DirtyRegions.empty().voxel(1, 4, 0)));
+        assertFalse(precise.validAt(0, 0, 0, 1));
+        assertFalse(precise.validAt(16, 0, 0, 2));
+        assertTrue(precise.validAt(16, 0, 0, 1));
+        assertTrue(precise.validAt(32, 0, 0, 1));
+
+        var known = new byte[]{1, 1, 1};
+        int gridBytes = known.length * CoarseDependencies.MASK_BYTES_PER_SECTION;
+        var packed = ByteBuffer.allocate(gridBytes + precise.faceMaskBytes());
+        CoarseDependencies.mask(known, 0, 0, 0, 3, 1, 1, packed, null, precise);
+        assertEquals(129, Byte.toUnsignedInt(packed.get(CoarseDependencies.MASK_BYTES_PER_SECTION)));
+        assertEquals(1, Byte.toUnsignedInt(packed.get(2 * CoarseDependencies.MASK_BYTES_PER_SECTION)));
+        int slot = atlas.slot(16, 0, 0, 2);
+        assertNotEquals(0, packed.get(gridBytes + slot / 8) & (1 << (slot & 7)));
     }
 
     @Test void skyHeightsAndEmptyEmitterBinsAreDependencies() {
@@ -157,7 +192,7 @@ class CoarseDependenciesTest {
         reads.finishLinkRay(true);
         reads.finishLink();
         var topology = new Topology(new Tile[]{Tile.at(0, 0, 0), Tile.at(0, 1, 0),
-            Tile.at(16, 0, 0), Tile.at(32, 0, 0)}, new int[][]{{}, {}, {1}, {0}});
+            Tile.at(16, 0, 0), Tile.at(32, 0, 0)}, new int[][]{{}, {}, {1}, {0}}, new short[4]);
 
         var coverage = reads.snapshot(6, topology).coverage();
         coverage.revoke(DirtyRegions.empty().voxel(8, 8, 8));

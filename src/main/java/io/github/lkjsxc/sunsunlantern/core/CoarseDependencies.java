@@ -78,21 +78,58 @@ public final class CoarseDependencies implements Scene {
     /** Reverse edges between the actual Jacobi groups. The display tiles
      * are shared by multiple faces but never act as transport edges. */
     static final class Topology {
+        static final int PROOF_FIELDS = 4;
         private final Tile[] tiles;
         private final int[] offsets, receivers;
+        private final short[] groupFaces, transferWeights;
 
-        Topology(Tile[] tiles, int[][] donors) {
+        Topology(Tile[] tiles, int[][] donors, short[] groupFaces) {
+            this(tiles, donors, groupFaces, null);
+        }
+
+        Topology(Tile[] tiles, int[][] donors, short[] groupFaces, short[][] weights) {
             this.tiles = tiles;
+            this.groupFaces = groupFaces;
             offsets = new int[tiles.length + 1];
             for (var edges : donors) for (int donor : edges) offsets[donor + 1]++;
             for (int i = 1; i < offsets.length; i++) offsets[i] += offsets[i - 1];
             receivers = new int[offsets[tiles.length]];
+            transferWeights = weights == null ? null : new short[receivers.length];
             int[] next = offsets.clone();
-            for (int group = 0; group < donors.length; group++) for (int donor : donors[group])
-                receivers[next[donor]++] = group;
+            for (int group = 0; group < donors.length; group++) {
+                for (int edge = 0; edge < donors[group].length; edge++) {
+                    int at = next[donors[group][edge]]++;
+                    receivers[at] = group;
+                    if (weights != null) transferWeights[at] = weights[group][edge];
+                }
+            }
         }
 
-        void expand(Set<Tile> affected, BitSet frontier, int sweeps) {
+        static short groupFaces(CoarseField.Key key, int members) {
+            int local = (key.x() & 3) | (key.y() & 3) << 2 | (key.z() & 3) << 4;
+            return (short) (local | key.normal() << 6 | members << 9);
+        }
+
+        void markFaces(int group, CoarseAtlas atlas, BitSet slots) {
+            Tile tile = tiles[group];
+            int code = groupFaces[group];
+            int x = (tile.x << TILE_SHIFT) + (code & 3);
+            int y = (tile.y << TILE_SHIFT) + ((code >>> 2) & 3);
+            int z = (tile.z << TILE_SHIFT) + ((code >>> 4) & 3);
+            int normal = (code >>> 6) & 7;
+            for (int members = code >>> 9; members != 0; members &= members - 1) {
+                int lane = Integer.numberOfTrailingZeros(members);
+                int u = lane & 1, v = lane >>> 1;
+                int slot = switch (normal / 2) {
+                    case 0 -> atlas.slot(x + u, y, z + v, normal);
+                    case 1 -> atlas.slot(x + u, y + v, z, normal);
+                    default -> atlas.slot(x, y + u, z + v, normal);
+                };
+                if (slot >= 0) slots.set(slot);
+            }
+        }
+
+        BitSet expand(BitSet frontier, int sweeps) {
             var visited = (BitSet) frontier.clone();
             for (int sweep = 0; sweep < sweeps && !frontier.isEmpty(); sweep++) {
                 var next = new BitSet(tiles.length);
@@ -101,16 +138,57 @@ public final class CoarseDependencies implements Scene {
                         int receiver = receivers[edge];
                         if (visited.get(receiver)) continue;
                         next.set(receiver);
-                        affected.add(tiles[receiver]);
                     }
                 }
                 visited.or(next);
                 frontier = next;
             }
+            return visited;
+        }
+
+        BitSet expand(BitSet seeds, int sweeps, float[] proof) {
+            if (proof == null || transferWeights == null || seeds.isEmpty()) return expand(seeds, sweeps);
+            var first = new double[tiles.length];
+            var incoming = new double[tiles.length];
+            var next = new double[tiles.length];
+            var frontier = (BitSet) seeds.clone();
+            for (int order = 1; order <= sweeps; order++) {
+                var reached = new BitSet(tiles.length);
+                for (int group = frontier.nextSetBit(0); group >= 0; group = frontier.nextSetBit(group + 1)) {
+                    int base = group * PROOF_FIELDS;
+                    // Discarding an edited producer's entire contribution bounds
+                    // any loss on its old links, even if only one ray was covered.
+                    double loss = seeds.get(group) ? proof[base] : incoming[group];
+                    for (int edge = offsets[group]; edge < offsets[group + 1]; edge++) {
+                        int receiver = receivers[edge];
+                        if (seeds.get(receiver) || transferWeights[edge] == 0) continue;
+                        double weight = Short.toUnsignedInt(transferWeights[edge]) / 65535.0;
+                        next[receiver] = Math.nextUp(next[receiver] + loss * weight);
+                        reached.set(receiver);
+                    }
+                }
+                for (int group = reached.nextSetBit(0); group >= 0; group = reached.nextSetBit(group + 1))
+                    next[group] += proof[group * PROOF_FIELDS + 1];
+                if (order == 1) System.arraycopy(next, 0, first, 0, next.length);
+                double[] scratch = incoming;
+                incoming = next;
+                next = scratch;
+                java.util.Arrays.fill(next, 0);
+                reached.or(seeds);
+                frontier = reached;
+            }
+            var affected = (BitSet) seeds.clone();
+            for (int group = frontier.nextSetBit(0); group >= 0; group = frontier.nextSetBit(group + 1)) {
+                int base = group * PROOF_FIELDS;
+                if (first[group] > 0 && first[group] >= proof[base + 2]
+                    || incoming[group] + first[group] > 0 && incoming[group] + first[group] >= proof[base + 3])
+                    affected.set(group);
+            }
+            return affected;
         }
 
         long approximateBytes() {
-            return 72L + 32L * tiles.length + 4L * receivers.length;
+            return 72L + 34L * tiles.length + (transferWeights == null ? 4L : 6L) * receivers.length;
         }
     }
 
@@ -281,10 +359,14 @@ public final class CoarseDependencies implements Scene {
     @Override public List<HeldLight> heldLights() { return source.heldLights(); }
 
     Snapshot snapshot(int sweeps) {
-        return snapshot(sweeps, null);
+        return snapshot(sweeps, null, null);
     }
 
     Snapshot snapshot(int sweeps, Topology topology) {
+        return snapshot(sweeps, topology, null);
+    }
+
+    Snapshot snapshot(int sweeps, Topology topology, float[] proof) {
         flush();
         if (frozenTopology == null) {
             if (!primaryMode) topologyTileCount = tiles.size();
@@ -295,7 +377,7 @@ public final class CoarseDependencies implements Scene {
         primary.clear();
         active = null; target = lastTile = null;
         return new Snapshot(tiles.toArray(Tile[]::new), frozenTopology, frozenPrimary,
-            groupContacts, sweeps, topology);
+            groupContacts, sweeps, topology, proof);
     }
 
     private static Map<Tile, Frozen> freeze(Map<Tile, Reads> all) {
@@ -325,14 +407,15 @@ public final class CoarseDependencies implements Scene {
         private final GroupContacts[] groupContacts;
         private final int sweeps;
         private final Topology topology;
+        private final float[] proof;
         private final long ownBytes, sharedBytes;
 
         private Snapshot(Tile[] tiles, Map<Tile, Frozen> geometry, Map<Tile, Frozen> primary,
-                         GroupContacts[] groupContacts, int sweeps, Topology topology) {
+                         GroupContacts[] groupContacts, int sweeps, Topology topology, float[] proof) {
             this.tiles = tiles; this.geometry = geometry; this.primary = primary;
             this.groupContacts = groupContacts;
-            this.sweeps = sweeps; this.topology = topology;
-            ownBytes = 64L + 4L * tiles.length + footprintBytes(primary);
+            this.sweeps = sweeps; this.topology = topology; this.proof = proof;
+            ownBytes = 64L + 4L * tiles.length + footprintBytes(primary) + (proof == null ? 0 : 16L + 4L * proof.length);
             long size = footprintBytes(geometry) + (topology == null ? 0 : topology.approximateBytes());
             if (groupContacts != null) for (var contacts : groupContacts)
                 size += 28L + contacts.cells.approximateBytes() + contacts.sky.approximateBytes();
@@ -357,10 +440,9 @@ public final class CoarseDependencies implements Scene {
             return result;
         }
 
-        private Set<Tile> affected(DirtyRegions dirty) {
-            var affected = new HashSet<Tile>();
-            if (dirty.isEmpty()) return affected;
-            if (dirty.everything()) { affected.addAll(geometry.keySet()); return affected; }
+        private BitSet affected(DirtyRegions dirty, Set<Tile> affected, boolean boundLoss) {
+            if (dirty.isEmpty()) return new BitSet();
+            if (dirty.everything()) { affected.addAll(geometry.keySet()); return new BitSet(); }
             long[] cells = dirtyMasks(dirty.voxels()), sky = dirtyMasks(dirty.sky());
             var lights = new HashSet<Tile>();
             for (var source : dirty.sources()) lights.add(Tile.at(source.x(), source.y(), source.z()));
@@ -407,13 +489,12 @@ public final class CoarseDependencies implements Scene {
                     if (affected.contains(topology.tiles[group]) ||
                         groupContacts != null && groupContacts[group].overlaps(cells, sky, broad)) seeds.set(group);
                 }
-                for (int group = seeds.nextSetBit(0); group >= 0; group = seeds.nextSetBit(group + 1))
-                    affected.add(topology.tiles[group]);
-                topology.expand(affected, seeds, sweeps);
+                return topology.expand(seeds, sweeps, boundLoss ? proof : null);
             }
-            return affected;
+            return new BitSet();
         }
-        public Coverage coverage() { return new Coverage(this); }
+        public Coverage coverage() { return new Coverage(this, null); }
+        public Coverage coverage(CoarseAtlas atlas) { return new Coverage(this, atlas); }
         public long approximateBytes() { return ownBytes + sharedBytes; }
         public long referencedBytes(IdentityHashMap<Object, Boolean> seen) {
             if (seen.put(this, Boolean.TRUE) != null) return 0;
@@ -425,13 +506,61 @@ public final class CoarseDependencies implements Scene {
     /** Render-thread validity belongs to one endpoint across its display roles. */
     public static final class Coverage {
         private final Snapshot dependencies;
+        private final CoarseAtlas atlas;
         private final Set<Tile> revoked = new HashSet<>();
-        private Coverage(Snapshot dependencies) { this.dependencies = dependencies; }
-        public boolean revoke(DirtyRegions dirty) { return revoked.addAll(dependencies.affected(dirty)); }
-        public boolean hasRevocations() { return !revoked.isEmpty(); }
+        private final Set<Tile> precise = new HashSet<>();
+        private final BitSet revokedFaces = new BitSet();
+        private DirtyRegions preciseEdits = DirtyRegions.empty();
+
+        private Coverage(Snapshot dependencies, CoarseAtlas atlas) {
+            this.dependencies = dependencies;
+            this.atlas = atlas;
+        }
+
+        public boolean revoke(DirtyRegions dirty) {
+            // Several edit notifications may affect the same retained endpoint.
+            // Recheck their union before certifying the old half-float values.
+            boolean boundLoss = atlas != null && preciseEdits != null && dirty.sections().isEmpty()
+                && dirty.columns().isEmpty() && dirty.sources().isEmpty() && !dirty.everything();
+            if (boundLoss) {
+                preciseEdits.addAll(dirty);
+                dirty = preciseEdits;
+                if (dirty.voxels().size() + dirty.sky().size() > 512) {
+                    preciseEdits = null;
+                    boundLoss = false;
+                }
+            }
+            var affected = new HashSet<Tile>();
+            var groups = dependencies.affected(dirty, affected, boundLoss);
+            var topology = dependencies.topology;
+            var faces = new BitSet();
+            for (int group = groups.nextSetBit(0); group >= 0; group = groups.nextSetBit(group + 1)) {
+                var tile = topology.tiles[group];
+                if (atlas == null) affected.add(tile);
+                else if (!revoked.contains(tile) && !affected.contains(tile)) {
+                    topology.markFaces(group, atlas, faces);
+                    precise.add(tile);
+                }
+            }
+            boolean changed = revoked.addAll(affected);
+            faces.andNot(revokedFaces);
+            if (faces.isEmpty()) return changed;
+            revokedFaces.or(faces);
+            return true;
+        }
+        public boolean hasRevocations() { return !revoked.isEmpty() || !revokedFaces.isEmpty(); }
         public boolean validAt(int x, int y, int z) { return !revoked.contains(Tile.at(x, y, z)); }
+        public boolean validAt(int x, int y, int z, int normal) {
+            var tile = Tile.at(x, y, z);
+            if (revoked.contains(tile)) return false;
+            if (revokedFaces.isEmpty() || !precise.contains(tile)) return true;
+            int slot = atlas.slot(x, y, z, normal);
+            return slot < 0 || !revokedFaces.get(slot);
+        }
+        public int faceMaskBytes() { return revokedFaces.isEmpty() ? 0 : (atlas.mask() + 1) / 8; }
         public long referencedBytes(IdentityHashMap<Object, Boolean> seen) {
-            return dependencies.referencedBytes(seen) + 48L * revoked.size();
+            return dependencies.referencedBytes(seen) + 48L * (revoked.size() + precise.size())
+                + revokedFaces.size() / 8L;
         }
     }
 
@@ -446,28 +575,49 @@ public final class CoarseDependencies implements Scene {
         return dirty;
     }
 
-    /** The R8 grid stores a residency bit and three pairs of endpoint bits per byte. */
+    /** The R8 grid stores residency, three pairs of tile bits and a face mask flag.
+     * Optional masks following the grid address the exact slots of each endpoint. */
     public static void mask(byte[] known, int x, int y, int z, int width, int height, int depth,
                             ByteBuffer target, Coverage current, Coverage previous) {
-        if (known.length != width * height * depth || target.remaining() < known.length * MASK_BYTES_PER_SECTION)
+        if (known.length != width * height * depth || target.remaining() < known.length * MASK_BYTES_PER_SECTION + faceMaskBytes(current) + faceMaskBytes(previous))
             throw new IllegalArgumentException("wrong coarse mask size");
         int start = target.position();
         for (byte present : known) for (int at = 0; at < MASK_BYTES_PER_SECTION; at++) target.put(present);
         mark(target, start, x, y, z, width, height, depth, current, 1);
         mark(target, start, x, y, z, width, height, depth, previous, 2);
+        putFaces(target, current);
+        putFaces(target, previous);
+    }
+
+    public static int faceMaskBytes(Coverage coverage) {
+        return coverage == null ? 0 : coverage.faceMaskBytes();
+    }
+
+    private static void putFaces(ByteBuffer target, Coverage coverage) {
+        int bytes = faceMaskBytes(coverage);
+        if (bytes == 0) return;
+        byte[] bits = coverage.revokedFaces.toByteArray();
+        target.put(bits);
+        for (int padded = bits.length; padded < bytes; padded++) target.put((byte) 0);
     }
 
     private static void mark(ByteBuffer mask, int start, int x, int y, int z, int width, int height,
                              int depth, Coverage coverage, int bit) {
         if (coverage == null) return;
-        for (var tile : coverage.revoked) {
+        markTiles(mask, start, x, y, z, width, height, depth, coverage.revoked, bit);
+        markTiles(mask, start, x, y, z, width, height, depth, coverage.precise, 128);
+    }
+
+    private static void markTiles(ByteBuffer mask, int start, int x, int y, int z, int width, int height,
+                                  int depth, Set<Tile> tiles, int bit) {
+        for (var tile : tiles) {
             int sx = (tile.x >> SECTION_SHIFT) - x, sy = (tile.y >> SECTION_SHIFT) - y;
             int sz = (tile.z >> SECTION_SHIFT) - z;
             if (sx < 0 || sy < 0 || sz < 0 || sx >= width || sy >= height || sz >= depth) continue;
             int local = (tile.x & 3) + PER_SECTION * ((tile.z & 3) + PER_SECTION * (tile.y & 3));
             int at = start + MASK_BYTES_PER_SECTION * (sx + width * (sz + depth * sy)) + local / TILES_PER_BYTE;
             byte state = mask.get(at);
-            if (state != 0) mask.put(at, (byte) (state | bit << (1 + 2 * (local % TILES_PER_BYTE))));
+            if (state != 0) mask.put(at, (byte) (state | (bit == 128 ? bit : bit << (1 + 2 * (local % TILES_PER_BYTE)))));
         }
     }
 }

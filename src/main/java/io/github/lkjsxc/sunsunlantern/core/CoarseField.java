@@ -167,6 +167,9 @@ public final class CoarseField {
     private CoarseDependencies.Topology dependencyTopology;
     private CoarseDependencies.Tile[] dependencyTiles;
     private int[][] dependencyDonors;
+    private short[] dependencyFaces;
+    private short[][] dependencyWeights;
+    private float[] dependencyProof;
     private Sun sun;
     private List<HeldLight> held;
     private final Map<Key, Patch> patches = new HashMap<>();
@@ -478,9 +481,12 @@ public final class CoarseField {
         long start = clock.getAsLong();
         if (snapshotSamples == null) {
             snapshotSamples = new ArrayList<>(groups.size());
+            dependencyProof = new float[groups.size() * CoarseDependencies.Topology.PROOF_FIELDS];
             if (dependencyTopology == null) {
                 dependencyTiles = new CoarseDependencies.Tile[groups.size()];
                 dependencyDonors = new int[groups.size()][];
+                dependencyFaces = new short[groups.size()];
+                dependencyWeights = new short[groups.size()][];
             }
         }
         int finalOrder = (quality.finalSweep() - 1) * 3;
@@ -497,12 +503,14 @@ public final class CoarseField {
             if (dependencyTopology == null) {
                 int index = snapshotCursor - 1;
                 dependencyTiles[index] = CoarseDependencies.Tile.at(representative.x, representative.y, representative.z);
-                dependencyDonors[index] = donorGroups(group);
+                recordDonorGroups(group, index);
+                dependencyFaces[index] = CoarseDependencies.Topology.groupFaces(group.patch.key, group.mask);
             }
             Key key = group.patch.key;
             Spectrum higher = new Spectrum(Math.max(0, group.indirect[finalOrder] - group.indirect[0]),
                 Math.max(0, group.indirect[finalOrder + 1] - group.indirect[1]),
                 Math.max(0, group.indirect[finalOrder + 2] - group.indirect[2]));
+            recordLossProof(group, finalOrder, snapshotCursor - 1);
             snapshotSamples.add(new Sample(key.x, key.y, key.z, key.normal, group.mask,
                 representative.x, representative.y, representative.z, spectrum(representative.primary, 0),
                 group.skyVisibility, group.skyClass, representative.sunlit,
@@ -511,26 +519,73 @@ public final class CoarseField {
         }
         snapshot = new Snapshot(bounds, sun, quality, snapshotSamples, knownCells, unknownCells);
         if (dependencyTopology == null) {
-            dependencyTopology = new CoarseDependencies.Topology(dependencyTiles, dependencyDonors);
+            dependencyTopology = new CoarseDependencies.Topology(dependencyTiles, dependencyDonors, dependencyFaces, dependencyWeights);
             dependencyTiles = null;
             dependencyDonors = null;
+            dependencyFaces = null;
+            dependencyWeights = null;
         }
-        dependencySnapshot = dependencies.snapshot(quality.finalSweep(), dependencyTopology);
+        dependencySnapshot = dependencies.snapshot(quality.finalSweep(), dependencyTopology, dependencyProof);
+        dependencyProof = null;
         snapshotSamples = null;
         return true;
     }
 
-    private int[] donorGroups(Group group) {
+    private void recordDonorGroups(Group group, int index) {
         int[] donors = new int[group.hits.length];
+        double[] weights = new double[group.hits.length];
         int count = 0;
-        for (int hit : group.hits) {
+        for (int ray = 0; ray < group.hits.length; ray++) {
+            int hit = group.hits[ray];
             if (hit < 0) continue;
             int donor = members.get(hit).group;
             int at = 0;
             while (at < count && donors[at] != donor) at++;
             if (at == count) donors[count++] = donor;
+            int material = group.materials[ray];
+            weights[at] += Math.max(VoxelTransport.albedo(material, 0),
+                Math.max(VoxelTransport.albedo(material, 1), VoxelTransport.albedo(material, 2)));
         }
-        return Arrays.copyOf(donors, count);
+        dependencyDonors[index] = Arrays.copyOf(donors, count);
+        short[] encoded = new short[count];
+        for (int i = 0; i < count; i++)
+            encoded[i] = (short) Math.ceil(Math.nextUp(65535.0 * weights[i] / group.hits.length));
+        dependencyWeights[index] = encoded;
+    }
+
+    private void recordLossProof(Group group, int finalOrder, int index) {
+        float source = 0, maxBounce = 0;
+        float firstMargin = Float.POSITIVE_INFINITY, finalMargin = Float.POSITIVE_INFINITY;
+        for (int channel = 0; channel < 3; channel++) {
+            float first = group.indirect[channel], last = group.indirect[finalOrder + channel];
+            float higher = Math.max(0, last - first);
+            float subtraction = 2 * Math.ulp(last);
+            firstMargin = Math.min(firstMargin, halfMargin(first));
+            finalMargin = Math.min(finalMargin, halfMargin(higher) - subtraction);
+            maxBounce = Math.max(maxBounce, last);
+            for (int members = group.mask; members != 0; members &= members - 1) {
+                float direct = group.patch.members[Integer.numberOfTrailingZeros(members)].primary[channel];
+                float total = direct + first + higher;
+                source = Math.max(source, Math.nextUp(direct + last));
+                finalMargin = Math.min(finalMargin, halfMargin(total) - subtraction - 4 * Math.ulp(total));
+            }
+        }
+        int base = index * CoarseDependencies.Topology.PROOF_FIELDS;
+        dependencyProof[base] = source;
+        // Bound rounding in the old and diminished nonnegative sums of a
+        // Jacobi row, including the multiply, the donor sum and division.
+        dependencyProof[base + 1] = Math.nextUp(maxBounce * (4 * (group.hits.length + 4) * 0x1.0p-24f));
+        dependencyProof[base + 2] = firstMargin;
+        dependencyProof[base + 3] = finalMargin;
+    }
+
+    private static float halfMargin(float value) {
+        short code = Float.floatToFloat16(value);
+        if (code < 0 || code >= 0x7bff) return 0;
+        float rounded = Float.float16ToFloat(code);
+        float lower = code == 0 ? -Float.float16ToFloat((short) 1) : Float.float16ToFloat((short) (code - 1));
+        float upper = Float.float16ToFloat((short) (code + 1));
+        return Math.nextDown(Math.min(value - (rounded + lower) * .5f, (rounded + upper) * .5f - value));
     }
 
     public CoarseDependencies.Snapshot dependencies() {

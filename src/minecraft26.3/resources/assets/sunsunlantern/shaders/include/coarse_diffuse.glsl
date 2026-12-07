@@ -9,7 +9,7 @@ vec3 giToDisplay(vec3 linear) { return lanternLinearToSRGB(linear); }
 layout(std140) uniform LanternCoarse {
     ivec4 CoarseGrid; // known section width, height, depth, enabled
     ivec4 CoarseMasks; // current hash mask, previous hash mask, inspection, previous enabled
-    ivec4 CoarseOrigin; // known section origin
+    ivec4 CoarseOrigin; // known section origin, exact face mask flags
     ivec4 CoarseCamera; // integer world eye; retain exact block coordinates near world limits
     vec4 CoarseFraction; // fractional eye, completed-endpoint transition
     vec4 CoarsePrimary;
@@ -28,6 +28,10 @@ uint lanternCoarseHash(ivec3 cell, int face) {
     return h ^ (h >> 16u);
 }
 
+int lanternCoarseMaskByte(int index) {
+    return int(round(255.0 * texelFetch(LanternCoarseKnown, ivec2(index & 511, index >> 9), 0).r));
+}
+
 int lanternCoarseState(ivec3 cell) {
     ivec3 section = (cell >> 4) - CoarseOrigin.xyz;
     if (any(lessThan(section, ivec3(0))) || any(greaterThanEqual(section, CoarseGrid.xyz))) return 0;
@@ -35,8 +39,8 @@ int lanternCoarseState(ivec3 cell) {
     ivec3 tile = (cell >> 2) & 3;
     int local = tile.x + 4 * (tile.z + 4 * tile.y);
     int index = sectionIndex * 22 + local / 3;
-    int packed = int(round(255.0 * texelFetch(LanternCoarseKnown, ivec2(index & 511, index >> 9), 0).r));
-    return (packed & 1) | ((packed >> (2 * (local % 3))) & 6);
+    int packed = lanternCoarseMaskByte(index);
+    return (packed & 129) | ((packed >> (2 * (local % 3))) & 6);
 }
 
 bool lanternCoarseKnown(ivec3 cell) { return (lanternCoarseState(cell) & 1) != 0; }
@@ -44,7 +48,7 @@ bool lanternCoarseKnown(ivec3 cell) { return (lanternCoarseState(cell) & 1) != 0
 // Zero means no completed exact face. A solved black face still has full coverage.
 // Only radiance is grouped by the worker; the key and primary visibility are exact.
 vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
-                           ivec3 cell, int face, vec3 albedo, int mode) {
+                           ivec3 cell, int face, vec3 albedo, int mode, int faceMask) {
     if (mask < 0) return vec4(0.0);
     uint slot = lanternCoarseHash(cell, face) & uint(mask);
     for (int probe = 0; probe < 32; probe++) {
@@ -52,6 +56,10 @@ vec4 lanternCoarseEndpoint(isampler2D keys, sampler2D light, int mask,
         ivec4 key = texelFetch(keys, at, 0);
         if (key.w == 0) break;
         if (key.w == face + 1 && all(equal(key.xyz, cell))) {
+            if (faceMask >= 0) {
+                int bits = lanternCoarseMaskByte(faceMask + int(slot >> 3u));
+                if ((bits & (1 << (slot & 7u))) != 0) return vec4(0.0);
+            }
             ivec2 base = ivec2(at.x * 5, at.y);
             vec4 incident = texelFetch(light, base, 0);
             if (incident.a < 1.0) return vec4(0.0);
@@ -80,12 +88,18 @@ vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode) {
     // Retained endpoints cover only currently addressable sections. Revocation
     // gates each endpoint before fallback, including the previous-only case.
     if ((state & 1) == 0) return vec4(0.0);
+    int faceBase = CoarseGrid.x * CoarseGrid.y * CoarseGrid.z * 22;
+    bool hasCurrentFaces = (CoarseOrigin.w & 1) != 0;
+    bool hasPreviousFaces = (CoarseOrigin.w & 2) != 0;
+    int currentMask = (state & 128) != 0 && hasCurrentFaces ? faceBase : -1;
+    int previousMask = (state & 128) != 0 && hasPreviousFaces
+        ? faceBase + (hasCurrentFaces ? (CoarseMasks.x + 1) / 8 : 0) : -1;
     vec4 current = (state & 2) != 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarseKeys, LanternCoarseLight,
-            CoarseMasks.x, cell, face, albedo, mode);
+            CoarseMasks.x, cell, face, albedo, mode, currentMask);
     vec4 previous = CoarseMasks.w == 0 || (state & 4) != 0 ? vec4(0.0)
         : lanternCoarseEndpoint(LanternCoarsePreviousKeys, LanternCoarsePreviousLight,
-            CoarseMasks.y, cell, face, albedo, mode);
+            CoarseMasks.y, cell, face, albedo, mode, previousMask);
     if (current.a == 0.0) return previous;
     if (previous.a == 0.0) return current;
     return vec4(mix(previous.rgb, current.rgb, CoarseFraction.w), 1.0);
