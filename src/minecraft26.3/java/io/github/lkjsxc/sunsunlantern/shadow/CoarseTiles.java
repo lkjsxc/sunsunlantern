@@ -1,0 +1,435 @@
+package io.github.lkjsxc.sunsunlantern.shadow;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.TextureUpload;
+import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
+import io.github.lkjsxc.sunsunlantern.core.CoarseField;
+import io.github.lkjsxc.sunsunlantern.core.CoarseTileDirectory;
+import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * The far field as world-anchored tiles. A whole-domain solve starts again
+ * whenever its bounds move or a section is captured, so on the move it never
+ * finishes. A tile is solved alone, nearest first, and stays until something
+ * its own rays read has changed: crossing a chunk border disturbs only the
+ * tiles at the edge of the captured domain. A tile that keeps its ray links
+ * follows the Sun for about a twentieth of the cost of a fresh solve.
+ */
+final class CoarseTiles {
+    // In sections. A solve covers the tile and a collar whose faces give the tile
+    // its bounce but are not published. An 18-block gather ray reads LINK sections
+    // past the solve; the 56-block Sun ray reads SUN sideways and up.
+    static final int COLLAR = 1, LINK = 2, SUN = 4;
+    private static final int UPLOAD_ROWS = 8, CHECKS = 6;
+    private static final long SLICE_NS = 500_000;
+    /** Ray links kept for the next Sun. Farther tiles give theirs up first and pay a fresh solve. */
+    private static final long FIELD_BYTES = 256L << 20;
+    private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
+    private static final Executor WORKER = Executors.newSingleThreadExecutor(task -> {
+        var thread = new Thread(task, "Sunsun Lantern tile diffuse field");
+        thread.setDaemon(true);
+        thread.setPriority(Thread.NORM_PRIORITY - 2);
+        return thread;
+    });
+
+    /** An inclusive range of sections. */
+    record Box(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        static Box receivers(CoarseScene.Snapshot scene) {
+            return new Box(scene.sectionX(), scene.sectionY(), scene.sectionZ(),
+                scene.sectionX() + scene.sectionWidth() - 1, scene.sectionY() + scene.sectionHeight() - 1,
+                scene.sectionZ() + scene.sectionDepth() - 1);
+        }
+        boolean empty() { return maxX < minX || maxY < minY || maxZ < minZ; }
+        Box grow(int sideways, int down, int up) {
+            return new Box(minX - sideways, minY - down, minZ - sideways, maxX + sideways, maxY + up, maxZ + sideways);
+        }
+        Box intersect(Box other) {
+            return new Box(Math.max(minX, other.minX), Math.max(minY, other.minY), Math.max(minZ, other.minZ),
+                Math.min(maxX, other.maxX), Math.min(maxY, other.maxY), Math.min(maxZ, other.maxZ));
+        }
+        boolean contains(Box other) {
+            return other.minX >= minX && other.minY >= minY && other.minZ >= minZ
+                && other.maxX <= maxX && other.maxY <= maxY && other.maxZ <= maxZ;
+        }
+        CoarseField.Bounds blocks() {
+            return new CoarseField.Bounds(minX << 4, minY << 4, minZ << 4,
+                (maxX - minX + 1) << 4, (maxY - minY + 1) << 4, (maxZ - minZ + 1) << 4);
+        }
+    }
+
+    record Key(int x, int y, int z) {
+        static final int SECTIONS = CoarseTileDirectory.SECTIONS;
+        Box sections() {
+            return new Box(x * SECTIONS, y * SECTIONS, z * SECTIONS,
+                x * SECTIONS + SECTIONS - 1, y * SECTIONS + SECTIONS - 1, z * SECTIONS + SECTIONS - 1);
+        }
+    }
+
+    /** What one tile publishes, solves and reads inside the captured receiver domain. */
+    record Plan(Box core, Box solve, Box link, Box sun) {
+        static Plan of(Key key, Box receivers) {
+            Box tile = key.sections(), core = tile.intersect(receivers);
+            if (core.empty()) return null;
+            Box solve = tile.grow(COLLAR, COLLAR, COLLAR).intersect(receivers);
+            return new Plan(core, solve, solve.grow(LINK, LINK, LINK), solve.grow(SUN, LINK, SUN));
+        }
+    }
+
+    record Result(CoarseField field, CoarseAtlas atlas, long workerNs, boolean relit) {}
+
+    /** Held lights stay with the near field: their reach ends inside it, and a
+     * moving hand would restart every nearby tile on each frame. */
+    private record WithoutHeld(CoarseScene.Snapshot scene) implements CoarseField.RegionalScene {
+        @Override public List<CoarseField.Bounds> receiverRegions() { return scene.receiverRegions(); }
+        @Override public int cell(int x, int y, int z) { return scene.cell(x, y, z); }
+        @Override public boolean openSky(int x, int y, int z) { return scene.openSky(x, y, z); }
+        @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
+            return scene.openSkyEdge(x, y, z, nextX, nextZ);
+        }
+        @Override public List<VoxelTransport.Emitter> emitters(int x, int y, int z) { return scene.emitters(x, y, z); }
+        @Override public int emission(int x, int y, int z) { return scene.emission(x, y, z); }
+    }
+
+    static final class Job {
+        final Key key;
+        final Plan plan;
+        final CoarseScene.Snapshot scene;
+        final long generation, edits;
+        final CompletableFuture<Result> result = new CompletableFuture<>();
+
+        Job(Key key, Plan plan, CoarseScene.Snapshot scene, long generation, long edits) {
+            this.key = key; this.plan = plan; this.scene = scene; this.generation = generation; this.edits = edits;
+        }
+
+        /** A prior field is passed only when nothing its links read has changed. */
+        void submit(Executor executor, CoarseField prior, Sun sun, Quality quality) {
+            executor.execute(() -> {
+                if (result.isCancelled()) return;
+                try {
+                    long start = System.nanoTime();
+                    Box solve = plan.solve;
+                    var prepared = new WithoutHeld(scene.prepare(solve.minX, solve.minY, solve.minZ,
+                        solve.maxX, solve.maxY, solve.maxZ));
+                    CoarseField field = prior;
+                    if (field != null) field.restart(prepared, sun);
+                    else field = new CoarseField(prepared, plan.solve.blocks(), sun, quality);
+                    while (!field.complete()) {
+                        if (result.isCancelled()) return;
+                        field.advance(SLICE_NS);
+                    }
+                    while (!field.prepareSnapshot(SLICE_NS)) if (result.isCancelled()) return;
+                    var builder = new CoarseAtlas.Builder(field.snapshot(), prepared, plan.core.blocks());
+                    while (!builder.complete()) {
+                        if (result.isCancelled()) return;
+                        builder.advance(SLICE_NS);
+                    }
+                    result.complete(new Result(field, builder.result(), System.nanoTime() - start, prior != null));
+                } catch (Throwable failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
+        }
+    }
+
+    enum Need { NONE, RELIGHT, FRESH }
+
+    static final class Tile {
+        final Key key;
+        // The plan, capture and Sun of the solve whose result this tile shows.
+        Plan solved;
+        CoarseScene.Snapshot scene, checked;
+        long generation, checkedGeneration;
+        CoarseField field;
+        long fieldBytes;
+        int row = -1, rows, faces;
+        // Edits in reach since the world was entered. A table solved before the
+        // latest one cannot stand in for a face that edit revoked.
+        long edits;
+
+        Tile(Key key) { this.key = key; }
+
+        Need need(Plan plan, CoarseScene.Snapshot captured, long sunGeneration) {
+            if (solved == null || !solved.solve.contains(plan.solve)) return Need.FRESH;
+            Box link = solved.link, sun = solved.sun;
+            if (!captured.unchangedSince(scene, link.minX, link.minY, link.minZ, link.maxX, link.maxY, link.maxZ))
+                return Need.FRESH;
+            if (generation == sunGeneration
+                && captured.unchangedSince(scene, sun.minX, sun.minY, sun.minZ, sun.maxX, sun.maxY, sun.maxZ))
+                return Need.NONE;
+            // The field may reach past a domain that has since shrunk; those faces are no longer drawn.
+            return field != null ? Need.RELIGHT : Need.FRESH;
+        }
+    }
+
+    private record Upload(Tile tile, Job job, Result done, int row) {}
+
+    private final Map<Key, Tile> tiles = new HashMap<>();
+    private List<Key> order = List.of();
+    private Box orderReceivers;
+    private int orderX, orderY, orderZ, cursor;
+    private CoarseTileDirectory directory;
+    private GpuTexture keys, light;
+    private GpuTextureView keysView, lightView;
+    private Quality quality;
+    private Job pending;
+    private Upload uploading;
+    private int uploadedRows;
+    private boolean failed;
+
+    boolean ready() { return !failed && keysView != null; }
+    GpuTextureView keysView() { return keysView; }
+    GpuTextureView lightView() { return lightView; }
+    long gpuBytes() { return directory == null ? 0 : (long) directory.rows() * CoarseAtlas.ROW_BYTES; }
+
+    /** @return whether this frame's atlas upload budget was spent here */
+    boolean update(CoarseScene capture, CoarseScene.Snapshot captured, Vec3 eye, Sun sun, long generation,
+                   Quality requested, int renderDistance, ByteBuffer staging, long now) {
+        if (failed) return false;
+        try {
+            if (quality != requested) { reset(); quality = requested; }
+            resources(renderDistance, staging);
+            boolean uploaded = false;
+            if (pending != null && pending.result.isDone()) accept(now);
+            if (uploading != null) { uploaded = true; upload(staging, now); }
+            for (int row = directory.takeDirtyRow(); row >= 0; row = directory.takeDirtyRow()) {
+                staging.clear(); directory.row(staging, row);
+                TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), keys, staging, 0, row, CoarseAtlas.WIDTH, 1);
+            }
+            if (pending == null && uploading == null) schedule(capture, captured, eye, sun, generation, now);
+            return uploaded;
+        } catch (RuntimeException failure) {
+            LanternClient.LOGGER.error("Tile diffuse transport failed; the whole-domain field continues alone", failure);
+            close(); failed = true;
+            return false;
+        }
+    }
+
+    private void resources(int renderDistance, ByteBuffer staging) {
+        int span = 2 * renderDistance + 3;
+        // Tables are at most half full and round up to a power of two: about 850
+        // faces a chunk column in the measured world fill three slots each.
+        int wanted = CoarseTileDirectory.ROWS + Math.clamp(Math.ceilDiv(6 * span * span, 64) * 64, 1024, 4032);
+        var device = RenderSystem.getDevice();
+        int limit = Math.min(device.getDeviceInfo().limits().maxTextureSizeForFormat(GpuFormat.RGBA32_SINT),
+            device.getDeviceInfo().limits().maxTextureSizeForFormat(GpuFormat.RGBA16_FLOAT));
+        if (limit < CoarseAtlas.WIDTH * CoarseAtlas.LAYERS || limit < CoarseTileDirectory.ROWS + 64)
+            throw new IllegalStateException("tile texture exceeds " + limit);
+        int rows = Math.min(wanted, limit / 64 * 64);
+        if (directory != null && directory.rows() == rows) return;
+        close();
+        int usage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
+        try {
+            keys = device.createTexture("Sunsun Lantern tile world faces", usage,
+                GpuFormat.RGBA32_SINT, CoarseAtlas.WIDTH, rows, 1, 1);
+            light = device.createTexture("Sunsun Lantern tile transport", usage,
+                GpuFormat.RGBA16_FLOAT, CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, rows, 1, 1);
+            keysView = device.createTextureView(keys); lightView = device.createTextureView(light);
+        } catch (RuntimeException failure) {
+            close();
+            throw failure;
+        }
+        directory = new CoarseTileDirectory(rows);
+    }
+
+    private void accept(long now) {
+        var job = pending;
+        pending = null;
+        Result done = job.result.join();
+        Tile tile = tiles.get(job.key);
+        if (tile == null) return;
+        tile.field = done.field();
+        tile.fieldBytes = done.field().approximateBytes();
+        int row = done.atlas().faces() == 0 ? -1 : allocate(done.atlas().height(), tile);
+        if (row < 0) {
+            // Nothing to show, or no room nearer than what is already shown.
+            release(tile);
+            settle(tile, job);
+            if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows=0 workerNs={} relit={}",
+                now, job.key, done.atlas().faces(), done.workerNs(), done.relit());
+            trimFields();
+            return;
+        }
+        uploading = new Upload(tile, job, done, row);
+        uploadedRows = 0;
+    }
+
+    private void settle(Tile tile, Job job) {
+        tile.solved = job.plan; tile.scene = job.scene; tile.generation = job.generation;
+        tile.checked = null;
+        cursor = 0;
+    }
+
+    private int allocate(int rows, Tile target) {
+        int row = directory.allocate(rows);
+        // Nearer tiles take the rows of the farthest ones.
+        for (int i = order.size() - 1; row < 0 && i >= 0; i--) {
+            Key key = order.get(i);
+            if (key.equals(target.key)) break;
+            Tile far = tiles.get(key);
+            if (far == null || far.row < 0) continue;
+            release(far);
+            far.solved = null; far.field = null; far.fieldBytes = 0;
+            row = directory.allocate(rows);
+        }
+        return row;
+    }
+
+    private void release(Tile tile) {
+        if (tile.row < 0) return;
+        directory.free(tile.row, tile.rows);
+        directory.clear(tile.key.x, tile.key.y, tile.key.z);
+        tile.row = -1; tile.rows = tile.faces = 0;
+    }
+
+    private void upload(ByteBuffer staging, long now) {
+        var atlas = uploading.done.atlas();
+        int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
+        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        staging.clear(); atlas.keys(staging, uploadedRows, count);
+        TextureUpload.write(encoder, keys, staging, 0, uploading.row + uploadedRows, CoarseAtlas.WIDTH, count);
+        staging.clear(); atlas.light(staging, uploadedRows, count);
+        TextureUpload.write(encoder, light, staging, 0, uploading.row + uploadedRows,
+            CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
+        uploadedRows += count;
+        if (uploadedRows < atlas.height()) return;
+        // The directory moves to the new rows only now, so a draw never reads a half-written table.
+        Tile tile = uploading.tile;
+        Job job = uploading.job;
+        if (tile.row >= 0) directory.free(tile.row, tile.rows);
+        tile.row = uploading.row; tile.rows = atlas.height(); tile.faces = atlas.faces();
+        directory.set(tile.key.x, tile.key.y, tile.key.z, tile.row, atlas.mask(), job.edits == tile.edits);
+        settle(tile, job);
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={}",
+            now, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
+            uploading.done.field().faceCount(), tile.fieldBytes, directory.usedRows());
+        uploading = null;
+        trimFields();
+    }
+
+    private void trimFields() {
+        long bytes = 0;
+        for (Tile tile : tiles.values()) bytes += tile.fieldBytes;
+        for (int i = order.size() - 1; bytes > FIELD_BYTES && i >= 0; i--) {
+            Tile tile = tiles.get(order.get(i));
+            if (tile == null || tile.field == null) continue;
+            bytes -= tile.fieldBytes;
+            tile.field = null; tile.fieldBytes = 0;
+        }
+    }
+
+    private void schedule(CoarseScene capture, CoarseScene.Snapshot captured, Vec3 eye, Sun sun, long generation, long now) {
+        Box receivers = Box.receivers(captured);
+        int x = (int) Math.floor(eye.x) >> 4, y = (int) Math.floor(eye.y) >> 4, z = (int) Math.floor(eye.z) >> 4;
+        if (!receivers.equals(orderReceivers) || x != orderX || y != orderY || z != orderZ) {
+            orderReceivers = receivers; orderX = x; orderY = y; orderZ = z;
+            order = order(receivers, x, y, z);
+            var live = new HashSet<>(order);
+            tiles.values().removeIf(tile -> {
+                if (live.contains(tile.key)) return false;
+                release(tile);
+                return true;
+            });
+            cursor = 0;
+        }
+        for (int checks = 0; checks < CHECKS && cursor < order.size(); cursor++) {
+            Key key = order.get(cursor);
+            Tile tile = tiles.computeIfAbsent(key, Tile::new);
+            if (tile.checked == captured && tile.checkedGeneration == generation) continue;
+            checks++;
+            Plan plan = Plan.of(key, receivers);
+            Box core = plan.core;
+            if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) {
+                release(tile);
+                tile.solved = null; tile.field = null; tile.fieldBytes = 0;
+                tile.checked = captured; tile.checkedGeneration = generation;
+                continue;
+            }
+            Need need = tile.need(plan, captured, generation);
+            if (need == Need.NONE) {
+                tile.checked = captured; tile.checkedGeneration = generation;
+                continue;
+            }
+            // A partly read neighbourhood would stop rays early and publish shade that is not there.
+            Box sunBox = plan.sun;
+            if (!capture.capturedAround(sunBox.minX, sunBox.minY, sunBox.minZ, sunBox.maxX, sunBox.maxY, sunBox.maxZ))
+                continue;
+            CoarseField prior = need == Need.RELIGHT ? tile.field : null;
+            if (need == Need.RELIGHT) plan = tile.solved;
+            tile.field = null; tile.fieldBytes = 0;
+            if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} tile={} need={} generation={} solve={}",
+                now, key, need, generation, plan.solve);
+            pending = new Job(key, plan, captured, generation, tile.edits);
+            pending.submit(WORKER, prior, sun, quality);
+            return;
+        }
+        if (cursor >= order.size()) cursor = 0;
+    }
+
+    /** Every tile that holds receiver sections, nearest first. Height counts double:
+     * the view is mostly sideways, and caves far below should not delay the surface. */
+    static List<Key> order(Box receivers, int cameraX, int cameraY, int cameraZ) {
+        int n = CoarseTileDirectory.SECTIONS;
+        var keys = new ArrayList<Key>();
+        for (int ty = Math.floorDiv(receivers.minY, n); ty <= Math.floorDiv(receivers.maxY, n); ty++)
+            for (int tz = Math.floorDiv(receivers.minZ, n); tz <= Math.floorDiv(receivers.maxZ, n); tz++)
+                for (int tx = Math.floorDiv(receivers.minX, n); tx <= Math.floorDiv(receivers.maxX, n); tx++)
+                    keys.add(new Key(tx, ty, tz));
+        keys.sort(Comparator.comparingLong(key -> {
+            // Twice the distance from the camera section to the tile's centre.
+            long dx = 2L * key.x * n + n - 1 - 2L * cameraX, dy = 2 * (2L * key.y * n + n - 1 - 2L * cameraY);
+            long dz = 2L * key.z * n + n - 1 - 2L * cameraZ;
+            return dx * dx + dy * dy + dz * dz;
+        }));
+        return keys;
+    }
+
+    /** A table solved before an edit in its reach may not stand in for a face that edit revoked. */
+    void revoke(DirtyRegions dirty) {
+        if (directory == null) return;
+        for (Tile tile : tiles.values()) {
+            Box reach = tile.solved != null ? tile.solved.sun
+                : pending != null && pending.key.equals(tile.key) ? pending.plan.sun : null;
+            if (reach == null || !dirty.touches(reach.minX, reach.minY, reach.minZ, reach.maxX, reach.maxY, reach.maxZ))
+                continue;
+            tile.edits++;
+            directory.stale(tile.key.x, tile.key.y, tile.key.z);
+        }
+    }
+
+    /** Forget every tile and keep the textures: the directory is cleared before the next draw. */
+    void reset() {
+        if (pending != null) { pending.result.cancel(false); pending = null; }
+        uploading = null;
+        tiles.clear();
+        order = List.of(); orderReceivers = null; cursor = 0;
+        if (directory != null) directory = new CoarseTileDirectory(directory.rows());
+        failed = false;
+    }
+
+    void close() {
+        reset();
+        directory = null;
+        if (keysView != null) { keysView.close(); keysView = null; }
+        if (lightView != null) { lightView.close(); lightView = null; }
+        if (keys != null) { keys.close(); keys = null; }
+        if (light != null) { light.close(); light = null; }
+    }
+}

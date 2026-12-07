@@ -73,27 +73,48 @@ public final class CoarseAtlas {
             reset(capacity);
         }
         public Builder(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene, int faces) {
-            this(faces, () -> new Iterator<>() {
+            this(faces, () -> faces(snapshot, scene, null), true, !scene.heldLights().isEmpty());
+        }
+        /** Only the faces inside {@code only}: a tile solves a collar that it does not publish. */
+        public Builder(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene, CoarseField.Bounds only) {
+            this(count(snapshot, only), () -> faces(snapshot, scene, only), true, !scene.heldLights().isEmpty());
+        }
+        private static int count(CoarseField.Snapshot snapshot, CoarseField.Bounds only) {
+            int count = 0;
+            for (var sample : snapshot.samples()) for (var m : sample.members())
+                if (only.contains(m.x(), m.y(), m.z())) count++;
+            return count;
+        }
+        private static Iterator<Face> faces(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene,
+                                            CoarseField.Bounds only) {
+            return new Iterator<>() {
                 private final Iterator<CoarseField.Sample> samples = snapshot.samples().iterator();
                 private Iterator<CoarseField.Member> members = List.<CoarseField.Member>of().iterator();
                 private CoarseField.Sample sample;
+                private CoarseField.Member member;
                 private float[] first, higher;
                 @Override public boolean hasNext() {
-                    while (!members.hasNext() && samples.hasNext()) {
-                        sample = samples.next(); members = sample.members().iterator();
-                        first = rgb(sample.firstBounce()); higher = rgb(sample.higherBounce());
+                    while (member == null) {
+                        if (members.hasNext()) {
+                            var m = members.next();
+                            if (only == null || only.contains(m.x(), m.y(), m.z())) member = m;
+                        } else if (samples.hasNext()) {
+                            sample = samples.next(); members = sample.members().iterator();
+                            first = rgb(sample.firstBounce()); higher = rgb(sample.higherBounce());
+                        } else return false;
                     }
-                    return members.hasNext();
+                    return true;
                 }
                 @Override public Face next() {
                     if (!hasNext()) throw new java.util.NoSuchElementException();
-                    var m = members.next();
+                    var m = member;
+                    member = null;
                     return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
                         m.skyClass(), m.sunlit(), m.emission(),
                         scene.cell(m.x(), m.y(), m.z()) == VoxelTransport.INSET_TOP,
                         celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher()), m, sample);
                 }
-            }, true, !scene.heldLights().isEmpty());
+            };
         }
         private static float[] rgb(VoxelTransport.Spectrum c) { return new float[]{c.r(), c.g(), c.b()}; }
         private static float[] celestial(VoxelTransport.Spectrum primary, VoxelTransport.Spectrum first,
