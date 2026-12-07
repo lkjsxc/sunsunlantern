@@ -12,7 +12,7 @@ layout(std140) uniform LanternCoarse {
     ivec4 CoarseOrigin; // known section origin, exact face mask flags
     ivec4 CoarseCamera; // integer world eye; retain exact block coordinates near world limits
     vec4 CoarseFraction; // fractional eye, completed-endpoint transition
-    vec4 CoarsePrimary;
+    vec4 CoarseNight; // native sky floor weight in x
     vec4 CoarseBeam;
     vec4 CoarseSkyLight;
     ivec4 CoarseSourceEdits; // current and previous byte offsets and hash masks
@@ -182,8 +182,10 @@ vec3 lanternCoarseInterpolate(vec4 incident, vec3 local, vec3 axis, ivec3 cell, 
 
 // Normal terrain and DH both sample the same world-space completed faces.
 // Position is camera relative; integer eye coordinates are added after floor.
-vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, int mode, out bool useMesh) {
+vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, int mode,
+                        out bool useMesh, out float nightSkyWeight) {
     useMesh = false;
+    nightSkyWeight = 0.0;
     if (CoarseGrid.w == 0) {
         useMesh = mode == 0;
         return vec3(0.0);
@@ -216,6 +218,7 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, 
             float sky = clamp(meshSky, 0.0, 1.0);
             float facing = 0.625 + 0.375 * normal.y;
             vec3 skyFill = giToLinear(albedo) * CoarseSkyLight.rgb * (CoarseSkyLight.w * sky * sky * facing);
+            if (sky > 0.0 && (state & 6) == 0) nightSkyWeight = CoarseNight.x;
             return max(solved, skyFill);
         }
         // A darkening edit wins over a still-bright renderer mesh. This also
@@ -232,7 +235,8 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, 
 
 vec3 lanternCoarseInspect(vec3 albedo, vec3 normal, vec3 position, int mode) {
     bool useMesh;
-    vec3 value = lanternCoarseValue(albedo, normal, 0.0, position, mode, useMesh);
+    float nightSkyWeight;
+    vec3 value = lanternCoarseValue(albedo, normal, 0.0, position, mode, useMesh, nightSkyWeight);
     return mode >= 1 && mode <= 4 ? giToDisplay(value) : value;
 }
 #endif

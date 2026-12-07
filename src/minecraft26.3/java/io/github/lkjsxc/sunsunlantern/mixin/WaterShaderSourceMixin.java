@@ -32,15 +32,35 @@ abstract class WaterShaderSourceMixin {
             String position = sodium ? "vec3 position = _vert_position + translation;"
                 : "vec3 pos = Position + (ChunkPosition - CameraBlockPos) + CameraOffset;";
             if (type == ShaderType.VERTEX && source.contains(position)) {
+                String nativeLight = sodium ? "v_Color = _vert_color * texture(u_LightTex, _vert_tex_light_coord);"
+                    : "vertexColor = Color * sample_lightmap(Sampler2, UV2);";
+                if (!source.contains(nativeLight)) return;
+                String skyColor = sodium ? """
+                    lanternSkyColor = lanternBlockSky.x == 0.0 ? v_Color.rgb : _vert_color.rgb
+                        * texture(u_LightTex, vec2(0.5 / 16.0, _vert_tex_light_coord.y)).rgb;
+                    """ : """
+                    lanternSkyColor = lanternBlockSky.x == 0.0 ? vertexColor.rgb : Color.rgb
+                        * sample_lightmap(Sampler2, ivec2(0, UV2.y)).rgb;
+                    """;
                 String magnitude = compactTint ? """
                     uint authoredPeak = ((a_Position.x >> 30u) & 1u) | ((a_Position.y >> 30u) << 1u)
                         | (a_LightAndData.z & 248u);
                     lanternAuthoredPeak = (a_Position.x >> 31u) != 0u ? float(authoredPeak) / 255.0 : 1.0;
                     """ : "lanternAuthoredPeak = 1.0;";
-                callback.setReturnValue(source.replace("void main() {", "layout(location = 5) out vec3 lanternGiPosition;\nlayout(location = 6) out vec2 lanternBlockSky;\nlayout(location = 7) out vec3 lanternMaterialTint;\nlayout(location = 8) out float lanternAuthoredPeak;\nvoid main() {")
+                callback.setReturnValue(source.replace("void main() {", """
+                    layout(location = 5) out vec3 lanternGiPosition;
+                    layout(location = 6) out vec2 lanternBlockSky;
+                    layout(location = 7) out vec3 lanternMaterialTint;
+                    layout(location = 8) out float lanternAuthoredPeak;
+                    layout(location = 9) out vec3 lanternSkyColor;
+                    #include <sunsunlantern:coarse_diffuse.glsl>
+                    void main() {""")
                     .replace(position, position + "\n    lanternGiPosition = " + (sodium
                         ? "position;\n    lanternBlockSky = clamp((_vert_tex_light_coord * 16.0 - 0.5) / 15.0, 0.0, 1.0);\n    lanternMaterialTint = _vert_color.rgb;"
-                        : "pos;\n    lanternBlockSky = clamp(vec2(UV2) / 240.0, 0.0, 1.0);\n    lanternMaterialTint = Color.rgb;") + "\n    " + magnitude));
+                        : "pos;\n    lanternBlockSky = clamp(vec2(UV2) / 240.0, 0.0, 1.0);\n    lanternMaterialTint = Color.rgb;")
+                        + "\n    lanternSkyColor = vec3(0.0);\n    " + magnitude)
+                    .replace(nativeLight, nativeLight + "\n    if (CoarseNight.x > 0.0 && lanternBlockSky.y > 0.0) {\n"
+                        + skyColor + "    }"));
             } else if (type == ShaderType.FRAGMENT) {
                 String shaded = sodium ? "color *= v_Color; // Apply per-vertex color modulator" : " * vertexColor;";
                 String finalColor = "fragColor = calculateFinalColor(color);";
@@ -66,12 +86,14 @@ abstract class WaterShaderSourceMixin {
                         if (GiOptions.y == 0) {
                             vec3 radiance = gi;
                             bool useMesh = false;
+                            float nightSky = 0.0;
                             if (coverage < 1.0) {
                                 vec3 coarse = lanternCoarseValue(lanternAlbedo.rgb * localTint,
-                                    coarseNormal, lanternBlockSky.y, lanternGiPosition, 0, useMesh);
+                                    coarseNormal, lanternBlockSky.y, lanternGiPosition, 0, useMesh, nightSky);
                                 if (!useMesh) radiance = mix(coarse, gi, coverage);
                             }
                             vec3 displayed = lanternDisplay(radiance, GiBeam.w);
+                            displayed = max(displayed, lanternAlbedo.rgb * lanternSkyColor * (nightSky * (1.0 - coverage)));
                             if (useMesh) {
                                 bool meshLit = any(greaterThan(lanternBlockSky, vec2(0.0)));
                                 displayed = mix(meshLit ? color.rgb : vec3(0.0), displayed, coverage);

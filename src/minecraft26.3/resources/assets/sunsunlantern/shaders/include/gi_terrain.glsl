@@ -2,6 +2,7 @@ layout(location = 5) in vec3 lanternGiPosition;
 layout(location = 6) in vec2 lanternBlockSky;
 layout(location = 7) in vec3 lanternMaterialTint;
 layout(location = 8) in float lanternAuthoredPeak;
+layout(location = 9) in vec3 lanternSkyColor;
 
 struct LanternDetailSun { vec4 direction; vec4 beam; vec4 region; };
 

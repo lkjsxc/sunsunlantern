@@ -25,12 +25,14 @@ abstract class DistantHorizonsTerrainShaderMixin {
             if (!vertex) {
                 String tile = "clamp(fragColor.rgb * (tile.rgb * 2.0), 0.0, 1.0)";
                 String noise = "if (uNoiseEnabled";
-                if (!source.contains(tile) || !source.contains(noise)
+                String tiledColor = "fragColor.rgb = mix(fragColor.rgb, clampedColor, tile.a);";
+                if (!source.contains(tile) || !source.contains(tiledColor) || !source.contains(noise)
                     || !source.contains("fragColor = vertexColor;")) return;
                 callback.setReturnValue(source.replace("void main()", """
                     layout(location = 7) in vec3 lanternCoarseAlbedo;
                     layout(location = 8) in vec2 lanternCoarseBlockSky;
                     layout(location = 9) in vec3 lanternCoarsePosition;
+                    layout(location = 10) in vec3 lanternSkyColor;
                     #include <sunsunlantern:coarse_diffuse.glsl>
                     #include <sunsunlantern:dh_normal.glsl>
                     void main()""")
@@ -39,17 +41,27 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     .replace("fragColor = vertexColor;", """
                         fragColor = vertexColor;
                         bool lanternUseMesh = false;
+                        float lanternNightSky = 0.0;
                         fragColor.rgb = CoarseMasks.z == 6 ? vec3(0.0) : lanternCoarseValue(
                             lanternCoarseAlbedo, dhNormal(vNormalIndex), lanternCoarseBlockSky.y,
-                            lanternCoarsePosition, CoarseMasks.z, lanternUseMesh);
+                            lanternCoarsePosition, CoarseMasks.z, lanternUseMesh, lanternNightSky);
                         if (lanternUseMesh && any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) {
                             fragColor.rgb = vertexColor.rgb;
-                        }""")
+                        }
+                        vec3 lanternNativeSky = lanternSkyColor;""")
                     .replace("if (vTextureTileId != 0u)", "if (CoarseMasks.z <= 1 && vTextureTileId != 0u)")
                     .replace(tile, "lanternUseMesh ? " + tile + " : fragColor.rgb * (tile.rgb * 2.0)")
+                    .replace(tiledColor, tiledColor + """
+
+                        if (lanternNightSky > 0.0) {
+                            vec3 tiledSky = clamp(lanternNativeSky * (tile.rgb * 2.0), 0.0, 1.0);
+                            lanternNativeSky = mix(lanternNativeSky, tiledSky, tile.a);
+                        }""")
                     .replace(noise, """
-                        if (CoarseMasks.z == 0 && !lanternUseMesh) fragColor.rgb = lanternDisplay(fragColor.rgb, CoarseBeam.w);
-                        else if (CoarseMasks.z >= 1 && CoarseMasks.z <= 4) fragColor.rgb = giToDisplay(fragColor.rgb);
+                        if (CoarseMasks.z == 0 && !lanternUseMesh) {
+                            fragColor.rgb = max(lanternDisplay(fragColor.rgb, CoarseBeam.w),
+                                lanternNativeSky * lanternNightSky);
+                        } else if (CoarseMasks.z >= 1 && CoarseMasks.z <= 4) fragColor.rgb = giToDisplay(fragColor.rgb);
                         if (CoarseMasks.z == 0 && uNoiseEnabled"""));
             } else if (source.contains("vertexColor *= vColor;") && source.contains("uint lights = meta & 0xFFu;")) {
                 // LodQuadBuilder.putVertex packs sky | (block << 4). The two names
@@ -61,6 +73,7 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     layout(location = 7) out vec3 lanternCoarseAlbedo;
                     layout(location = 8) out vec2 lanternCoarseBlockSky;
                     layout(location = 9) out vec3 lanternCoarsePosition;
+                    layout(location = 10) out vec3 lanternSkyColor;
                     #include <sunsunlantern:coarse_diffuse.glsl>
                     layout(std140) uniform LanternDistantMaterial {
                         vec4 DistantShade0;
@@ -75,7 +88,16 @@ abstract class DistantHorizonsTerrainShaderMixin {
                         float materialShade = irisNormal < 4u ? DistantShade0[int(irisNormal)]
                             : DistantShade1[int(irisNormal - 4u)];
                         lanternCoarseAlbedo = uIsWhiteWorld ? vec3(1.0) : clamp(vColor.rgb / materialShade, 0.0, 1.0);
-                        lanternCoarseBlockSky = vec2(float(lights >> 4u), float(lights & 15u)) / 15.0;"""));
+                        lanternCoarseBlockSky = vec2(float(lights >> 4u), float(lights & 15u)) / 15.0;""")
+                    .replace("gl_Position = uCombinedMatrix", """
+                        lanternSkyColor = vec3(0.0);
+                        if (CoarseNight.x > 0.0 && lanternCoarseBlockSky.y > 0.0) {
+                            // Use the sky-only lightmap column so block light cannot survive an edit.
+                            lanternSkyColor = lanternCoarseBlockSky.x == 0.0 ? vertexColor.rgb
+                                : texture(uLightMap, vec2(0.5 / 16.0, blockLight)).rgb
+                                    * (uIsWhiteWorld ? vec3(1.0) : vColor.rgb);
+                        }
+                        gl_Position = uCombinedMatrix"""));
             }
             return;
         }

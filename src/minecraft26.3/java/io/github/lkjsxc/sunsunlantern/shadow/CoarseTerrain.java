@@ -14,7 +14,6 @@ import io.github.lkjsxc.sunsunlantern.InspectionLayer;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
-import io.github.lkjsxc.sunsunlantern.core.CelestialUniforms;
 import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
 import io.github.lkjsxc.sunsunlantern.core.CoarseDependencies;
 import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
@@ -608,9 +607,14 @@ public final class CoarseTerrain {
             bytes.putInt(x).putInt(y).putInt(z).putInt(0);
             bytes.putFloat((float) (eye.x - x)).putFloat((float) (eye.y - y)).putFloat((float) (eye.z - z))
                 .putFloat(frameBlend);
-            // Both jobs receive the near owner's quantized key. A retained atlas
-            // already contains evaluated light from its immutable ticket Sun.
-            CelestialUniforms.primary(bytes, viewSun, ViewCelestial.gain());
+            // The display follows the current sky even while a completed atlas is retained.
+            float night = ViewCelestial.active()
+                ? (float) Math.clamp((-ViewCelestial.state().sunY() - 0.12) / 0.12, 0, 1) : 0;
+            bytes.putFloat(night).putFloat(0).putFloat(0).putFloat(0);
+            bytes.putFloat(viewSun.red()).putFloat(viewSun.green()).putFloat(viewSun.blue())
+                .putFloat(ViewCelestial.gain());
+            bytes.putFloat(viewSun.skyRed()).putFloat(viewSun.skyGreen()).putFloat(viewSun.skyBlue())
+                .putFloat(viewSun.skyPower());
             int sectionBytes = captured.sectionWidth() * captured.sectionHeight() * captured.sectionDepth()
                 * CoarseDependencies.MASK_BYTES_PER_SECTION;
             var aCoverage = current == null ? null : current.coverage;
