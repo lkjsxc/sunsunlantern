@@ -7,6 +7,7 @@ import io.github.lkjsxc.sunsunlantern.core.OpenAirSections;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
+import io.github.lkjsxc.sunsunlantern.far.DistantHorizonsSupport;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -21,10 +22,11 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 
-/** Incremental original-voxel capture over normal render distance. Published
- * columns and sections are immutable. This never changes the near scene. */
+/** Incremental original-voxel capture over render distance and its resident margin.
+ * Published columns and sections are immutable. This never changes the near scene. */
 final class CoarseScene {
     private static final long CAPTURE_NS = 500_000;
+    private static final int RAY_ONLY_MARGIN = DistantHorizonsSupport.available() ? 0 : 1;
     private static final int[] AIR = new int[4096], OPEN_TOPS = new int[256];
     private static final ShadowVolume.TransportSection OPEN;
     static {
@@ -94,11 +96,11 @@ final class CoarseScene {
                     List<HeldLight> held, Snapshot... retained) {
         long start = System.nanoTime();
         if (world != level) { clear(); world = level; }
-        // The client commonly already has the next ring. Use its captured voxels
-        // for ray contacts without publishing receiver faces beyond render distance.
+        // DH can draw receiver faces outside normal render distance. Reuse the
+        // resident margin for them as well as for rays, with no extra chunk loads.
         int radius = Math.max(1, renderDistance) + 1, minY = level.getMinSectionY();
         Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
-            2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, 1);
+            2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, RAY_ONLY_MARGIN);
         if (!next.equals(bounds)) move(next, camera.getY() >> 4);
         near.sealTransportEdits();
         // Residency is not geometry. Keep immutable coverage across unloads and
@@ -572,11 +574,9 @@ final class CoarseScene {
         @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
             int sx = x >> 4, sz = z >> 4;
             var image = section(sx, y >> 4, sz);
-            // The extra resident ring is an air margin for the receiver domain.
             // Only a fully captured air section above its heightmap certifies
-            // the rising ray at the real lateral boundary.
-            return image != null && image.data == OPEN && !sectionBounds.receiverColumn(sx, sz)
-                && columnOutsideCapture(nextX >> 4, nextZ >> 4);
+            // the rising ray at the actual lateral boundary of the capture.
+            return image != null && image.data == OPEN && columnOutsideCapture(nextX >> 4, nextZ >> 4);
         }
         private boolean columnOutsideCapture(int sx, int sz) {
             var b = sectionBounds;
