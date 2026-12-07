@@ -427,7 +427,7 @@ final class CoarseScene {
         Image before = columns[column].images[y];
         if (before == next) return;
         if (before != null && next != null) {
-            var data = next.data.reuseGeometry(before.data);
+            var data = reuseGeometry(sy, next, before);
             next = new Image(data, next.receivers, next.archived);
             if (data == before.data && next.receivers == before.receivers) {
                 if (before.archived != next.archived) {
@@ -469,7 +469,7 @@ final class CoarseScene {
                 if (snapshot == null) continue;
                 var prior = snapshot.section(sx, sy, sz);
                 if (prior == null || prior.data == REVOKED_IMAGE.data) continue;
-                var compared = next.data.reuseGeometry(prior.data);
+                var compared = reuseGeometry(sy, next, prior);
                 sectionChanged |= compared != prior.data || next.receivers != prior.receivers;
                 heightsChanged = compared.tops() != prior.data.tops();
                 if (heightsChanged) break;
@@ -482,6 +482,24 @@ final class CoarseScene {
             } else revocations.addAll(precise);
             revocationRevision++;
         }
+    }
+
+    private static ShadowVolume.TransportSection reuseGeometry(int sy, Image next, Image before) {
+        var previous = before.data;
+        var data = next.data.reuseGeometry(previous);
+        if (data == previous || !(next.archived || before.archived) || data == OPEN || previous == OPEN
+            || !Arrays.equals(data.cells(), previous.cells()) || !data.sources().equals(previous.sources())) return data;
+
+        // DH only decodes heights within and above its vertical window. The
+        // resident heightmap may locate a surface far below an archived one.
+        // A section's openSky queries cannot distinguish either height there.
+        int floor = (sy << 4) - 1, ceiling = floor + 16;
+        var tops = data.tops();
+        var oldTops = previous.tops();
+        for (int i = 0; i < tops.length; i++) {
+            if (Math.clamp(tops[i], floor, ceiling) != Math.clamp(oldTops[i], floor, ceiling)) return data;
+        }
+        return previous;
     }
 
     /** Partial captures stay private until all 4096 voxels have been read. */

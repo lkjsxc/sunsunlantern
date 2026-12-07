@@ -224,6 +224,35 @@ class CoarseSceneTest {
         assertTrue(scene.hasRevocations());
     }
 
+    @Test void residentHeightBelowArchivedSectionDoesNotInvalidateItsLight() {
+        var original = floor(List.of());
+        original.data().cells()[0] = VoxelTransport.AIR;
+        original.data().tops()[0] = Integer.MIN_VALUE;
+        var archived = new CoarseScene.Image(original.data(), true, true);
+        var residentTops = original.data().tops().clone();
+        residentTops[0] = -17;
+        var resident = new CoarseScene.Image(
+            new ShadowVolume.TransportSection(original.data().cells(), residentTops, List.of()), true);
+
+        var scene = scene(archived);
+        scene.set(0, 0, resident);
+        assertFalse(scene.hasRevocations());
+
+        scene = scene(archived);
+        var pinned = scene.snapshot();
+        scene.discardArchivedOutside(new DhCoarseArchive.Window(new CoarseScene.Bounds(0, 0, 0, 10, 4, 1), 1, 4));
+        scene.set(0, 0, resident, pinned);
+        assertFalse(scene.hasRevocations());
+
+        var changedTops = residentTops.clone();
+        changedTops[0] = 0;
+        var changed = new CoarseScene.Image(
+            new ShadowVolume.TransportSection(original.data().cells(), changedTops, List.of()), true);
+        scene.set(0, 0, changed);
+        assertTrue(scene.hasRevocations());
+        assertFalse(scene.publish().openSky(0, 0, 0));
+    }
+
     @Test void missingArchiveRingPreservesOnlyTheCertifiedClientSkyEdge() {
         var scene = new CoarseScene();
         scene.move(new CoarseScene.Bounds(-1, 0, -1, 5, 4, 5, 0, 1), 0);
