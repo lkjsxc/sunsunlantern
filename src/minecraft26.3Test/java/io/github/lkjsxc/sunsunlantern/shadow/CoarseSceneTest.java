@@ -110,6 +110,27 @@ class CoarseSceneTest {
         assertEquals(0.6, readyAtlas.component(readyFace, 1, 0), 0.001);
     }
 
+    @Test void capturedRaySupportBeyondReceiverBoundsKeepsItsActualOccluders() {
+        var scene = new CoarseScene();
+        scene.move(new CoarseScene.Bounds(-1, 0, -1, 3, 3, 3, 1), 0);
+        scene.set(4, 0, floor(List.of()));
+        var sun = new Sun(.6, .8, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+        var initial = scene.publish();
+        assertEquals(0, solve(initial, sun).incident(15, 0, 1, 1)[0]);
+
+        scene.set(5, 0, floor(List.of()));
+        var supported = scene.publish();
+        assertFalse(supported.knownSection(1, 0, 0));
+        assertEquals(1, supported.receiverRegions().size());
+        assertEquals(1, supported.sectionWidth());
+        assertEquals(.8, solve(supported, sun).incident(15, 0, 1, 1)[0], .001);
+
+        var support = floor(List.of());
+        support.data().cells()[272] = VoxelTransport.BLOCKER;
+        scene.set(5, 0, support);
+        assertEquals(0, solve(scene.publish(), sun).incident(15, 0, 1, 1)[0]);
+    }
+
     @Test void canceledBackgroundJobCannotSupplyAnAtlas() {
         var scene = scene(floor(List.of()));
         var queue = new ArrayDeque<Runnable>();

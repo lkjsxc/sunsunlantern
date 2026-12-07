@@ -40,10 +40,20 @@ final class CoarseScene {
         Arrays.fill(cells, VoxelTransport.UNKNOWN); Arrays.fill(tops, Integer.MAX_VALUE);
         REVOKED_IMAGE = new Image(new ShadowVolume.TransportSection(cells, tops, List.of()), false);
     }
-    record Bounds(int x, int y, int z, int width, int height, int depth) {
+    record Bounds(int x, int y, int z, int width, int height, int depth, int support) {
+        Bounds(int x, int y, int z, int width, int height, int depth) {
+            this(x, y, z, width, height, depth, 0);
+        }
         int sections() { return width * height * depth; }
+        int receiverWidth() { return width - 2 * support; }
+        int receiverDepth() { return depth - 2 * support; }
+        boolean receiverColumn(int sx, int sz) {
+            return sx >= x + support && sx < x + width - support
+                && sz >= z + support && sz < z + depth - support;
+        }
         CoarseField.Bounds blocks() {
-            return new CoarseField.Bounds(x << 4, y << 4, z << 4, width << 4, height << 4, depth << 4);
+            return new CoarseField.Bounds((x + support) << 4, y << 4, (z + support) << 4,
+                receiverWidth() << 4, height << 4, receiverDepth() << 4);
         }
     }
     record Stats(long captureNs, int capturedSections, int sharedSections, int knownSections,
@@ -84,9 +94,11 @@ final class CoarseScene {
                     List<HeldLight> held, Snapshot... retained) {
         long start = System.nanoTime();
         if (world != level) { clear(); world = level; }
-        int radius = Math.max(1, renderDistance), minY = level.getMinSectionY();
+        // The client commonly already has the next ring. Use its captured voxels
+        // for ray contacts without publishing receiver faces beyond render distance.
+        int radius = Math.max(1, renderDistance) + 1, minY = level.getMinSectionY();
         Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
-            2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1);
+            2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, 1);
         if (!next.equals(bounds)) move(next, camera.getY() >> 4);
         near.sealTransportEdits();
         // Residency is not geometry. Keep immutable coverage across unloads and
@@ -276,7 +288,10 @@ final class CoarseScene {
         for (int i = 0; i < columns.length; i++) for (int y = 0; y < bounds.height; y++) {
             var image = columns[i].images[y];
             if (image == null || image.data == REVOKED_IMAGE.data) dirty.set(i + columns.length * y);
-            if (image != null) { known++; if (image.receivers) receivers++; }
+            if (image != null) {
+                known++;
+                if (image.receivers && receiverColumn(i)) receivers++;
+            }
         }
         // Counting sort avoids boxing section coordinates on each chunk crossing.
         int max = Math.max(bounds.width, Math.max(Math.abs(cameraY - bounds.y),
@@ -305,6 +320,9 @@ final class CoarseScene {
         return x < 0 || z < 0 || x >= bounds.width || z >= bounds.depth ? -1 : x + bounds.width * z;
     }
     private int index(int column, int sy) { return column + columns.length * (sy - bounds.y); }
+    private boolean receiverColumn(int column) {
+        return bounds.receiverColumn(bounds.x + column % bounds.width, bounds.z + column / bounds.width);
+    }
     private void invalidateColumn(int column) {
         if (capture != null && capture.column == column) capture = null;
         for (int y = bounds.y; y < bounds.y + bounds.height; y++) {
@@ -323,8 +341,9 @@ final class CoarseScene {
             next = new Image(data, next.receivers);
             if (data == before.data && next.receivers == before.receivers) return;
         }
-        if (before != null) { known--; if (before.receivers) receivers--; }
-        if (next != null) { known++; if (next.receivers) receivers++; }
+        boolean visible = receiverColumn(column);
+        if (before != null) { known--; if (before.receivers && visible) receivers--; }
+        if (next != null) { known++; if (next.receivers && visible) receivers++; }
         boolean geometry = before == null || next == null || before.data.cells() != next.data.cells()
             || before.data.tops() != next.data.tops();
         boolean sources = before == null ? next != null && !next.data.sources().isEmpty()
@@ -421,12 +440,12 @@ final class CoarseScene {
             this.columns = columns; this.held = held; this.known = known; this.receivers = receivers; this.nearby = nearby;
         }
         CoarseField.Bounds bounds() { return sectionBounds.blocks(); }
-        int sectionX() { return sectionBounds.x; }
+        int sectionX() { return sectionBounds.x + sectionBounds.support; }
         int sectionY() { return sectionBounds.y; }
-        int sectionZ() { return sectionBounds.z; }
-        int sectionWidth() { return sectionBounds.width; }
+        int sectionZ() { return sectionBounds.z + sectionBounds.support; }
+        int sectionWidth() { return sectionBounds.receiverWidth(); }
         int sectionHeight() { return sectionBounds.height; }
-        int sectionDepth() { return sectionBounds.depth; }
+        int sectionDepth() { return sectionBounds.receiverDepth(); }
         long revision() { return revision; }
         long geometryRevision() { return geometryRevision; }
         long sourceRevision() { return sourceRevision; }
@@ -484,7 +503,8 @@ final class CoarseScene {
             if (result == null) {
                 var b = sectionBounds;
                 var found = new ArrayList<CoarseField.Bounds>(receivers);
-                for (int y = 0; y < b.height; y++) for (int z = 0; z < b.depth; z++) for (int x = 0; x < b.width; x++) {
+                for (int y = 0; y < b.height; y++) for (int z = b.support; z < b.depth - b.support; z++)
+                    for (int x = b.support; x < b.width - b.support; x++) {
                     var image = columns[x + b.width * z].images[y];
                     if (image != null && image.receivers) found.add(new CoarseField.Bounds(
                         (b.x + x) << 4, (b.y + y) << 4, (b.z + z) << 4, 16, 16, 16));
@@ -494,8 +514,13 @@ final class CoarseScene {
             return result;
         }
         @Override public int cell(int x, int y, int z) {
-            var image = section(x >> 4, y >> 4, z >> 4);
-            return image == null ? VoxelTransport.UNKNOWN : image.data.cells()[(x & 15) + 16 * ((z & 15) + 16 * (y & 15))];
+            int sx = x >> 4, sz = z >> 4;
+            var image = section(sx, y >> 4, sz);
+            // The support ring ends at the verified open sky above its terrain.
+            // Rising rays leave it by the solver's existing vertical sky exit.
+            if (image == null || image.data == OPEN && !sectionBounds.receiverColumn(sx, sz))
+                return VoxelTransport.UNKNOWN;
+            return image.data.cells()[(x & 15) + 16 * ((z & 15) + 16 * (y & 15))];
         }
         @Override public boolean openSky(int x, int y, int z) {
             var image = section(x >> 4, y >> 4, z >> 4);

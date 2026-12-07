@@ -64,7 +64,9 @@ public final class CoarseTerrain {
         thread.setPriority(Thread.NORM_PRIORITY - 2);
         return thread;
     });
-    private static final int UPLOAD_ROWS = 2;
+    // Batch both textures once per frame. A small row count per submission
+    // leaves the renderer waiting several seconds after a completed solve.
+    private static final int UPLOAD_ROWS = 8;
     private static ClientLevel world;
     private static long epoch, sequence;
     private static boolean knownDirty;
@@ -198,15 +200,17 @@ public final class CoarseTerrain {
 
     private static final class Atlas implements AutoCloseable {
         final CoarseAtlas data;
-        final Work work;
-        final CoarseField.Snapshot snapshot;
+        final Source source;
+        final CoarseScene.Snapshot scene;
         final CoarseFrameTrace.Endpoint trace;
         final CoarseDependencies.Coverage coverage;
         final GpuTexture keys, light;
         final GpuTextureView keysView, lightView;
         int rows;
-        Atlas(CoarseAtlas data, Work work, CoarseField.Snapshot snapshot) {
-            this.data = data; this.work = work; this.snapshot = snapshot;
+        Atlas(CoarseAtlas data, Work work) {
+            this.data = data;
+            this.source = work == null ? null : work.source;
+            this.scene = work == null ? null : work.scene;
             this.trace = work == null ? null : work.trace;
             this.coverage = work == null ? null : work.dependencies.coverage();
             var device = RenderSystem.getDevice();
@@ -258,7 +262,7 @@ public final class CoarseTerrain {
         Source before = SOURCES.admitted();
         var release = before == null ? null : RELEASES.get(before.generation());
         boolean predecessorSettled = current == null || before != null
-            && current.work.source.generation() == before.generation() && progress() >= 1;
+            && current.source.generation() == before.generation() && progress() >= 1;
         boolean settled = predecessorSettled && release != null && release.weight(clock) >= 1;
         SOURCES.request(desired, settled);
         if (admittedInput == null) {
@@ -274,7 +278,7 @@ public final class CoarseTerrain {
                     proposalStartedNs, proposal.generation(), time, rain, thunder);
             }
             if (!CAPTURE.hasRevocations() && uploading != null && uploading.rows == uploading.data.height()
-                && uploading.work.source.generation() == proposal.generation() && progress() >= 1
+                && uploading.source.generation() == proposal.generation() && progress() >= 1
                 && SOURCES.admitReady(proposal.generation())) {
                 admittedInput = proposalInput; proposalInput = null;
                 if (TIMING) LanternClient.LOGGER.info("GI coarse celestial admitted ns={} generation={} prepareNs={} time={}",
@@ -288,12 +292,12 @@ public final class CoarseTerrain {
         var before = captured;
         captured = CAPTURE.update(level, volume, block,
             Minecraft.getInstance().options.getEffectiveRenderDistance(), held,
-            current == null ? null : current.work.scene, previous == null ? null : previous.work.scene,
+            current == null ? null : current.scene, previous == null ? null : previous.scene,
             work == null ? null : work.scene, pending == null ? null : pending.target);
         var dirty = CAPTURE.takeRevocations();
         if (before != null) dirty.addAll(CoarseDependencies.heldRemoval(before.heldLights(), captured.heldLights(),
-            current == null ? List.of() : current.work.scene.heldLights(),
-            previous == null ? List.of() : previous.work.scene.heldLights()));
+            current == null ? List.of() : current.scene.heldLights(),
+            previous == null ? List.of() : previous.scene.heldLights()));
         revoke(dirty);
     }
 
@@ -307,7 +311,7 @@ public final class CoarseTerrain {
      * predecessor with a fresh fade from the first accepted cold band. */
     static void coldAvailable(long generation, io.github.lkjsxc.sunsunlantern.core.GiPublication.Ticket ticket,
                               double clock) {
-        if (current == null || current.work.source.generation() == generation || RELEASES.containsKey(generation)) return;
+        if (current == null || current.source.generation() == generation || RELEASES.containsKey(generation)) return;
         RELEASES.put(generation, new GiDisplayHistory.Release(ticket, clock, 1, 0));
         if (TIMING) LanternClient.LOGGER.info("GI coarse cold completion fade ns={} generation={} start={}",
             System.nanoTime(), generation, clock);
@@ -377,7 +381,7 @@ public final class CoarseTerrain {
         }
         if (uploading == null && waiting != null && previous == null) {
             var atlas = waiting.builder.result();
-            try { uploading = new Atlas(atlas, waiting, waiting.snapshot); }
+            try { uploading = new Atlas(atlas, waiting); }
             catch (RuntimeException failure) {
                 LanternClient.LOGGER.error("Coarse atlas allocation unsupported; using native renderer routing. faces={} height={} bytes={}",
                     atlas.faces(), atlas.height(), atlas.bufferBytes(), failure);
@@ -392,20 +396,20 @@ public final class CoarseTerrain {
             invalidate(); unavailable = true; end(); return;
         }
         if (uploaded) {
-            boolean sameSource = current != null && current.work.source.generation() == uploading.work.source.generation();
-            var accepted = RELEASES.get(uploading.work.source.generation());
+            boolean sameSource = current != null && current.source.generation() == uploading.source.generation();
+            var accepted = RELEASES.get(uploading.source.generation());
             if (sameSource || accepted != null) {
                 previous = current; current = uploading; uploading = null; published = true;
                 transition = sameSource ? null : accepted;
                 geometryTransitionStart = displayClock;
                 if (TIMING) {
-                    var done = current.work;
-                LanternClient.LOGGER.info("GI coarse publish ns={} key={} epoch={} faces={} groups={} knownSections={} workerNs={} slices={} maxSliceNs={} encodeNs={} captureNs={} captureBytes={} cpuBytes={} gpuBytes={} firstLightNs={}",
-                    now, done.sequence, done.epoch, current.data.faces(), current.snapshot.groupCount(),
-                    captured.knownSections(), done.elapsedNs, done.slices, done.maxSliceNs, done.encodeNs,
-                    CAPTURE.stats().captureNs(), done.captureBytes, referencedBytes(), gpuBytes(), now - done.startedNs);
+                    var done = work;
+                    LanternClient.LOGGER.info("GI coarse publish ns={} key={} epoch={} faces={} groups={} knownSections={} workerNs={} slices={} maxSliceNs={} encodeNs={} captureNs={} captureBytes={} cpuBytes={} gpuBytes={} firstLightNs={}",
+                        now, done.sequence, done.epoch, current.data.faces(), done.snapshot.groupCount(),
+                        captured.knownSections(), done.elapsedNs, done.slices, done.maxSliceNs, done.encodeNs,
+                        CAPTURE.stats().captureNs(), done.captureBytes, referencedBytes(), gpuBytes(), now - done.startedNs);
                 }
-            } else if (uploading.work.source.generation() != requestedSource.generation()) {
+            } else if (uploading.source.generation() != requestedSource.generation()) {
                 // The near owner superseded this source before accepting it.
                 uploading.close(); uploading = null; work = null;
             }
@@ -475,7 +479,8 @@ public final class CoarseTerrain {
             if (atlas == null) continue;
             bytes += atlas.data.bufferBytes();
             if (atlas.coverage != null) bytes += atlas.coverage.approximateBytes();
-            if (atlas.work != null) works.put(atlas.work, Boolean.TRUE);
+            if (atlas.scene != null && captures.put(atlas.scene, Boolean.TRUE) == null)
+                bytes += atlas.scene.measuredBytes();
         }
         if (waiting != null) bytes += waiting.builder.result().bufferBytes();
         for (Work value : works.keySet()) {
@@ -492,9 +497,9 @@ public final class CoarseTerrain {
             || SOURCES.proposal() != null && SOURCES.proposal().generation() == generation
             || pending != null && pending.source.generation() == generation
             || work != null && work.source.generation() == generation
-            || current != null && current.work.source.generation() == generation
-            || previous != null && previous.work.source.generation() == generation
-            || uploading != null && uploading.work.source.generation() == generation
+            || current != null && current.source.generation() == generation
+            || previous != null && previous.source.generation() == generation
+            || uploading != null && uploading.source.generation() == generation
             || waiting != null && waiting.source.generation() == generation;
     }
 
@@ -506,7 +511,7 @@ public final class CoarseTerrain {
 
     private static void resources() {
         if (staging == null) staging = MemoryUtil.memAlloc(UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
-        if (empty == null) { empty = new Atlas(new CoarseAtlas(List.of()), null, null); empty.upload(1); }
+        if (empty == null) { empty = new Atlas(new CoarseAtlas(List.of()), null); empty.upload(1); }
     }
     private static void uploadKnown() {
         if (!knownDirty && knownCurrent == current && knownPrevious == previous
