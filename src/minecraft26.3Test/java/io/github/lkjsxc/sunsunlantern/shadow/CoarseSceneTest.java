@@ -200,6 +200,30 @@ class CoarseSceneTest {
         assertEquals(1, mask[0]);
     }
 
+    @Test void movingArchiveWindowDropsCoverageWithoutRevokingRetainedGeometry() {
+        var original = floor(List.of());
+        var archived = new CoarseScene.Image(original.data(), true, true);
+        var scene = scene(archived);
+        var before = scene.snapshot();
+        var moved = new DhCoarseArchive.Window(new CoarseScene.Bounds(0, 0, 0, 10, 4, 1), 1, 4);
+        scene.discardArchivedOutside(moved);
+        var after = scene.publish();
+
+        assertFalse(after.sameReceiverMask(before));
+        assertEquals(before.revocationRevision(), after.revocationRevision());
+        assertTrue(scene.takeRevocations().isEmpty());
+        byte[] mask = new byte[40];
+        after.writeKnown(mask, before, null);
+        assertEquals(0, mask[0]);
+        assertEquals(1, mask[8]);
+        assertTrue(before.knownSection(0, 0, 0));
+
+        scene.set(0, 0, archived, before);
+        assertTrue(scene.takeRevocations().isEmpty());
+        scene.discardArchivedOutside(null);
+        assertTrue(scene.hasRevocations());
+    }
+
     @Test void missingArchiveRingPreservesOnlyTheCertifiedClientSkyEdge() {
         var scene = new CoarseScene();
         scene.move(new CoarseScene.Bounds(-1, 0, -1, 5, 4, 5, 0, 1), 0);

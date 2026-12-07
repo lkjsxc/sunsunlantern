@@ -37,6 +37,15 @@ final class DhCoarseArchive {
     private record Edit(long observed, long due, boolean retry) {}
     record Chunk(long ticket, int x, int z, int firstSection, int lastSection, long editTime,
                  List<CoarseScene.Image> sections) {}
+    record Window(CoarseScene.Bounds bounds, int first, int last) {
+        boolean coversColumn(int x, int z) {
+            return bounds.containsColumn(x, z, 0) && !bounds.containsColumn(x, z, 1);
+        }
+
+        boolean covers(int x, int y, int z) {
+            return y >= first && y < last && coversColumn(x, z);
+        }
+    }
     private static final int VERTICAL_MARGIN = 2;
     private static final long EDIT_DELAY = TimeUnit.MILLISECONDS.toNanos(200);
     private static final long EDIT_RETRY = TimeUnit.MILLISECONDS.toNanos(800);
@@ -75,8 +84,9 @@ final class DhCoarseArchive {
     boolean request(ClientLevel client, CoarseScene.Bounds bounds, int cameraY) {
         int first = Math.max(bounds.y(), (cameraY >> 4) - VERTICAL_MARGIN);
         int last = Math.min(bounds.y() + bounds.height(), (cameraY >> 4) + VERTICAL_MARGIN + 1);
+        var window = new Window(bounds, first, last);
         var before = active;
-        if (before != null && bounds.equals(before.bounds) && first == before.first && last == before.last) return false;
+        if (before != null && window.equals(before.window)) return false;
         var proxy = DhApi.Delayed.worldProxy;
         var repo = DhApi.Delayed.terrainRepo;
         if (proxy == null || repo == null || !proxy.worldLoaded()) return clear();
@@ -97,22 +107,22 @@ final class DhCoarseArchive {
                     var chunk = event.value;
                     if (read == null || chunk.levelWrapper != read.level && (read.serverLevel == null
                         || chunk.levelWrapper.getWrappedMcObject() != read.serverLevel)) return;
-                    if (read.coversColumn(chunk.chunkX, chunk.chunkZ)) {
+                    if (read.window.coversColumn(chunk.chunkX, chunk.chunkZ)) {
                         long now = System.nanoTime();
                         read.edits.put(new Position(chunk.chunkX, chunk.chunkZ), new Edit(now, now + EDIT_DELAY, false));
                     }
                 }
             }).success;
         }
-        var read = new Read(ticket, repo, world, server == null ? null : server.getLevel(client.dimension()), bounds, first, last);
+        var read = new Read(ticket, repo, world, server == null ? null : server.getLevel(client.dimension()), window);
         active = read;
         pending = WORKER.scheduleWithFixedDelay(read::step, 0, 40, TimeUnit.MILLISECONDS);
         return true;
     }
 
-    boolean covers(int x, int y, int z) {
+    Window window() {
         var read = active;
-        return read != null && y >= read.first && y < read.last && read.coversColumn(x, z);
+        return read == null ? null : read.window;
     }
 
     private final class Read {
@@ -120,8 +130,7 @@ final class DhCoarseArchive {
         final IDhApiTerrainDataRepo repo;
         final IDhApiLevelWrapper level;
         final Object serverLevel;
-        final CoarseScene.Bounds bounds;
-        final int first, last;
+        final Window window;
         final List<Position> ring;
         final ConcurrentHashMap<Position, Edit> edits = new ConcurrentHashMap<>();
         final HashMap<Position, List<CoarseScene.Image>> published = new HashMap<>();
@@ -131,9 +140,10 @@ final class DhCoarseArchive {
         boolean reportedFailure;
 
         Read(long ticket, IDhApiTerrainDataRepo repo, IDhApiLevelWrapper level, Object serverLevel,
-             CoarseScene.Bounds bounds, int first, int last) {
+             Window window) {
             this.ticket = ticket; this.repo = repo; this.level = level; this.serverLevel = serverLevel;
-            this.bounds = bounds; this.first = first; this.last = last;
+            this.window = window;
+            var bounds = window.bounds;
             int x0 = bounds.x(), z0 = bounds.z();
             int x1 = x0 + bounds.width() - 1, z1 = z0 + bounds.depth() - 1;
             var positions = new ArrayList<Position>();
@@ -148,12 +158,6 @@ final class DhCoarseArchive {
             int centerX = (x0 + x1) >> 1, centerZ = (z0 + z1) >> 1;
             positions.sort(Comparator.comparingInt(pos -> Math.abs(pos.x - centerX) + Math.abs(pos.z - centerZ)));
             ring = List.copyOf(positions);
-        }
-
-        boolean coversColumn(int x, int z) {
-            int x0 = bounds.x(), x1 = x0 + bounds.width() - 1;
-            int z0 = bounds.z(), z1 = z0 + bounds.depth() - 1;
-            return x >= x0 && x <= x1 && z >= z0 && z <= z1 && (x == x0 || x == x1 || z == z0 || z == z1);
         }
 
         void step() {
@@ -213,12 +217,12 @@ final class DhCoarseArchive {
             var newest = edits.get(pos);
             if (newest != null && (editTime == 0 || newest.observed - editTime > 0)) return;
             var sections = result.payload == null ? List.<CoarseScene.Image>of()
-                : decode(result.payload, pos, bounds.y() + bounds.height(), first, last);
+                : decode(result.payload, pos, window.bounds.y() + window.bounds.height(), window.first, window.last);
             trace(pos, "query sections=" + sections.size() + " edit=" + (editTime != 0));
             var previous = published.get(pos);
             if (previous == null ? sections.isEmpty() : editTime == 0 && sameSections(sections, previous)) return;
             published.put(pos, sections);
-            ready.add(new Chunk(ticket, pos.x, pos.z, first, last, editTime, sections));
+            ready.add(new Chunk(ticket, pos.x, pos.z, window.first, window.last, editTime, sections));
         }
     }
 

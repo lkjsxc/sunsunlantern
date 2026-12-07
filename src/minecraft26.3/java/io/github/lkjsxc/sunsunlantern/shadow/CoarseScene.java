@@ -111,6 +111,7 @@ final class CoarseScene {
         // DH can draw receiver faces outside normal render distance. Reuse the
         // resident margin for them as well as for rays, with no extra chunk loads.
         boolean readArchive = archive != null && DhCoarseArchive.renderingEnabled();
+        if (!readArchive && archive != null && archive.clear()) discardArchivedOutside(null);
         int archiveMargin = readArchive ? 1 : 0;
         int radius = Math.max(1, renderDistance) + 1 + archiveMargin, minY = level.getMinSectionY();
         Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
@@ -131,9 +132,8 @@ final class CoarseScene {
         // Mandatory metadata checks cannot starve capture progress. Stats include
         // both costs, and block copying yields every 64 voxels.
         long deadline = System.nanoTime() + CAPTURE_NS;
-        if (!readArchive && archive != null && archive.clear()) discardArchivedOutside();
         if (readArchive) {
-            if (archive.request(level, bounds, camera.getY())) discardArchivedOutside();
+            if (archive.request(level, bounds, camera.getY())) discardArchivedOutside(archive.window());
             while (System.nanoTime() < deadline) {
                 var distant = archive.poll();
                 if (distant == null) break;
@@ -396,12 +396,16 @@ final class CoarseScene {
     private boolean receiverColumn(int column) {
         return bounds.receiverColumn(bounds.x + column % bounds.width, bounds.z + column / bounds.width);
     }
-    private void discardArchivedOutside() {
+    void discardArchivedOutside(DhCoarseArchive.Window window) {
+        // The active receiver mask will drop evicted sections. Their absence
+        // from a moved read window is not evidence that any blocks changed.
+        var edits = window == null ? null : DirtyRegions.empty();
         for (int column = 0; column < columns.length; column++) {
             int x = bounds.x + column % bounds.width, z = bounds.z + column / bounds.width;
             for (int sy = bounds.y; sy < bounds.y + bounds.height; sy++) {
                 var image = columns[column].images[sy - bounds.y];
-                if (image != null && image.archived && !archive.covers(x, sy, z)) set(column, sy, null);
+                if (image != null && image.archived && (window == null || !window.covers(x, sy, z)))
+                    set(column, sy, null, edits);
             }
         }
     }
