@@ -160,11 +160,18 @@ class CoarseDependenciesTest {
     @Test void voxelEditsKeepIndependentReceiversInTheSameSection() {
         var reads = new CoarseDependencies(new World());
         reads.receiver(1, 0, 1); reads.cell(-1, 3, 1);
-        reads.receiver(9, 0, 1); reads.cell(-1, 12, 1);
-        var coverage = reads.snapshot(6).coverage();
+        reads.receiver(9, 0, 1); reads.cell(-1, 3, 0);
+        reads.receiver(13, 0, 1); reads.openSky(-1, 3, 1);
+        var snapshot = reads.snapshot(6);
+        var coverage = snapshot.coverage();
         assertTrue(coverage.revoke(DirtyRegions.empty().voxel(-1, 3, 1)));
         assertFalse(coverage.validAt(1, 0, 1));
         assertTrue(coverage.validAt(9, 0, 1));
+        assertTrue(coverage.validAt(13, 0, 1));
+        var height = snapshot.coverage();
+        assertTrue(height.revoke(DirtyRegions.empty().skyVoxel(-1, 3, 1)));
+        assertTrue(height.validAt(1, 0, 1));
+        assertFalse(height.validAt(13, 0, 1));
     }
 
     @Test void warmRestartCannotMutateAnOlderEndpointsDependencies() {

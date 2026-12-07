@@ -265,7 +265,7 @@ final class CoarseScene {
                 int oldTop = Math.clamp(tops[at], floor, floor + 16), newTop = Math.clamp(top, floor, floor + 16);
                 if (oldTop != newTop) {
                     for (int y = Math.min(oldTop, newTop) + 1; y <= Math.max(oldTop, newTop); y++)
-                        changes.voxel(pos.getX(), y, pos.getZ());
+                        changes.skyVoxel(pos.getX(), y, pos.getZ());
                     tops = updatedTops == null ? tops.clone() : updatedTops;
                     tops[at] = top;
                 }

@@ -576,10 +576,12 @@ while the pinned worker continues to publication. If an
 older pinned or displayed snapshot already knows that section, the returning
 capture is checked against its geometry and sources. A genuine edit or
 changed recapture revokes receiver tiles that depended on it. The coarse solver
-records voxel and sky-height reads, actual point-light contributions, source
-neighborhoods for bulk recapture, and donor links. It extends the affected tiles
-through the quality's Jacobi sweep count. Primary dependencies refresh on each
-source key. Each completed endpoint retains its own immutable evidence.
+records exact material and sky-height reads in packed voxel masks. It records
+actual point-light contributions and source neighborhoods for bulk recapture.
+Revocation follows links between the actual donor groups through the quality's
+Jacobi sweep count. The render mask groups the resulting receivers into tiles.
+Primary dependencies refresh on each source key. Each completed endpoint keeps
+its own immutable evidence and can share the frozen topology.
 
 Capture comparison and held-source removal run before celestial admission, so
 a newly discovered hazard retires the upload before it can justify a new Sun.
@@ -587,7 +589,9 @@ The existing R8 capture texture carries known/current-revoked/previous-revoked
 bits. Both endpoints are checked before lookup, and revoked known receivers stay
 black until a fresh solve replaces them. An endpoint keeps its revocation set when
 it changes from current to previous. The mask uploads after endpoint publication
-and retirement, before drawing. An edit cancels the pinned worker and retires
+and retirement, before drawing. Stable receiver residency and endpoint validity
+reuse the mask. Horizontal camera movement spreads uploads across frames while a
+valid endpoint remains available. An edit cancels the pinned worker and retires
 unfinished uploads. The render thread checks the completed job's epoch before
 publication. Unaffected completed regions remain bound. Completed
 lookups are limited to currently captured sections, so this preserves overlap

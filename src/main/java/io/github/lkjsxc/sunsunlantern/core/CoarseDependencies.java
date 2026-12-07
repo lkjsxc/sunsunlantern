@@ -2,10 +2,13 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.DirtyRegions.Column;
 import io.github.lkjsxc.sunsunlantern.core.DirtyRegions.Section;
+import io.github.lkjsxc.sunsunlantern.core.DirtyRegions.Voxel;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,8 +16,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Coarse dependencies observed during the original voxel solve. Group reads
- * and receiver validity in four-block tiles to limit unrelated invalidation. */
+/** Coarse dependencies observed during the original voxel solve. Each read
+ * identifies its exact voxel within a packed four-block dependency tile. */
 public final class CoarseDependencies implements Scene {
     private static final int TILE_SHIFT = 2;
     private static final int PER_SECTION = 4;
@@ -24,13 +27,45 @@ public final class CoarseDependencies implements Scene {
     record Tile(int x, int y, int z) {
         static Tile at(int x, int y, int z) { return new Tile(x >> TILE_SHIFT, y >> TILE_SHIFT, z >> TILE_SHIFT); }
         Section section() { return new Section(x >> SECTION_SHIFT, y >> SECTION_SHIFT, z >> SECTION_SHIFT); }
+        Column column() { return new Column(x >> SECTION_SHIFT, z >> SECTION_SHIFT); }
     }
     private static final class Reads {
-        final Set<Tile> tiles = new HashSet<>();
+        final Int2LongOpenHashMap cells = new Int2LongOpenHashMap(4);
+        Int2LongOpenHashMap sky;
         Set<Tile> lights;
+        Set<Section> skyEdges;
         final Set<Section> emitters = new HashSet<>();
     }
-    private record Frozen(Set<Tile> tiles, Set<Section> emitters, Set<Tile> lights) {}
+    private record Footprint(int[] tiles, long[] masks) {
+        private static final Footprint EMPTY = new Footprint(new int[0], new long[0]);
+
+        static Footprint freeze(Int2LongOpenHashMap reads) {
+            if (reads == null || reads.isEmpty()) return EMPTY;
+            int[] tiles = new int[reads.size()];
+            long[] masks = new long[reads.size()];
+            int at = 0;
+            var entries = reads.int2LongEntrySet().fastIterator();
+            while (entries.hasNext()) {
+                var entry = entries.next();
+                tiles[at] = entry.getIntKey();
+                masks[at++] = entry.getLongValue();
+            }
+            return new Footprint(tiles, masks);
+        }
+
+        boolean overlaps(long[] dirty, BitSet broad) {
+            if (dirty == null && broad.isEmpty()) return false;
+            for (int i = 0; i < tiles.length; i++) {
+                int at = tiles[i];
+                if (broad.get(at) || dirty != null && (dirty[at] & masks[i]) != 0) return true;
+            }
+            return false;
+        }
+
+        long approximateBytes() { return this == EMPTY ? 0 : 56L + 12L * tiles.length; }
+    }
+    private record Frozen(Footprint cells, Footprint sky, Set<Section> emitters,
+                          Set<Section> skyEdges, Set<Tile> lights) {}
 
     /** Reverse edges between the actual Jacobi groups. The display tiles
      * are shared by multiple faces but never act as transport edges. */
@@ -77,64 +112,100 @@ public final class CoarseDependencies implements Scene {
 
     private Scene source;
     private final Map<Tile, Reads> receivers = new HashMap<>(), primary = new HashMap<>();
+    private final Map<Tile, Integer> tileIds = new HashMap<>();
+    private final List<Tile> tiles = new ArrayList<>();
+    private Map<Tile, Frozen> frozenTopology;
+    private int topologyTileCount;
     private boolean primaryMode;
     private Reads active;
     private Tile target, lastTile;
+    private long cellReads, skyReads;
     private Section lastEmitterBin;
 
     CoarseDependencies(Scene source) { this.source = source; }
 
     void source(Scene next) {
+        flush();
         source = next;
         // Topology is reusable, but a new Sun/held source has new primary rays.
         // Old endpoints retain their frozen copies; history does not grow here.
+        if (frozenTopology != null) while (tiles.size() > topologyTileCount) tileIds.remove(tiles.removeLast());
         primary.clear(); primaryMode = false;
         active = null; target = lastTile = null; lastEmitterBin = null;
     }
 
     void primary() {
         if (primaryMode) return;
+        flush();
+        if (frozenTopology == null) topologyTileCount = tiles.size();
         primaryMode = true; active = null; target = lastTile = null; lastEmitterBin = null;
     }
 
     void receiver(int x, int y, int z) {
         int tx = x >> TILE_SHIFT, ty = y >> TILE_SHIFT, tz = z >> TILE_SHIFT;
         if (target != null && target.x == tx && target.y == ty && target.z == tz) return;
+        flush();
         target = new Tile(tx, ty, tz);
         active = (primaryMode ? primary : receivers).computeIfAbsent(target, ignored -> new Reads());
-        active.tiles.add(target);
         lastTile = null; lastEmitterBin = null;
     }
 
-    private void track(int x, int y, int z) {
-        if (active == null) return;
-        int tx = x >> TILE_SHIFT, ty = y >> TILE_SHIFT, tz = z >> TILE_SHIFT;
-        if (lastTile != null && lastTile.x == tx && lastTile.y == ty && lastTile.z == tz) return;
-        lastTile = new Tile(tx, ty, tz);
-        active.tiles.add(lastTile);
+    private static long voxelBit(int x, int y, int z) {
+        return 1L << ((x & 3) + PER_SECTION * ((z & 3) + PER_SECTION * (y & 3)));
     }
 
+    private void track(int x, int y, int z, boolean sky) {
+        if (active == null) return;
+        int tx = x >> TILE_SHIFT, ty = y >> TILE_SHIFT, tz = z >> TILE_SHIFT;
+        if (lastTile == null || lastTile.x != tx || lastTile.y != ty || lastTile.z != tz) {
+            flush();
+            lastTile = new Tile(tx, ty, tz);
+        }
+        if (sky) skyReads |= voxelBit(x, y, z);
+        else cellReads |= voxelBit(x, y, z);
+    }
+
+    private void flush() {
+        if (cellReads == 0 && skyReads == 0) return;
+        Integer id = tileIds.get(lastTile);
+        if (id == null) {
+            id = tiles.size();
+            tileIds.put(lastTile, id);
+            tiles.add(lastTile);
+        }
+        int index = id;
+        if (cellReads != 0) active.cells.put(index, active.cells.get(index) | cellReads);
+        if (skyReads != 0) {
+            if (active.sky == null) active.sky = new Int2LongOpenHashMap(4);
+            active.sky.put(index, active.sky.get(index) | skyReads);
+        }
+        cellReads = skyReads = 0;
+    }
+
+    void receiverMaterial(int x, int y, int z) { track(x, y, z, false); }
+
     @Override public int cell(int x, int y, int z) {
-        track(x, y, z);
+        track(x, y, z, false);
         return source.cell(x, y, z);
     }
     @Override public boolean openSky(int x, int y, int z) {
-        track(x, y, z);
+        track(x, y, z, true);
         return source.openSky(x, y, z);
     }
     @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
-        track(x, y, z);
-        return source.openSkyEdge(x, y, z, nextX, nextZ);
+        boolean open = source.openSkyEdge(x, y, z, nextX, nextZ);
+        if (open && active != null) {
+            if (active.skyEdges == null) active.skyEdges = new HashSet<>();
+            active.skyEdges.add(new Section(x >> 4, y >> 4, z >> 4));
+        }
+        return open;
     }
     @Override public List<Emitter> emitters(int x, int y, int z) {
         int sx = x >> 4, sy = y >> 4, sz = z >> 4;
         if (active != null && (lastEmitterBin == null || lastEmitterBin.x() != sx
             || lastEmitterBin.y() != sy || lastEmitterBin.z() != sz)) {
             lastEmitterBin = new Section(sx, sy, sz);
-            // Bulk recapture must still compare all source bins. For a precise
-            // edit the actual emitter positions below provide a smaller bound.
-            for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
-                active.emitters.add(new Section(sx + dx, sy + dy, sz + dz));
+            active.emitters.add(lastEmitterBin);
         }
         return source.emitters(x, y, z);
     }
@@ -152,7 +223,7 @@ public final class CoarseDependencies implements Scene {
     }
 
     @Override public int emission(int x, int y, int z) {
-        track(x, y, z);
+        track(x, y, z, false);
         int emission = source.emission(x, y, z);
         if (emission != 0) receivedLight(x + .5, y + .5, z + .5, true);
         return emission;
@@ -164,60 +235,108 @@ public final class CoarseDependencies implements Scene {
     }
 
     Snapshot snapshot(int sweeps, Topology topology) {
+        flush();
+        if (frozenTopology == null) {
+            if (!primaryMode) topologyTileCount = tiles.size();
+            frozenTopology = freeze(receivers);
+            receivers.clear();
+        }
+        var frozenPrimary = freeze(primary);
+        primary.clear();
+        active = null; target = lastTile = null;
+        return new Snapshot(tiles.toArray(Tile[]::new), frozenTopology, frozenPrimary, sweeps, topology);
+    }
+
+    private static Map<Tile, Frozen> freeze(Map<Tile, Reads> all) {
         var frozen = new HashMap<Tile, Frozen>();
-        receivers.forEach((tile, reads) -> {
-            var sourceReads = primary.get(tile);
-            var cells = new HashSet<>(reads.tiles); var emitters = new HashSet<>(reads.emitters);
-            if (sourceReads != null) { cells.addAll(sourceReads.tiles); emitters.addAll(sourceReads.emitters); }
-            var lights = sourceReads == null || sourceReads.lights == null ? Set.<Tile>of() : Set.copyOf(sourceReads.lights);
-            frozen.put(tile, new Frozen(Set.copyOf(cells), Set.copyOf(emitters), lights));
-        });
-        return new Snapshot(Map.copyOf(frozen), sweeps, topology);
+        all.forEach((tile, reads) -> frozen.put(tile, new Frozen(
+            Footprint.freeze(reads.cells), Footprint.freeze(reads.sky), Set.copyOf(reads.emitters),
+            reads.skyEdges == null ? Set.of() : Set.copyOf(reads.skyEdges),
+            reads.lights == null ? Set.of() : Set.copyOf(reads.lights))));
+        return Map.copyOf(frozen);
     }
 
     long approximateBytes() {
-        long bytes = 128;
-        for (var reads : receivers.values())
-            bytes += 192L + 48L * (reads.tiles.size() + reads.emitters.size());
-        for (var reads : primary.values())
-            bytes += 192L + 48L * (reads.tiles.size() + reads.emitters.size() + (reads.lights == null ? 0 : reads.lights.size()));
+        long bytes = 128L + 80L * tiles.size();
+        for (var phase : List.of(receivers, primary)) for (var reads : phase.values()) {
+            bytes += 192L + 24L * reads.cells.size() + 48L * reads.emitters.size();
+            if (reads.sky != null) bytes += 80L + 24L * reads.sky.size();
+            if (reads.skyEdges != null) bytes += 48L * reads.skyEdges.size();
+            if (reads.lights != null) bytes += 48L * reads.lights.size();
+        }
         return bytes;
     }
 
     /** Immutable evidence for one completed endpoint. */
     public static final class Snapshot {
-        private final Map<Tile, Frozen> receivers;
+        private final Tile[] tiles;
+        private final Map<Tile, Frozen> geometry, primary;
         private final int sweeps;
         private final Topology topology;
-        private Snapshot(Map<Tile, Frozen> receivers, int sweeps, Topology topology) {
-            this.receivers = receivers; this.sweeps = sweeps; this.topology = topology;
+        private final long bytes;
+
+        private Snapshot(Tile[] tiles, Map<Tile, Frozen> geometry, Map<Tile, Frozen> primary,
+                         int sweeps, Topology topology) {
+            this.tiles = tiles; this.geometry = geometry; this.primary = primary;
+            this.sweeps = sweeps; this.topology = topology;
+            long size = 64L + 4L * tiles.length + (topology == null ? 0 : topology.approximateBytes());
+            for (var phase : List.of(geometry, primary)) for (var reads : phase.values())
+                size += 88L + reads.cells.approximateBytes() + reads.sky.approximateBytes()
+                    + 40L * (reads.emitters.size() + reads.skyEdges.size() + reads.lights.size());
+            bytes = size;
         }
+
+        private long[] dirtyMasks(Set<Voxel> changed) {
+            if (changed.isEmpty()) return null;
+            var masks = new HashMap<Tile, Long>();
+            for (var voxel : changed) masks.merge(Tile.at(voxel.x(), voxel.y(), voxel.z()),
+                voxelBit(voxel.x(), voxel.y(), voxel.z()), (a, b) -> a | b);
+            var result = new long[tiles.length];
+            for (int i = 0; i < tiles.length; i++) result[i] = masks.getOrDefault(tiles[i], 0L);
+            return result;
+        }
+
         private Set<Tile> affected(DirtyRegions dirty) {
             var affected = new HashSet<Tile>();
             if (dirty.isEmpty()) return affected;
-            if (dirty.everything()) { affected.addAll(receivers.keySet()); return affected; }
-            var tiles = new HashSet<Tile>();
-            for (var voxel : dirty.voxels()) tiles.add(Tile.at(voxel.x(), voxel.y(), voxel.z()));
+            if (dirty.everything()) { affected.addAll(geometry.keySet()); return affected; }
+            long[] cells = dirtyMasks(dirty.voxels()), sky = dirtyMasks(dirty.sky());
             var lights = new HashSet<Tile>();
             for (var source : dirty.sources()) lights.add(Tile.at(source.x(), source.y(), source.z()));
             var sections = dirty.sections();
             var columns = dirty.columns();
-            receivers.forEach((receiver, reads) -> {
-                if (!lights.isEmpty() && reads.lights.stream().anyMatch(lights::contains)) {
-                    affected.add(receiver);
-                    return;
+            var broad = new BitSet(tiles.length);
+            if (!sections.isEmpty() || !columns.isEmpty()) for (int i = 0; i < tiles.length; i++)
+                if (sections.contains(tiles[i].section()) || columns.contains(tiles[i].column())) broad.set(i);
+
+            // A queried emitter bin receives lights from its 26 neighbors too.
+            var emitterSections = new HashSet<Section>();
+            var emitterColumns = new HashSet<Column>();
+            for (var section : sections) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    emitterSections.add(new Section(section.x() + dx, section.y() + dy, section.z() + dz));
+            for (var column : columns) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
+                emitterColumns.add(new Column(column.x() + dx, column.z() + dz));
+            // The horizontal sky exit certifies a full section, so a precise
+            // material or height edit anywhere in it can invalidate the proof.
+            var editedEdges = new HashSet<>(sections);
+            for (var set : List.of(dirty.voxels(), dirty.sky())) for (var voxel : set)
+                editedEdges.add(new Section(voxel.x() >> 4, voxel.y() >> 4, voxel.z() >> 4));
+
+            for (var phase : List.of(geometry, primary)) phase.forEach((receiver, reads) -> {
+                if (affected.contains(receiver)) return;
+                if (reads.cells.overlaps(cells, broad) || reads.sky.overlaps(sky, broad)
+                    || !lights.isEmpty() && reads.lights.stream().anyMatch(lights::contains)) {
+                    affected.add(receiver); return;
                 }
-                for (var tile : reads.tiles) {
-                    if (tiles.contains(tile) || !sections.isEmpty() && sections.contains(tile.section())
-                        || !columns.isEmpty() && columns.contains(new Column(tile.x >> SECTION_SHIFT, tile.z >> SECTION_SHIFT))) {
-                        affected.add(receiver);
-                        return;
+                if (!editedEdges.isEmpty() || !columns.isEmpty()) for (var edge : reads.skyEdges) {
+                    if (editedEdges.contains(edge) || columns.contains(new Column(edge.x(), edge.z()))) {
+                        affected.add(receiver); return;
                     }
                 }
-                if (!sections.isEmpty() || !columns.isEmpty()) for (var emitter : reads.emitters) {
-                    if (sections.contains(emitter) || columns.contains(new Column(emitter.x(), emitter.z()))) {
-                        affected.add(receiver);
-                        return;
+                if (!emitterSections.isEmpty() || !emitterColumns.isEmpty()) for (var emitter : reads.emitters) {
+                    if (emitterSections.contains(emitter) || emitterColumns.contains(new Column(emitter.x(), emitter.z()))) {
+                        affected.add(receiver); return;
                     }
                 }
             });
@@ -225,12 +344,7 @@ public final class CoarseDependencies implements Scene {
             return affected;
         }
         public Coverage coverage() { return new Coverage(this); }
-        public long approximateBytes() {
-            long bytes = 64 + (topology == null ? 0 : topology.approximateBytes());
-            for (var reads : receivers.values())
-                bytes += 128L + 40L * (reads.tiles.size() + reads.emitters.size() + reads.lights.size());
-            return bytes;
-        }
+        public long approximateBytes() { return bytes; }
     }
 
     /** Render-thread validity belongs to one endpoint across its display roles. */

@@ -259,6 +259,7 @@ public final class CoarseField {
                 // A newly exposed face is absent from the old atlas. Track
                 // neighbor changes only when a completed face can go stale.
                 dependencies.receiver(x, y, z);
+                dependencies.receiverMaterial(x, y, z);
                 dependencies.cell(x + VoxelTransport.DX[normal], y + VoxelTransport.DY[normal], z + VoxelTransport.DZ[normal]);
                 boolean open = scene.openSky(x + VoxelTransport.DX[normal],
                     y + VoxelTransport.DY[normal], z + VoxelTransport.DZ[normal]);

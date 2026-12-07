@@ -13,7 +13,7 @@ public final class DirtyRegions {
     record Section(int x, int y, int z) {}
     record Column(int x, int z) {}
 
-    private final Set<Voxel> voxels = new HashSet<>(), sources = new HashSet<>();
+    private final Set<Voxel> voxels = new HashSet<>(), sky = new HashSet<>(), sources = new HashSet<>();
     private final Set<Section> sections = new HashSet<>();
     private final Set<Column> columns = new HashSet<>();
     private boolean all;
@@ -42,6 +42,12 @@ public final class DirtyRegions {
         return this;
     }
 
+    /** A heightmap change altered sky visibility at this coordinate. */
+    public DirtyRegions skyVoxel(int x, int y, int z) {
+        if (!all) sky.add(new Voxel(x, y, z));
+        return this;
+    }
+
     /** A removed light whose voxel material may be unchanged. */
     public DirtyRegions sourceVoxel(int x, int y, int z) {
         if (!all) sources.add(new Voxel(x, y, z));
@@ -62,6 +68,7 @@ public final class DirtyRegions {
         if (other.all) {
             all = true;
             voxels.clear();
+            sky.clear();
             sources.clear();
             sections.clear();
             columns.clear();
@@ -69,14 +76,16 @@ public final class DirtyRegions {
             for (var column : other.columns) column(column.x, column.z);
             for (var section : other.sections) section(section.x, section.y, section.z);
             voxels.addAll(other.voxels);
+            sky.addAll(other.sky);
             sources.addAll(other.sources);
         }
         return this;
     }
 
-    public boolean isEmpty() { return !all && voxels.isEmpty() && sources.isEmpty() && sections.isEmpty() && columns.isEmpty(); }
+    public boolean isEmpty() { return !all && voxels.isEmpty() && sky.isEmpty() && sources.isEmpty() && sections.isEmpty() && columns.isEmpty(); }
     boolean everything() { return all; }
     Set<Voxel> voxels() { return voxels; }
+    Set<Voxel> sky() { return sky; }
     Set<Voxel> sources() { return sources; }
     Set<Section> sections() { return sections; }
     Set<Column> columns() { return columns; }
