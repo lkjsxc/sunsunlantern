@@ -5,6 +5,7 @@ import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.LightEnclosure;
 import io.github.lkjsxc.sunsunlantern.core.OpenAirSections;
 import io.github.lkjsxc.sunsunlantern.core.LightEnclosure.Cell;
+import io.github.lkjsxc.sunsunlantern.core.ToneMapping;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.MapColor;
@@ -66,6 +67,17 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
 
     // Block states own immutable occlusion shapes. Classify a partial state's boxes once on the client thread.
     private static final IdentityHashMap<BlockState, Boolean> INSET_TOPS = new IdentityHashMap<>();
+    private static final int[] MAP_REFLECTANCE = new int[256];
+
+    static {
+        for (int code = 0; code < MAP_REFLECTANCE.length; code++) {
+            float linear = ToneMapping.srgbToLinear(code / 255.0f);
+            // Map colors approximate terrain reflectance. Lift midtones and keep the
+            // endpoints so the transport core can apply its normal absorption cap.
+            float reflectance = linear * (1 + 0.6f * (1 - linear));
+            MAP_REFLECTANCE[code] = Math.round(255 * ToneMapping.linearToSrgb(reflectance));
+        }
+    }
 
     // Visit the closest sections first and catch up over several ticks after teleports.
     private static final int[] CAPTURE_ORDER = IntStream.range(0, SLOT_COUNT).boxed()
@@ -488,7 +500,10 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
     private static int transportMaterial(int type, BlockState state, ClientLevel level, BlockPos pos) {
         if (type >= OPAQUE) {
             int rgb = state.getMapColor(level, pos).calculateARGBColor(MapColor.Brightness.HIGH);
-            return VoxelTransport.DIFFUSE | (rgb & 0xffffff);
+            int red = MAP_REFLECTANCE[(rgb >>> 16) & 255];
+            int green = MAP_REFLECTANCE[(rgb >>> 8) & 255];
+            int blue = MAP_REFLECTANCE[rgb & 255];
+            return VoxelTransport.DIFFUSE | (red << 16) | (green << 8) | blue;
         }
         if (type == LEAVES || !state.getFluidState().isEmpty()) return VoxelTransport.BLOCKER;
         if (!state.canOcclude()) return VoxelTransport.AIR;
