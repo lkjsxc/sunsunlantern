@@ -69,6 +69,7 @@ public final class CoarseTerrain {
     // leaves the renderer waiting several seconds after a completed solve.
     private static final int UPLOAD_ROWS = 8;
     private static final int MOVING_UPLOAD_ROWS = 2;
+    private static final int FIRST_UPLOAD_ROWS = 32;
     private static final long MOTION_GRACE_NS = 350_000_000;
     private static final long MOVING_WORKER_PAUSE_NS = 200_000;
     private static volatile boolean paceWorker;
@@ -394,12 +395,14 @@ public final class CoarseTerrain {
             waiting = null;
         }
         boolean uploaded = false;
-        // Spread uploads across moving frames while the complete endpoint can
-        // still cover the view. Cold and revoked endpoints rebuild at full rate.
+        // Prioritize the first complete endpoint, then spread uploads across
+        // moving frames while retained lighting still covers the view.
         boolean moving = lastHorizontalMotion != 0 && now - lastHorizontalMotion < MOTION_GRACE_NS;
         boolean retainDuringUpload = current != null && !current.coverage.hasRevocations() && SOURCES.proposal() == null;
         paceWorker = moving && retainDuringUpload;
-        int uploadRows = paceWorker ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS;
+        int uploadRows = UPLOAD_ROWS;
+        if (current == null) uploadRows = FIRST_UPLOAD_ROWS;
+        else if (paceWorker) uploadRows = MOVING_UPLOAD_ROWS;
         if (uploading != null) try { uploaded = uploading.upload(uploadRows); }
         catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Coarse atlas upload failed; using native renderer routing", failure);
@@ -473,8 +476,8 @@ public final class CoarseTerrain {
         tracePreviousCoverage = previous == null ? null : previous.coverage;
     }
 
-    /** Quiescent retained-storage estimate. Shared captures may be counted twice,
-     * while object/driver overhead is omitted. Do not inspect mutable work. */
+    /** Quiescent retained-storage estimate. Individual shared capture sections
+     * may be counted twice. Object and driver overhead are omitted. */
     private static long referencedBytes() {
         if (pending != null || captured.measuredBytes() < 0) return -1;
         long bytes = captured.measuredBytes() + (staging == null ? 0 : staging.capacity())
@@ -521,7 +524,7 @@ public final class CoarseTerrain {
     }
 
     private static void resources() {
-        if (staging == null) staging = MemoryUtil.memAlloc(UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
+        if (staging == null) staging = MemoryUtil.memAlloc(FIRST_UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
         if (empty == null) { empty = new Atlas(new CoarseAtlas(List.of()), null); empty.upload(1); }
     }
     private static void uploadKnown() {

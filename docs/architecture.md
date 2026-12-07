@@ -591,10 +591,12 @@ bits. Both endpoints are checked before lookup, and revoked known receivers stay
 black until a fresh solve replaces them. An endpoint keeps its revocation set when
 it changes from current to previous. The mask uploads after endpoint publication
 and retirement, before drawing. Stable receiver residency and endpoint validity
-reuse the mask. Horizontal camera movement spreads uploads across frames and
-paces worker slices while a valid endpoint remains available. An edit cancels
-the pinned worker and retires unfinished uploads. The render thread checks the
-completed job's epoch before publication. Unaffected completed regions remain bound. Completed
+reuse the mask. The first atlas uses a larger per-frame upload budget to publish
+sooner. Horizontal camera movement spreads later uploads across frames and paces
+worker slices while a valid endpoint remains available. An edit cancels the
+pinned worker and retires unfinished uploads. The render thread checks the
+completed job's epoch before publication. Unaffected completed regions remain
+bound. Completed
 lookups are limited to currently captured sections, so this preserves overlap
 across relocation rather than unbounded travel history. World/quality resets and
 unsupported resources still clear the publication.
