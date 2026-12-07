@@ -398,12 +398,13 @@ public final class CoarseTerrain {
         // texture copies on every frame.
         boolean moving = lastHorizontalMotion != 0 && now - lastHorizontalMotion < MOTION_GRACE_NS;
         boolean retainDuringUpload = current != null && !current.coverage.hasRevocations() && SOURCES.proposal() == null
-            && current.scene.sourceRevision() == captured.sourceRevision() && retainedView(current.scene.bounds(), camera);
+            && current.scene.heldLights().equals(captured.heldLights());
         paceWorker = moving && retainDuringUpload;
+        boolean batchUploads = paceWorker && retainedView(current.scene.bounds(), camera);
         if (uploading != null) try {
             if (uploading.rows == uploading.data.height()) uploaded = true;
-            else if (!paceWorker || now - lastAtlasUpload >= MOVING_UPLOAD_INTERVAL_NS) {
-                uploaded = uploading.upload(paceWorker ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS);
+            else if (!batchUploads || lastAtlasUpload == 0 || now - lastAtlasUpload >= MOVING_UPLOAD_INTERVAL_NS) {
+                uploaded = uploading.upload(batchUploads ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS);
                 lastAtlasUpload = now;
             }
         }
