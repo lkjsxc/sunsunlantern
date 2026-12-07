@@ -600,7 +600,10 @@ public final class GiTerrain extends RenderPipeline {
             trace.clearedSunFaces = history.clearedSunFaces();
             trace.clearedSunWords = history.clearedSunWords();
             trace.historyDetailBytes = history.detailBufferBytes();
-            for (int key = 0; key < SunDetail.KEYS; key++) trace.detailSuns[key] = history.detailSun(key);
+            for (int key = 0; key < SunDetail.KEYS; key++) {
+                trace.detailSuns[key] = history.detailSun(key);
+                trace.detailRegions[key] = history.detailRegion(key);
+            }
             for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) {
                 trace.tags[g] = history.sunTag(g);
                 trace.weights[g] = history.sunWeight(g);
@@ -625,7 +628,9 @@ public final class GiTerrain extends RenderPipeline {
             CelestialUniforms.primary(bytes, ViewCelestial.state(), ViewCelestial.gain());
             for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) bytes.putFloat(history.sunTag(g));
             for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) bytes.putFloat(history.sunWeight(g));
-            for (int key = 0; key < SunDetail.KEYS; key++) CelestialUniforms.detailSun(bytes, history.detailSun(key));
+            for (int key = 0; key < SunDetail.KEYS; key++) {
+                CelestialUniforms.detailSun(bytes, history.detailSun(key), history.detailRegion(key), domain);
+            }
             bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),
                 GpuBuffer.USAGE_UNIFORM);
@@ -658,7 +663,8 @@ public final class GiTerrain extends RenderPipeline {
                 && priorTicket == sunPredecessor && priorTicket == fullySubmitted && !ticket.selective()
                 && priorTicket.visibility() == ticket.visibility() && priorTicket.source() + 1 == ticket.source()
                 && priorTicket.domain().equals(ticket.domain());
-            workerDetailKey = history.sunKey(lighting, PUBLICATION, retireDetail);
+            var detailRegion = new SunDetail.Region(camera.getX(), camera.getY(), camera.getZ(), preset == Quality.FAST ? 8 : 12);
+            workerDetailKey = history.sunKey(lighting, detailRegion, PUBLICATION, retireDetail);
             history.begin(ticket, workerPasses != PublicationPasses.COLD, solar);
             complete = false;
             revokeMeter();

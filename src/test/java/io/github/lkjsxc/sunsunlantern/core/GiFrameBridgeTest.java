@@ -70,4 +70,33 @@ final class GiFrameBridgeTest {
     }
 
 
+
+    @Test void retainedDetailUniformsPackThreeVec4sAndRebaseWorldAnchorsWithoutPrecisionLoss() {
+        var sun = new VoxelTransport.Sun(0, 1, 0, .75f, 2, 3, 4);
+        var region = new SunDetail.Region(30_000_009, 164, -30_000_014, 8);
+        var first = new VoxelTransport.Domain(30_000_000, 148, -30_000_032, 32);
+        var shifted = new VoxelTransport.Domain(29_999_992, 148, -30_000_024, 32);
+        var bytes = ByteBuffer.allocate(SunDetail.UNIFORM_BYTES).order(ByteOrder.nativeOrder());
+        CelestialUniforms.detailSun(bytes, sun, region, first);
+        assertEquals(48, bytes.position());
+        assertEquals(.75f, bytes.getFloat(12));
+        assertEquals(2, bytes.getFloat(16));
+        assertEquals(9.5f, bytes.getFloat(32));
+        assertEquals(16.5f, bytes.getFloat(36));
+        assertEquals(18.5f, bytes.getFloat(40));
+        assertEquals(8.5f, bytes.getFloat(44));
+        CelestialUniforms.detailSun(bytes, null, null, first);
+        for (int at = 48; at < 96; at += 4) assertEquals(0, bytes.getFloat(at));
+        CelestialUniforms.detailSun(bytes, sun, null, first);
+        for (int at = 128; at < 144; at += 4) assertEquals(0, bytes.getFloat(at));
+        CelestialUniforms.detailSun(bytes, sun, region, shifted);
+        assertEquals(192, bytes.position());
+        assertEquals(SunDetail.UNIFORM_BYTES, bytes.position());
+        assertEquals(17.5f, bytes.getFloat(176));
+        assertEquals(16.5f, bytes.getFloat(180));
+        assertEquals(10.5f, bytes.getFloat(184));
+        assertEquals(8.5f, bytes.getFloat(188));
+        assertEquals(30_000_009, region.x(), "rebasing never mutates the retained ticket");
+    }
+
 }

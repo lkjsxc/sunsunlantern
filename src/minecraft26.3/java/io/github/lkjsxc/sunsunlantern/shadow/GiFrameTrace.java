@@ -33,6 +33,7 @@ final class GiFrameTrace {
         float displayClock, displayPhase;
         final float[] tags = new float[GiDisplayHistory.SUN_GROUPS], weights = new float[GiDisplayHistory.SUN_GROUPS];
         final Sun[] detailSuns = new Sun[SunDetail.KEYS];
+        final SunDetail.Region[] detailRegions = new SunDetail.Region[SunDetail.KEYS];
         long detailRays = -1, detailCandidates = -1, detailCertified = -1, coreBytes = -1;
         long sunReuses, clearedSunFaces, clearedSunWords, historyDetailBytes, memoryNs;
         int mixedFaces = -1;
@@ -142,7 +143,7 @@ final class GiFrameTrace {
             try (BufferedWriter out = Files.newBufferedWriter(partial, StandardOpenOption.CREATE_NEW)) {
                 out.write("frame,time_ns,interval_ns,event,quality,domain_x,domain_y,domain_z,bands,sweep,worker_ns,upload_ns,"
                     + "x,y,z,state,center_y,mean_y,coverage,bounce1_y,bounce2_y,center_r,center_g,center_b,"
-                    + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,detail_word,previous_detail_word,display_clock,display_phase,"
+                    + "target_center_y,target_mean_y,local_center_y,local_mean_y,transition_coverage,transition_weight,displayed_target_indirect_y,detail_word,previous_detail_word,detail_fade,previous_detail_fade,detail_mean_difference,previous_detail_mean_difference,display_clock,display_phase,"
                     + "bound,sun_change,geometry_change,emitter_change,recentered,visibility,source,cells,worker_sweeps,complete,radiance_bytes,radiance_writes,mask_bytes,changing_pipeline,detail_rays,detail_candidates,detail_certified,mixed_faces,core_bytes,history_detail_bytes,sun_key_reuses,cleared_sun_faces,cleared_sun_words,memory_accounting_ns\n");
                 while (true) {
                     Frame f = queue.take();
@@ -178,6 +179,7 @@ final class GiFrameTrace {
             + "," + f.coreBytes + "," + f.historyDetailBytes + "," + f.sunReuses + "," + f.clearedSunFaces + "," + f.clearedSunWords + "," + f.memoryNs + "\n";
         plane.sunRelease(f.tags, f.weights);
         plane.detailSuns(f.detailSuns);
+        plane.detailRegions(f.detailRegions);
         for (int dz = 0; dz < depth; dz++) {
             for (int dx = 0; dx < width; dx++) {
                 int x = x0 + dx, z = z0 + dz;
@@ -193,7 +195,9 @@ final class GiFrameTrace {
                         + "," + s.targetCenterY() + "," + s.targetMeanY() + "," + s.localCenterY() + "," + s.localMeanY()
                         + "," + s.transitionCoverage() + "," + s.transitionWeight() + "," + s.displayedTargetIndirectY());
                 }
-                out.write("," + plane.detailWord(x, z, false) + "," + plane.detailWord(x, z, true));
+                out.write("," + plane.detailWord(x, z, false) + "," + plane.detailWord(x, z, true)
+                    + "," + plane.detailFade(x, z, false) + "," + plane.detailFade(x, z, true)
+                    + "," + plane.detailMeanDifference(x, z, false) + "," + plane.detailMeanDifference(x, z, true));
                 out.write(suffix);
             }
         }

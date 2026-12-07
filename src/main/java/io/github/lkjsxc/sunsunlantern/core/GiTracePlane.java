@@ -30,8 +30,10 @@ public final class GiTracePlane {
     private final float[] sunTags = new float[GiDisplayHistory.SUN_GROUPS], sunWeights = sunTags.clone();
     private final int size, worldY;
     private final Sun[] detailSuns = new Sun[SunDetail.KEYS];
+    private final SunDetail.Region[] detailRegions = new SunDetail.Region[SunDetail.KEYS];
 
     public void detailSuns(Sun[] suns) { System.arraycopy(suns, 0, detailSuns, 0, detailSuns.length); }
+    public void detailRegions(SunDetail.Region[] regions) { System.arraycopy(regions, 0, detailRegions, 0, detailRegions.length); }
 
     public void sunRelease(float[] tags, float[] weights) {
         System.arraycopy(tags, 0, sunTags, 0, sunTags.length);
@@ -88,12 +90,30 @@ public final class GiTracePlane {
         return (int) channel(slot(x, z) * FACE_WORDS + (previous ? 15 : 11));
     }
 
-    private float detailMean(int at) {
+    /** Face-average taper and signed mask-weighted area term, before beam RGB and temporal weights. */
+    public float detailFade(int x, int z, boolean previous) {
+        int word = detailWord(x, z, previous);
+        return word == 0 ? 0 : SunDetail.fadeMean(detailRegions[SunDetail.key(word)], x, worldY, z, 1);
+    }
+
+    public float detailMeanDifference(int x, int z, boolean previous) {
+        int word = detailWord(x, z, previous);
+        return SunDetail.meanDifference(word, detailRegions[SunDetail.key(word)], x, worldY, z, 1);
+    }
+
+    private float detailMean(int at, int center, int x, int z) {
         int word = (int) channel(at);
         if (word == 0) return 0;
         Sun source = detailSuns[SunDetail.key(word)];
-        return SunDetail.meanDifference(word) * luminance(SunDetail.beam(source, 1, 0),
-            SunDetail.beam(source, 1, 1), SunDetail.beam(source, 1, 2));
+        float r = SunDetail.beam(source, 1, 0), g = SunDetail.beam(source, 1, 1), b = SunDetail.beam(source, 1, 2);
+        if (SunDetail.center(word) != 0) {
+            // Lit-center faces are unfiltered. A snapped mask on reconstructed RGB
+            // may request more beam than remains; floor each dark subcell per channel.
+            r = Math.min(r, channel(center));
+            g = Math.min(g, channel(center + 1));
+            b = Math.min(b, channel(center + 2));
+        }
+        return SunDetail.meanDifference(word, detailRegions[SunDetail.key(word)], x, worldY, z, 1) * luminance(r, g, b);
     }
 
     public void mask(ByteBuffer fullMask) {
@@ -200,9 +220,9 @@ public final class GiTracePlane {
         }
         // The center sample and both bounce layers remain exactly the transport values.
         // Each of nine nearest subcells has area 1/9, independently of base-field filtering.
-        float afterDetail = detailMean(at + 11);
+        float afterDetail = detailMean(at + 11, at, x, z);
         targetMean += afterDetail;
-        localMean += (oldLight * detailMean(at + 15) + w * afterDetail) / normalization;
+        localMean += (oldLight * detailMean(at + 15, at + HISTORY, x, z) + w * afterDetail) / normalization;
         float bounce1 = luminance(at + 8), bounce2 = luminance(at + 12);
         double lx = x + 0.5 - domain.x(), ly = worldY + 1.0 - domain.y(), lz = z + 0.5 - domain.z();
         double edge = Math.min(Math.min(lx, size - lx), Math.min(Math.min(ly, size - ly), Math.min(lz, size - lz)));

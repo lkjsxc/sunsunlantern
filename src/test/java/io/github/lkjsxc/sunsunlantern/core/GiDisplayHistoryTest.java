@@ -824,4 +824,49 @@ final class GiDisplayHistoryTest {
         assertEquals(java.util.Set.of(0, 6), faces, "released target still requires a physical retirement patch");
     }
 
+
+    @Test void movingCameraRegionsHaveIndependentKeysAndPinAZeroFadeFrozenEndpoint() {
+        var sun = detailSource(0);
+        var regions = new SunDetail.Region[4];
+        var words = new int[4];
+        for (int n = 0; n < 4; n++) {
+            regions[n] = new SunDetail.Region(0, 8, 2 * n, 8);
+            int key = history.sunKey(sun, regions[n], publications,
+                (face, layers) -> fail("four unused slots fit"));
+            assertEquals(n, key);
+            assertEquals(key, history.sunKey(sun, new SunDetail.Region(0, 8, 2 * n, 8), publications,
+                (face, layers) -> fail("equal Sun and Region reuse the same key")));
+            words[n] = SunDetail.word(292, key);
+            publications.sourceChanged(time);
+            var ticket = publications.solve(true);
+            history.begin(ticket, false);
+            publishDetail(ticket, n / 2, n % 2, words[n], 2);
+            drawFor(2_000_000_000L);
+        }
+        assertEquals(0, SunDetail.fadeMean(regions[0], 0, 0, 0, 0),
+            "even a currently zero fade pins its physical word");
+        var staged = beginSun();
+        publishDetail(staged, 0, 0, words[1], 2);
+        assertEquals(words[0], value(15));
+        assertEquals(regions[0], history.detailRegion(SunDetail.key((int) value(15))));
+        assertEquals(regions[1], history.detailRegion(SunDetail.key((int) value(11))));
+        assertEquals(0, shaderWeight(0, value(23)));
+        var fifth = new SunDetail.Region(0, 8, 8, 8);
+        var patches = new java.util.HashMap<Integer, short[]>();
+        int key = history.sunKey(sun, fifth, publications, (face, layers) -> {
+            assertEquals(regions[0], history.detailRegion(0), "physical clear precedes replacing the Region");
+            assertEquals(Float.floatToFloat16(words[1]), layers[3]);
+            assertEquals(0, layers[7]);
+            patches.put(face, layers.clone());
+        });
+        assertEquals(0, key);
+        assertEquals(fifth, history.detailRegion(key));
+        assertEquals(java.util.Set.of(0, 6), patches.keySet());
+        assertEquals(2, history.clearedSunWords());
+        history.confirm(0);
+        history.finish(staged);
+        publishDetail(staged, 0, 0, words[1], 2);
+        assertEquals(0, value(15));
+    }
+
 }

@@ -40,3 +40,26 @@ worker timing excludes digesting and cache-memory accounting. Edge columns count
 lit subcells at (6,160,7) and (12,160,7), so they distinguish thirds from the old
 whole-face step without claiming a rendered appearance. Run the registered game
 plans for displayed transitions, actual upload writes, frame times and seams.
+
+## Directional boundary taper and trace
+
+Each displayed endpoint retains the camera block and radius of its own ticket.
+The bounded subcell correction fades to the original whole-face value over the
+last two blocks of the cube, using the same rule in Fast and Full. The inner
+region remains binary at rest; the outer band intentionally contains intermediate
+values. For camera block Z=14 and Fast radius 8, a Z-limited upward face has point
+weights 0 at Z=6, 0.5 at Z=7 and 1 at Z=8. Its z=6 and z=7 rows have face means
+0.25 and 0.75. Moving the live camera does not move either retained endpoint.
+
+| Trace fields | Meaning |
+| --- | --- |
+| `detail_word`, `previous_detail_word` | Actual packed upward-face words; low nine bits are the mask, next two bits select the retained Sun and Region. Zero means no detail. |
+| `detail_fade`, `previous_detail_fade` | Exact full-face average of that endpoint's spatial taper; zero when its word is zero. |
+| `detail_mean_difference`, `previous_detail_mean_difference` | Exact face-area integral of (bit minus center bit) times the spatial taper, before beam RGB and temporal weights. |
+
+The signed area term weights each subcell separately. It generally differs from
+mask-mean-difference times face-mean-fade. For a lit-center word, cap each beam
+channel by its stored endpoint RGB before multiplying this term, matching the
+shader's endpoint floor before tapering. Current and previous endpoints use their
+own retained Sun and Region, then the existing release weights and normalization.
+Center and bounce columns keep their original meanings.

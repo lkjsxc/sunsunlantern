@@ -460,11 +460,14 @@ bits and a two-bit Sun index; only mixed masks are stored, and zero means no det
 All words are integers below 2048, exactly representable in RGBA16F. The atlas
 keeps its six texels per face and its existing dimensions.
 
-The renderer retains four immutable transport Suns in 128 uniform bytes, separate
-from the four release-clock groups. A fragment selects its nearest subcell using
+The renderer retains four immutable transport Suns and their ticket camera/radius
+Regions in 192 uniform bytes, separate from the four release-clock groups. Each
+48-byte std140 entry contains direction/power, beam RGB, and a camera-block-center
+anchor plus the outer cutoff. World anchors are rebased against the current domain
+only for upload. A fragment selects its nearest subcell using
 world Y/Z for X faces, X/Z for Y faces, and X/Y for Z faces. After baseline spatial
 filtering it adds (selected bit minus center bit) times that retained Sun's
-unshadowed face beam. Crossed plants use the supporting upward face and world X/Z;
+unshadowed face beam, bounded and tapered as below. Crossed plants use the supporting upward face and world X/Z;
 inset tops use the same indexing, with no detail word on an inset-only receiver.
 Direct and source inspections include this correction; bounce inspections do not.
 Pending, absent, revoked, coarse and far-LOD routes keep their existing early exits.
@@ -473,10 +476,25 @@ The previous mask occupies the higher-bounce texel's spare alpha in the packed
 display history. Mask-only changes join the existing staging/release clock. Each
 endpoint receives its own correction before temporal blending. An interrupted
 transition retains the nearer endpoint's binary word while the center RGB follows
-the existing displayed-light reconstruction. The cube changes only with a new
-ticket and its ordinary release; there is no extra spatial blend around the cube.
+the existing displayed-light reconstruction. That reconstruction can contain less
+light than the retained beam. Subtractive detail is capped per RGB channel by the
+endpoint's available surface light before blending, so a negative old endpoint
+cannot cancel a positive new one. Lit-center full faces are unfiltered; any inset
+height adjustment is applied before the cap.
 
-A Sun index stays reserved while either drawable endpoint references it. If all
+The last two blocks of each cube continuously taper this bounded correction toward
+the original whole-face light. The weight is clamp((radius + 0.5 - distance) / 2,
+0, 1), where distance is the fragment's Chebyshev distance from the ticket camera
+block center. Thus a camera block at Z=14 with Fast radius 8 has weights 0, 0.5 and
+1 at world Z=6, 7 and 8 when Z is the limiting axis. Interior subcells remain
+binary at rest; the outer band intentionally contains intermediate values.
+Fast and Full use the same rule. Bound first, then taper, then temporally blend.
+Each endpoint retains its own Region; live camera movement cannot move an
+unreleased endpoint's boundary. Cube movement joins the ticket's existing release.
+
+A key identifies both Sun and Region, including camera moves under an unchanged
+Sun. It stays reserved while either drawable endpoint references it, even when
+that endpoint's current taper is zero. If all
 four indices are occupied, the renderer clears the retiring words with two-texel
 patches before replacing the uniform, preserving both bounce RGB texels. Only
 mixed faces retain these small CPU patch copies. Reuses and cleared faces/words
@@ -484,8 +502,11 @@ are counted. Expiring a previous source preserves a released current target's Su
 reference; discarding the receiver releases both. A mixed face with a black center
 still counts as potentially lit for reopening admission.
 
-`GiTracePlane` adds the exact nine-subcell area correction to each endpoint mean;
-center and bounce samples remain unchanged. The trace captures each draw's four
+`GiTracePlane` integrates the taper over each contributing subcell, rather than
+multiplying the mask average by a face-average weight. It applies the per-channel
+subtraction cap before this exact area correction; center and bounce samples
+remain unchanged. Trace frames snapshot Regions alongside Suns, and expose both
+the face-average taper and the signed mask-weighted area term for each endpoint. The trace captures each draw's four
 Suns and retirement patches, and records current/previous words, extra ray counts,
 core/history storage, and key-retirement counts. Final cache-memory accounting has
 its own duration column and is excluded from worker solve time. The matched game

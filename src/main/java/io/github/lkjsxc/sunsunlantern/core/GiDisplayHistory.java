@@ -4,6 +4,7 @@ import java.nio.ShortBuffer;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 
@@ -13,6 +14,7 @@ public final class GiDisplayHistory {
     private static final int FACES = 6, WORDS = DiffuseField.LAYERS * 4, STEPS = 252;
     private final short[] target, previous, previousVisibility, targetDetail, previousDetail;
     private final Sun[] detailSuns = new Sun[SunDetail.KEYS];
+    private final SunDetail.Region[] detailRegions = new SunDetail.Region[SunDetail.KEYS];
     // Only mixed faces retain the two RGB texels needed to clear a retired index on the GPU.
     private final Map<Integer, short[]> detailTexels = new HashMap<>();
     private final BitSet detailCells = new BitSet();
@@ -59,7 +61,13 @@ public final class GiDisplayHistory {
     /** Reserve once at ticket issue, after the preceding worker slice has been collected.
      * Clearing a live reference must reach the GPU before its Sun uniform can change. */
     public int sunKey(Sun sun, GiPublication publication, BiConsumer<Integer, short[]> clear) {
-        for (int key = 0; key < detailSuns.length; key++) if (sun.equals(detailSuns[key])) return key;
+        return sunKey(sun, null, publication, clear);
+    }
+
+    public int sunKey(Sun sun, SunDetail.Region region, GiPublication publication, BiConsumer<Integer, short[]> clear) {
+        for (int key = 0; key < detailSuns.length; key++) {
+            if (sun.equals(detailSuns[key]) && Objects.equals(region, detailRegions[key])) return key;
+        }
         int referenced = 0;
         for (int face : detailTexels.keySet()) {
             int slot = face / FACES;
@@ -77,6 +85,7 @@ public final class GiDisplayHistory {
             sunReuses++;
         }
         detailSuns[key] = sun;
+        detailRegions[key] = region;
         nextSun = (key + 1) % detailSuns.length;
         return key;
     }
@@ -113,11 +122,12 @@ public final class GiDisplayHistory {
     }
 
     public Sun detailSun(int key) { return detailSuns[key]; }
+    public SunDetail.Region detailRegion(int key) { return detailRegions[key]; }
     public long sunKeyReuses() { return sunReuses; }
     public long clearedSunFaces() { return clearedSunFaces; }
     public long clearedSunWords() { return clearedSunWords; }
     public long detailBufferBytes() {
-        return 512L + 4L * targetDetail.length + detailCells.size() / 8L + 96L * detailTexels.size();
+        return 672L + 4L * targetDetail.length + detailCells.size() / 8L + 96L * detailTexels.size();
     }
 
     /** Absolute time sets the ordinary rate. A stalled frame may advance at most 9% on resumption. */

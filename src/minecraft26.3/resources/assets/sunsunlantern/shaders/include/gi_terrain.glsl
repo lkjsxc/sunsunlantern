@@ -3,7 +3,7 @@ layout(location = 6) in vec2 lanternBlockSky;
 layout(location = 7) in vec3 lanternMaterialTint;
 layout(location = 8) in float lanternAuthoredPeak;
 
-struct LanternDetailSun { vec4 direction; vec4 beam; };
+struct LanternDetailSun { vec4 direction; vec4 beam; vec4 region; };
 
 layout(std140) uniform LanternGi {
     vec4 GiCameraInDomain;
@@ -55,6 +55,17 @@ vec3 lanternSunDetail(float encoded, vec3 world, int face) {
     float cosine = face < 2 ? source.direction.y : face < 4 ? source.direction.z : source.direction.x;
     cosine *= (face & 1) == 0 ? -1.0 : 1.0;
     return float(difference) * max(0.0, cosine) * source.direction.w * source.beam.rgb;
+}
+
+// The camera block and radius belong to this endpoint's ticket, not the live view.
+float lanternSunDetailWeight(float encoded, vec3 world) {
+    int word = int(round(encoded));
+    if (word == 0) return 0.0;
+    vec4 region = GiDetailSun[word >> 9].region;
+    if (region.w == 0.0) return 1.0;
+    vec3 delta = abs(world - region.xyz);
+    float distance = max(delta.x, max(delta.y, delta.z));
+    return clamp((region.w - distance) * 0.5, 0.0, 1.0);
 }
 
 bool lanternGiMatches(float candidate, float owner, bool matchBeamOnly) {
@@ -182,12 +193,14 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     if (!fullFace && !crossed && texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).a > 0.5) {
         lowerWeight = 1.0 - fract(world.y);
     }
-    vec3 detail = lanternSunDetail(texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a, world, face);
+    float detailWord = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
+    vec3 detail = lanternSunDetail(detailWord, world, face);
+    float detailWeight = lanternSunDetailWeight(detailWord, world);
     if (GiOptions.y >= 1 && GiOptions.y <= 4) {
         int layer = max(1, GiOptions.y - 1);
         vec3 component = texelFetch(LanternRadiance, texel + ivec2(layer, 0), 0).rgb;
         if (lowerWeight > 0.0) component = lanternInsetHeight(component, incident.a, cell, size, lowerWeight, layer);
-        if (layer == 1) component += detail;
+        if (layer == 1) component = max(vec3(0.0), component + detailWeight * max(detail, -component));
         if (GiOptions.y == 1) component = giToLinear(albedo) * component
             + texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
         return giToDisplay(component);
@@ -207,10 +220,12 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
     vec3 reflectance = giToLinear(albedo);
 #ifdef LANTERN_GI_SETTLED
-    return reflectance * (lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + detail) + emitted;
+    vec3 surface = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+    return reflectance * max(vec3(0.0), surface + detailWeight * max(detail, -surface)) + emitted;
 #else
     if (validity == 1.0) {
-        return reflectance * (lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight) + detail) + emitted;
+        vec3 surface = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+        return reflectance * max(vec3(0.0), surface + detailWeight * max(detail, -surface)) + emitted;
     }
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
     float t = lanternProgress(validity, prior.a);
@@ -218,19 +233,37 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     float k = a + t;
     coverage *= k;
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
+    float oldDetailWord = a > 0.0 && oldVisibility > 0.0
+        ? texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a : 0.0;
+    vec3 oldDetail = lanternSunDetail(oldDetailWord, world, face);
+    float oldDetailWeight = lanternSunDetailWeight(oldDetailWord, world);
     vec3 result;
     if (oldVisibility == incident.a) {
+        // Retargeting reconstructs RGB but retains a binary mask. Bound each
+        // subtraction before blending so it cannot cancel the other endpoint's light.
+        // A subtractive mask has a lit center and therefore no spatial interpolation.
+        vec3 targetBase = incident.rgb, previousBase = prior.rgb;
+        if (lowerWeight > 0.0) {
+            if (any(lessThan(detail, vec3(0.0)))) {
+                targetBase = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+            }
+            if (any(lessThan(oldDetail, vec3(0.0)))) {
+                previousBase = lanternGiSurface(vec4(prior.rgb, oldVisibility), world, axis, cell, face, size, lowerWeight);
+            }
+        }
+        detail = max(detail, -targetBase);
+        oldDetail = max(oldDetail, -previousBase);
         incident.rgb = (a * prior.rgb + t * incident.rgb) / max(k, 0.000001);
         result = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
     } else {
         vec3 before = a > 0.0 && oldVisibility > 0.0
             ? lanternGiSurface(vec4(prior.rgb, oldVisibility), world, axis, cell, face, size, lowerWeight) : vec3(0.0);
         vec3 after = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+        detail = max(detail, -after);
+        oldDetail = max(oldDetail, -before);
         result = (a * before + t * after) / max(k, 0.000001);
     }
-    vec3 oldDetail = a > 0.0 && oldVisibility > 0.0
-        ? lanternSunDetail(texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a, world, face) : vec3(0.0);
-    result += (a * oldDetail + t * detail) / max(k, 0.000001);
-    return reflectance * result + emitted;
+    result += (a * oldDetailWeight * oldDetail + t * detailWeight * detail) / max(k, 0.000001);
+    return reflectance * max(vec3(0.0), result) + emitted;
 #endif
 }

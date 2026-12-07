@@ -15,11 +15,14 @@ public final class CelestialUniforms {
         out.putFloat(frame.skyRed()).putFloat(frame.skyGreen()).putFloat(frame.skyBlue()).putFloat(frame.skyPower());
     }
 
-    /** Two std140 vec4s for a retained transport Sun, with no live-frame resampling. */
-    public static void detailSun(ByteBuffer out, VoxelTransport.Sun sun) {
-        if (sun == null) { for (int i = 0; i < 8; i++) out.putFloat(0); return; }
+    /** Three std140 vec4s retain the transport Sun and its ticket's world-locked detail cube. */
+    public static void detailSun(ByteBuffer out, VoxelTransport.Sun sun, SunDetail.Region region, VoxelTransport.Domain domain) {
+        if (sun == null) { for (int i = 0; i < 12; i++) out.putFloat(0); return; }
         out.putFloat((float) sun.x()).putFloat((float) sun.y()).putFloat((float) sun.z()).putFloat(sun.power());
         out.putFloat(sun.red()).putFloat(sun.green()).putFloat(sun.blue()).putFloat(0);
+        if (region == null) { for (int i = 0; i < 4; i++) out.putFloat(0); return; }
+        out.putFloat(region.x() - domain.x() + .5f).putFloat(region.y() - domain.y() + .5f)
+            .putFloat(region.z() - domain.z() + .5f).putFloat(region.radius() + .5f);
     }
 
     public static void atmosphere(ByteBuffer out, CelestialState frame, float gain, float openAir) {
