@@ -173,6 +173,7 @@ public final class CoarseField {
     private Scene rawScene;
     private Scene scene;
     private final CoarseDependencies dependencies;
+    private final boolean evidence;
     private CoarseDependencies.Snapshot dependencySnapshot;
     private CoarseDependencies.Topology dependencyTopology;
     private CoarseDependencies.Tile[] dependencyTiles;
@@ -199,8 +200,18 @@ public final class CoarseField {
     private int snapshotCursor;
 
     public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality) {
+        this(scene, bounds, sun, quality, true);
+    }
+
+    /**
+     * Without evidence the field records no dependencies: its owner must
+     * revalidate whole regions itself, and {@link #dependencies()} is null.
+     * The ray links are kept either way.
+     */
+    public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality, boolean evidence) {
+        this.evidence = evidence;
         rawScene = Objects.requireNonNull(scene);
-        dependencies = new CoarseDependencies(rawScene);
+        dependencies = new CoarseDependencies(rawScene, evidence);
         this.scene = dependencies;
         this.bounds = Objects.requireNonNull(bounds);
         this.sun = Objects.requireNonNull(sun);
@@ -578,8 +589,8 @@ public final class CoarseField {
         long start = clock.getAsLong();
         if (snapshotSamples == null) {
             snapshotSamples = new ArrayList<>(groups.size());
-            dependencyProof = new float[groups.size() * CoarseDependencies.Topology.PROOF_FIELDS];
-            if (dependencyTopology == null) {
+            if (evidence) dependencyProof = new float[groups.size() * CoarseDependencies.Topology.PROOF_FIELDS];
+            if (evidence && dependencyTopology == null) {
                 dependencyTiles = new CoarseDependencies.Tile[groups.size()];
                 dependencyDonors = new int[groups.size()][];
                 dependencyFaces = new short[groups.size()];
@@ -598,7 +609,7 @@ public final class CoarseField {
                     member.sunlit, member.emission, member.placed));
             }
             var representative = group.representative;
-            if (dependencyTopology == null) {
+            if (evidence && dependencyTopology == null) {
                 int index = snapshotCursor - 1;
                 dependencyTiles[index] = CoarseDependencies.Tile.at(representative.x, representative.y, representative.z);
                 recordDonorGroups(group, index);
@@ -608,7 +619,7 @@ public final class CoarseField {
             Spectrum first = spectrum(group.indirect, 0), higher = higher(group.indirect, finalOrder);
             Spectrum celestialFirst = hasEmitterLight ? spectrum(group.celestial, 0) : first;
             Spectrum celestialHigher = hasEmitterLight ? higher(group.celestial, finalOrder) : higher;
-            recordLossProof(group, finalOrder, snapshotCursor - 1);
+            if (evidence) recordLossProof(group, finalOrder, snapshotCursor - 1);
             snapshotSamples.add(new Sample(key.x, key.y, key.z, key.normal, group.mask,
                 representative.x, representative.y, representative.z, spectrum(representative.primary, 0),
                 representative.skyVisibility, representative.skyClass, representative.sunlit,
@@ -617,6 +628,8 @@ public final class CoarseField {
             if (clock.getAsLong() - start >= budgetNs) return false;
         }
         snapshot = new Snapshot(bounds, sun, quality, snapshotSamples, knownCells, unknownCells);
+        snapshotSamples = null;
+        if (!evidence) return true;
         if (dependencyTopology == null) {
             dependencyTopology = new CoarseDependencies.Topology(dependencyTiles, dependencyDonors, dependencyFaces, dependencyWeights);
             dependencyTiles = null;
@@ -626,7 +639,6 @@ public final class CoarseField {
         }
         dependencySnapshot = dependencies.snapshot(quality.finalSweep(), dependencyTopology, dependencyProof);
         dependencyProof = null;
-        snapshotSamples = null;
         return true;
     }
 
@@ -715,6 +727,12 @@ public final class CoarseField {
     public CoarseDependencies.Snapshot dependencies() {
         snapshot();
         return dependencySnapshot;
+    }
+
+    /** Drops the frozen copy once its consumer is done; the solve and its links stay for a restart. */
+    public void releaseSnapshot() {
+        if (evidence) throw new IllegalStateException("an endpoint's evidence lives in its snapshot");
+        snapshot = null; snapshotCursor = 0;
     }
 
     private static Spectrum spectrum(float[] values, int offset) {

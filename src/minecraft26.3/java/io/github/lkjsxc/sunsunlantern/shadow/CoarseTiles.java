@@ -130,7 +130,8 @@ final class CoarseTiles {
                         solve.maxX, solve.maxY, solve.maxZ));
                     CoarseField field = prior;
                     if (field != null) field.restart(prepared, sun);
-                    else field = new CoarseField(prepared, plan.solve.blocks(), sun, quality);
+                    // Tiles revalidate by section identity, so the field records no dependency evidence.
+                    else field = new CoarseField(prepared, plan.solve.blocks(), sun, quality, false);
                     while (!field.complete()) {
                         if (result.isCancelled()) return;
                         field.advance(SLICE_NS);
@@ -141,7 +142,9 @@ final class CoarseTiles {
                         if (result.isCancelled()) return;
                         builder.advance(SLICE_NS);
                     }
-                    result.complete(new Result(field, builder.result(), System.nanoTime() - start, prior != null));
+                    var atlas = builder.result();
+                    field.releaseSnapshot();
+                    result.complete(new Result(field, atlas, System.nanoTime() - start, prior != null));
                 } catch (Throwable failure) {
                     result.completeExceptionally(failure);
                 }

@@ -233,7 +233,11 @@ public final class CoarseDependencies implements Scene {
     private long cellReads, skyReads;
     private Section lastEmitterBin;
 
-    CoarseDependencies(Scene source) { this.source = source; }
+    // Without evidence this only forwards reads and collects placed light.
+    private final boolean recording;
+
+    CoarseDependencies(Scene source) { this(source, true); }
+    CoarseDependencies(Scene source, boolean recording) { this.source = source; this.recording = recording; }
 
     void source(Scene next) {
         flush();
@@ -253,11 +257,11 @@ public final class CoarseDependencies implements Scene {
     }
 
     void linkGroups(int count) {
-        groupContacts = new GroupContacts[count];
+        if (recording) groupContacts = new GroupContacts[count];
     }
 
     void link(int group) {
-        if (link == group) return;
+        if (!recording || link == group) return;
         finishLink();
         link = group;
     }
@@ -299,6 +303,7 @@ public final class CoarseDependencies implements Scene {
     }
 
     void receiver(int x, int y, int z) {
+        if (!recording) return;
         int tx = x >> TILE_SHIFT, ty = y >> TILE_SHIFT, tz = z >> TILE_SHIFT;
         if (target != null && target.x == tx && target.y == ty && target.z == tz) return;
         flush();

@@ -279,6 +279,31 @@ final class CoarseFieldTest {
         }
     }
 
+    @Test void fieldWithoutEvidenceMatchesAndKeepsItsLinksAfterReleasingTheSnapshot() {
+        var scene = new VoxelTransportPacing.Rooms();
+        var bounds = new Bounds(0, 0, 0, 32, 32, 32);
+        var full = solve(scene, bounds, BEAM, Quality.FULL);
+        var lean = new CoarseField(scene, bounds, BEAM, Quality.FULL, false);
+        finish(lean);
+        assertEquals(full.snapshot(), lean.snapshot());
+        assertNull(lean.dependencies());
+        assertNotNull(full.dependencies());
+        assertThrows(IllegalStateException.class, full::releaseSnapshot);
+        long kept = lean.approximateBytes(), visibility = lean.visibilityRays();
+        lean.releaseSnapshot();
+        assertTrue(lean.approximateBytes() < kept);
+        assertTrue(2 * lean.approximateBytes() < full.approximateBytes(), "evidence dominates a retained field");
+        assertEquals(full.snapshot(), lean.snapshot());
+        lean.releaseSnapshot();
+        scene.lamp(true);
+        var tilted = new Sun(0.6, 0.8, 0, 1);
+        lean.restart(scene, tilted);
+        finish(lean);
+        assertEquals(visibility, lean.visibilityRays());
+        assertEquals(solve(scene, bounds, tilted, Quality.FULL).snapshot(), lean.snapshot());
+        scene.lamp(false);
+    }
+
     @Test void zeroBudgetYieldsAfterAtMostOneRayAndPreservesTheResult() {
         var scene = new World();
         scene.floor(0);
