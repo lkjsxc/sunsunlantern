@@ -20,6 +20,8 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -497,11 +499,20 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         return transportMaterial(material(state), state, level, pos);
     }
 
-    static int surfaceColor(BlockState state, ClientLevel level, BlockPos pos) {
+    static int surfaceColor(BlockState state, BlockGetter level, BlockPos pos) {
         return state.getMapColor(level, pos).calculateARGBColor(MapColor.Brightness.HIGH) & 0xffffff;
     }
 
     private static int transportMaterial(int type, BlockState state, ClientLevel level, BlockPos pos) {
+        return transportMaterial(type, state, level, pos, INSET_TOPS);
+    }
+
+    static int archivedTransportMaterial(BlockState state, IdentityHashMap<BlockState, Boolean> insets) {
+        return transportMaterial(material(state), state, EmptyBlockGetter.INSTANCE, BlockPos.ZERO, insets);
+    }
+
+    private static int transportMaterial(int type, BlockState state, BlockGetter level, BlockPos pos,
+                                         IdentityHashMap<BlockState, Boolean> insets) {
         if (type >= OPAQUE) {
             int rgb = surfaceColor(state, level, pos);
             int red = MAP_REFLECTANCE[(rgb >>> 16) & 255];
@@ -511,7 +522,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         }
         if (type == LEAVES || !state.getFluidState().isEmpty()) return VoxelTransport.BLOCKER;
         if (!state.canOcclude()) return VoxelTransport.AIR;
-        return INSET_TOPS.computeIfAbsent(state, ShadowVolume::insetTop) ? VoxelTransport.INSET_TOP : VoxelTransport.BLOCKER;
+        return insets.computeIfAbsent(state, ShadowVolume::insetTop) ? VoxelTransport.INSET_TOP : VoxelTransport.BLOCKER;
     }
 
     private static boolean insetTop(BlockState state) {

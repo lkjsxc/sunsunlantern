@@ -33,7 +33,9 @@ final class CoarseScene {
         Arrays.fill(OPEN_TOPS, Integer.MIN_VALUE);
         OPEN = new ShadowVolume.TransportSection(AIR, OPEN_TOPS, List.of());
     }
-    record Image(ShadowVolume.TransportSection data, boolean receivers) {}
+    record Image(ShadowVolume.TransportSection data, boolean receivers, boolean archived) {
+        Image(ShadowVolume.TransportSection data, boolean receivers) { this(data, receivers, false); }
+    }
     private record Column(Image[] images, int[] tops) {}
     private static final Image OPEN_IMAGE = new Image(OPEN, false);
     private static final Image REVOKED_IMAGE;
@@ -66,7 +68,9 @@ final class CoarseScene {
     private Bounds bounds;
     private Column[] columns;
     private ChunkAccess[] chunks;
+    private long[] unloadedAt;
     private final BitSet dirty = new BitSet();
+    private final DhCoarseArchive archive = DistantHorizonsSupport.available() ? new DhCoarseArchive() : null;
     private final Map<Integer, int[]> uniformCells = new HashMap<>();
     private int[] order = new int[0];
     private int scan, known, receivers;
@@ -85,7 +89,8 @@ final class CoarseScene {
     }
 
     void clear() {
-        world = null; bounds = null; columns = null; chunks = null;
+        if (archive != null) archive.clear();
+        world = null; bounds = null; columns = null; chunks = null; unloadedAt = null;
         dirty.clear(); uniformCells.clear(); capture = null; snapshot = null;
         revocations = DirtyRegions.empty();
         order = new int[0]; scan = known = receivers = 0;
@@ -98,7 +103,8 @@ final class CoarseScene {
         if (world != level) { clear(); world = level; }
         // DH can draw receiver faces outside normal render distance. Reuse the
         // resident margin for them as well as for rays, with no extra chunk loads.
-        int radius = Math.max(1, renderDistance) + 1, minY = level.getMinSectionY();
+        boolean readArchive = archive != null && DhCoarseArchive.renderingEnabled();
+        int radius = Math.max(1, renderDistance) + (readArchive ? 2 : 1), minY = level.getMinSectionY();
         Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
             2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, RAY_ONLY_MARGIN);
         if (!next.equals(bounds)) move(next, camera.getY() >> 4);
@@ -117,6 +123,27 @@ final class CoarseScene {
         // Mandatory metadata checks cannot starve capture progress. Stats include
         // both costs, and block copying yields every 64 voxels.
         long deadline = System.nanoTime() + CAPTURE_NS;
+        if (!readArchive && archive != null && archive.clear()) discardArchivedOutside();
+        if (readArchive) {
+            if (archive.request(level, bounds, camera.getY())) discardArchivedOutside();
+            while (System.nanoTime() < deadline) {
+                var distant = archive.poll();
+                if (distant == null) break;
+                int column = column(distant.x(), distant.z());
+                if (column < 0 || chunks[column] != null) continue;
+                var sections = distant.sections();
+                for (int sy = distant.firstSection(); sy < distant.lastSection(); sy++) {
+                    var prior = columns[column].images[sy - bounds.y];
+                    var section = sections.isEmpty() ? null : sections.get(sy - distant.firstSection());
+                    // An unloaded client snapshot remains authoritative until the
+                    // archive can supply a native result from a later DH edit.
+                    if (prior != null && !prior.archived && (section == null || unloadedAt[column] == 0
+                        || distant.editTime() - unloadedAt[column] <= 0)) continue;
+                    set(column, sy, section == null ? null : new Image(section.data, section.receivers, true), retained);
+                    copied++;
+                }
+            }
+        }
         while (System.nanoTime() < deadline) {
             if (capture != null) {
                 if (!capture.advance(level, deadline)) break;
@@ -189,9 +216,13 @@ final class CoarseScene {
         if (capture != null && capture.column == column) capture = null;
         for (int y = bounds.y; y < bounds.y + bounds.height; y++)
             dirty.set(index(column, y), !unloaded);
-        // Fresh height metadata is required on reload even when the block
-        // material arrays compare equal. Metadata alone is not a new capture.
-        if (!unloaded) columns[column] = new Column(columns[column].images, null);
+        if (unloaded) {
+            if (unloadedAt[column] == 0) unloadedAt[column] = System.nanoTime();
+        } else {
+            // Recheck height metadata on reload even when the materials compare equal.
+            unloadedAt[column] = 0;
+            columns[column] = new Column(columns[column].images, null);
+        }
         scan = 0;
     }
 
@@ -284,7 +315,7 @@ final class CoarseScene {
             : new Image(new ShadowVolume.TransportSection(AIR, tops, List.of()), false);
     }
 
-    private static boolean receiver(int cell) { return cell >= VoxelTransport.DIFFUSE || cell == VoxelTransport.INSET_TOP; }
+    static boolean receiver(int cell) { return cell >= VoxelTransport.DIFFUSE || cell == VoxelTransport.INSET_TOP; }
     private static int sourceOrder(Source s) { return (s.z() & 15) * 256 + (s.x() & 15) * 16 + (s.y() & 15); }
     private static int[] readTops(ChunkAccess chunk) {
         var tops = new int[256];
@@ -297,22 +328,25 @@ final class CoarseScene {
     void move(Bounds next, int cameraY) {
         Column[] old = columns;
         ChunkAccess[] oldChunks = chunks;
+        long[] oldUnloadedAt = unloadedAt;
         Bounds prior = bounds;
         if (capture != null) dirty.set(index(capture.column, capture.sy));
         BitSet pending = (BitSet) dirty.clone();
         var nextColumns = new Column[next.width * next.depth];
         var nextChunks = new ChunkAccess[nextColumns.length];
+        var nextUnloadedAt = new long[nextColumns.length];
         dirty.clear();
         for (int i = 0; i < nextColumns.length; i++) {
             int x = next.x + i % next.width, z = next.z + i / next.width;
             int from = prior == null ? -1 : column(x, z);
             if (from >= 0 && prior.y == next.y && prior.height == next.height) {
                 nextColumns[i] = old[from]; nextChunks[i] = oldChunks[from];
+                nextUnloadedAt[i] = oldUnloadedAt[from];
                 for (int y = 0; y < next.height; y++)
                     if (pending.get(from + old.length * y)) dirty.set(i + nextColumns.length * y);
             } else nextColumns[i] = new Column(new Image[next.height], null);
         }
-        bounds = next; columns = nextColumns; chunks = nextChunks; capture = null;
+        bounds = next; columns = nextColumns; chunks = nextChunks; unloadedAt = nextUnloadedAt; capture = null;
         known = receivers = 0;
         for (int i = 0; i < columns.length; i++) for (int y = 0; y < bounds.height; y++) {
             var image = columns[i].images[y];
@@ -354,6 +388,15 @@ final class CoarseScene {
     private boolean receiverColumn(int column) {
         return bounds.receiverColumn(bounds.x + column % bounds.width, bounds.z + column / bounds.width);
     }
+    private void discardArchivedOutside() {
+        for (int column = 0; column < columns.length; column++) {
+            int x = bounds.x + column % bounds.width, z = bounds.z + column / bounds.width;
+            for (int sy = bounds.y; sy < bounds.y + bounds.height; sy++) {
+                var image = columns[column].images[sy - bounds.y];
+                if (image != null && image.archived && !archive.covers(x, sy, z)) set(column, sy, null);
+            }
+        }
+    }
     private void invalidateColumn(int column) {
         if (capture != null && capture.column == column) capture = null;
         for (int y = bounds.y; y < bounds.y + bounds.height; y++) {
@@ -373,8 +416,16 @@ final class CoarseScene {
         if (before == next) return;
         if (before != null && next != null) {
             var data = next.data.reuseGeometry(before.data);
-            next = new Image(data, next.receivers);
-            if (data == before.data && next.receivers == before.receivers) return;
+            next = new Image(data, next.receivers, next.archived);
+            if (data == before.data && next.receivers == before.receivers) {
+                if (before.archived != next.archived) {
+                    var images = columns[column].images.clone(); images[y] = next;
+                    columns[column] = new Column(images, columns[column].tops);
+                    if (receiverColumn(column)) receiverMaskRevision++;
+                    changed = true;
+                }
+                return;
+            }
         }
         boolean visible = receiverColumn(column);
         if (before != null) { known--; if (before.receivers && visible) receivers--; }
@@ -389,7 +440,8 @@ final class CoarseScene {
         columns[column] = new Column(images, columns[column].tops);
         if (geometry) geometryRevision++;
         if (sources) sourceRevision++;
-        if (visible && ((before == null) != (next == null))) receiverMaskRevision++;
+        if (visible && (((before == null) != (next == null))
+            || (before != null && before.archived) || (next != null && next.archived))) receiverMaskRevision++;
         revision++; changed = true;
     }
 
@@ -537,14 +589,24 @@ final class CoarseScene {
             return sectionBounds.receiverColumn(sx, sz) && section(sx, sy, sz) != null;
         }
 
-        void writeKnown(byte[] target) {
+        void writeKnown(byte[] target, Snapshot current, Snapshot previous) {
             var b = sectionBounds;
             int width = b.receiverWidth(), depth = b.receiverDepth();
             if (target.length != width * b.height * depth) throw new IllegalArgumentException("wrong section mask size");
             for (int y = 0; y < b.height; y++) for (int z = 0; z < depth; z++) for (int x = 0; x < width; x++) {
                 int column = x + b.support + b.width * (z + b.support);
-                target[x + width * (z + depth * y)] = (byte) (columns[column].images[y] == null ? 0 : 1);
+                var image = columns[column].images[y];
+                int sx = b.x + b.support + x, sy = b.y + y, sz = b.z + b.support + z;
+                // Keep the mesh lighting until an atlas has solved this archive revision.
+                boolean covered = image != null && (!image.archived || containsImage(current, sx, sy, sz, image)
+                    || containsImage(previous, sx, sy, sz, image));
+                target[x + width * (z + depth * y)] = (byte) (covered ? 1 : 0);
             }
+        }
+        private static boolean containsImage(Snapshot snapshot, int sx, int sy, int sz, Image image) {
+            if (snapshot == null) return false;
+            var captured = snapshot.section(sx, sy, sz);
+            return captured != null && captured.data == image.data;
         }
         @Override public List<CoarseField.Bounds> receiverRegions() {
             var result = regions;

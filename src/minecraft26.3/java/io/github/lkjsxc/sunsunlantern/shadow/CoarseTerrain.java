@@ -565,7 +565,7 @@ public final class CoarseTerrain {
             knownStaging = MemoryUtil.memAlloc(size);
         }
         byte[] available = new byte[sections];
-        captured.writeKnown(available);
+        captured.writeKnown(available, current == null ? null : current.scene, previous == null ? null : previous.scene);
         knownStaging.clear().limit(size);
         CoarseDependencies.mask(available, captured.sectionX(), captured.sectionY(), captured.sectionZ(),
             captured.sectionWidth(), captured.sectionHeight(), captured.sectionDepth(), knownStaging,
