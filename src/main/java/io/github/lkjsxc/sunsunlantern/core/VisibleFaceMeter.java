@@ -9,6 +9,11 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
  * The view's voxel rays are a conservative geometry proxy, not a depth readback.
  * A newly selected row that was not retained during publication is unavailable. */
 public final class VisibleFaceMeter {
+    @FunctionalInterface
+    public interface SurfaceColor {
+        int rgb(int x, int y, int z, int material);
+    }
+
     private static final int N = CameraExposure.MAX_SAMPLES;
     private static final float[] LINEAR = new float[256];
     static {
@@ -18,9 +23,18 @@ public final class VisibleFaceMeter {
     private final int[] rows = new int[N], faces = new int[N], materials = new int[N];
     private final int[] oldRows = new int[N];
     private final Band[] bands = new Band[N], oldBands = new Band[N];
+    private final SurfaceColor surfaceColor;
     private int count, oldCount;
     private long generation;
     private boolean coherent;
+
+    public VisibleFaceMeter() {
+        this((x, y, z, material) -> material);
+    }
+
+    public VisibleFaceMeter(SurfaceColor surfaceColor) {
+        this.surfaceColor = surfaceColor;
+    }
 
     public void revoke(long revision) {
         generation = revision;
@@ -55,7 +69,7 @@ public final class VisibleFaceMeter {
         for (int i = 0; i < count; i++) if (rows[i] == row && faces[i] == face) return;
         rows[count] = row;
         faces[count] = face;
-        materials[count] = material;
+        materials[count] = surfaceColor.rgb(ray.x, ray.y, ray.z, material);
         for (int i = 0; i < oldCount; i++) {
             if (oldRows[i] == row && oldBands[i] != null) {
                 bands[count] = oldBands[i];

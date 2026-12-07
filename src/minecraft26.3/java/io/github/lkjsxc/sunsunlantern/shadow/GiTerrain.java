@@ -123,7 +123,11 @@ public final class GiTerrain extends RenderPipeline {
     private static boolean complete, prepared;
     private static CelestialGiKey celestialKey = new CelestialGiKey();
     private static int sourceTime = -1, sourceRain, sourceThunder;
-    private static final VisibleFaceMeter METER = new VisibleFaceMeter();
+    private static final BlockPos.MutableBlockPos METER_BLOCK = new BlockPos.MutableBlockPos();
+    private static final VisibleFaceMeter METER = new VisibleFaceMeter((x, y, z, material) -> {
+        METER_BLOCK.set(x, y, z);
+        return ShadowVolume.surfaceColor(world.getBlockState(METER_BLOCK), world, METER_BLOCK);
+    });
     private static final Matrix4f CLIP_TO_WORLD = new Matrix4f();
     private static final Vector4f RAY = new Vector4f();
     private static long meterCohort;

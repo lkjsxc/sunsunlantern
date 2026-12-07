@@ -497,9 +497,13 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         return transportMaterial(material(state), state, level, pos);
     }
 
+    static int surfaceColor(BlockState state, ClientLevel level, BlockPos pos) {
+        return state.getMapColor(level, pos).calculateARGBColor(MapColor.Brightness.HIGH) & 0xffffff;
+    }
+
     private static int transportMaterial(int type, BlockState state, ClientLevel level, BlockPos pos) {
         if (type >= OPAQUE) {
-            int rgb = state.getMapColor(level, pos).calculateARGBColor(MapColor.Brightness.HIGH);
+            int rgb = surfaceColor(state, level, pos);
             int red = MAP_REFLECTANCE[(rgb >>> 16) & 255];
             int green = MAP_REFLECTANCE[(rgb >>> 8) & 255];
             int blue = MAP_REFLECTANCE[rgb & 255];

@@ -117,6 +117,24 @@ final class ViewExposureTest {
         assertEquals(0, exposure.acceptedSamples());
     }
 
+    @Test void meterUsesSurfaceColorForTheSelectedTransportFace() {
+        var meter = new VisibleFaceMeter((x, y, z, material) -> {
+            assertEquals(12, x);
+            assertEquals(8, y);
+            assertEquals(8, z);
+            assertEquals(VoxelTransport.DIFFUSE | 0xffffff, material);
+            return 0x808080;
+        });
+        var exposure = new CameraExposure();
+        meter.revoke(1);
+        select(meter, new Wall());
+        meter.accept(1, row(4, true, 1), 32, 4);
+        meter.complete(1);
+        meter.meter(1, exposure);
+        assertEquals(1, exposure.acceptedSamples());
+        assertEquals(ToneMapping.srgbToLinear(128 / 255f), exposure.meanLuminance(), 1e-8);
+    }
+
     @Test void frozenGainUsesSameStd140SlotForNearAndFar() {
         var state = new CelestialState();
         CelestialModel.evaluate(6000, 0, 0, 0, state);
