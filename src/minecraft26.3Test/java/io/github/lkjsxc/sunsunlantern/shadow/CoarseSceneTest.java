@@ -156,7 +156,7 @@ class CoarseSceneTest {
         var before = scene.snapshot();
         var field = solve(before, SUN);
         assertTrue(field.incident(0, 0, 0, 1)[0] > 0);
-        byte[] mask = new byte[40]; before.writeKnown(mask);
+        byte[] mask = new byte[40]; before.writeKnown(mask, null, null);
 
         scene.chunkChanged(null, 0, 0, true);
         assertSame(before, scene.publish());
@@ -171,10 +171,33 @@ class CoarseSceneTest {
         assertEquals(before.sourceRevision(), after.sourceRevision());
         assertEquals(before.revocationRevision(), after.revocationRevision());
         assertTrue(scene.takeRevocations().isEmpty());
-        byte[] reloaded = new byte[40]; after.writeKnown(reloaded);
+        byte[] reloaded = new byte[40]; after.writeKnown(reloaded, null, null);
         assertArrayEquals(mask, reloaded);
         assertTrue(field.dependencies().coverage().validAt(0, 0, 0));
         assertEquals(WHITE, after.cell(0, 0, 0));
+    }
+
+    @Test void archivedGeometryKeepsMeshLightingUntilItsAtlasIsReady() {
+        var original = floor(List.of());
+        var scene = scene(new CoarseScene.Image(original.data(), true, true));
+        var first = scene.snapshot();
+        byte[] mask = new byte[40];
+        assertTrue(first.knownSection(0, 0, 0));
+        first.writeKnown(mask, null, null);
+        assertEquals(0, mask[0]);
+        assertEquals(1, mask[8]);
+        first.writeKnown(mask, first, null);
+        assertEquals(1, mask[0]);
+
+        var edited = floor(List.of());
+        edited.data().cells()[256] = VoxelTransport.BLOCKER;
+        scene.set(0, 0, new CoarseScene.Image(edited.data(), true, true));
+        var refreshed = scene.publish();
+        assertFalse(refreshed.sameReceiverMask(first));
+        refreshed.writeKnown(mask, first, null);
+        assertEquals(0, mask[0]);
+        refreshed.writeKnown(mask, refreshed, first);
+        assertEquals(1, mask[0]);
     }
 
     @Test void decodedBlockEditRevokesOnlyDependentSections() {

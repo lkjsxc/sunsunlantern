@@ -410,6 +410,8 @@ final class CoarseScene {
                 if (before.archived != next.archived) {
                     var images = columns[column].images.clone(); images[y] = next;
                     columns[column] = new Column(images, columns[column].tops);
+                    if (receiverColumn(column)) receiverMaskRevision++;
+                    changed = true;
                 }
                 return;
             }
@@ -427,7 +429,8 @@ final class CoarseScene {
         columns[column] = new Column(images, columns[column].tops);
         if (geometry) geometryRevision++;
         if (sources) sourceRevision++;
-        if (visible && ((before == null) != (next == null))) receiverMaskRevision++;
+        if (visible && (((before == null) != (next == null))
+            || (before != null && before.archived) || (next != null && next.archived))) receiverMaskRevision++;
         revision++; changed = true;
     }
 
@@ -575,14 +578,24 @@ final class CoarseScene {
             return sectionBounds.receiverColumn(sx, sz) && section(sx, sy, sz) != null;
         }
 
-        void writeKnown(byte[] target) {
+        void writeKnown(byte[] target, Snapshot current, Snapshot previous) {
             var b = sectionBounds;
             int width = b.receiverWidth(), depth = b.receiverDepth();
             if (target.length != width * b.height * depth) throw new IllegalArgumentException("wrong section mask size");
             for (int y = 0; y < b.height; y++) for (int z = 0; z < depth; z++) for (int x = 0; x < width; x++) {
                 int column = x + b.support + b.width * (z + b.support);
-                target[x + width * (z + depth * y)] = (byte) (columns[column].images[y] == null ? 0 : 1);
+                var image = columns[column].images[y];
+                int sx = b.x + b.support + x, sy = b.y + y, sz = b.z + b.support + z;
+                // Keep the mesh lighting until an atlas has solved this archive revision.
+                boolean covered = image != null && (!image.archived || containsImage(current, sx, sy, sz, image)
+                    || containsImage(previous, sx, sy, sz, image));
+                target[x + width * (z + depth * y)] = (byte) (covered ? 1 : 0);
             }
+        }
+        private static boolean containsImage(Snapshot snapshot, int sx, int sy, int sz, Image image) {
+            if (snapshot == null) return false;
+            var captured = snapshot.section(sx, sy, sz);
+            return captured != null && captured.data == image.data;
         }
         @Override public List<CoarseField.Bounds> receiverRegions() {
             var result = regions;
