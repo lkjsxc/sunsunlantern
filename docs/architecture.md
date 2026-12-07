@@ -568,7 +568,10 @@ retried every frame. This is the explicit unsupported-resource exception. Only
 sections with no captured voxel data use the explicit mesh skylight/block-light
 fallback. Column load/unload events change residency, not captured geometry. Immutable
 images survive within the capture overlap; reloads refresh height metadata and
-compare voxel and source contents before advancing revisions. A genuine edit or
+compare voxel and source contents before advancing revisions. A first capture
+extends the next solve while the pinned worker continues to publication. If an
+older pinned or displayed snapshot already knows that section, the returning
+capture is checked against its geometry and sources. A genuine edit or
 changed recapture revokes receiver sections that depended on it. The coarse
 solver records original voxel reads, sky-height columns, source neighborhoods and
 donor links, then extends affected sections through the quality's Jacobi sweep

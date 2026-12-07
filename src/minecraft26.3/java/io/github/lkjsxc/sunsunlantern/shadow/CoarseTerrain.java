@@ -77,7 +77,7 @@ public final class CoarseTerrain {
     private static long viewGeneration;
     private static Source requestedSource, pendingSource;
     private static Quality requestedQuality;
-    private static CoarseScene.Snapshot captured, knownSnapshot;
+    private static CoarseScene.Snapshot captured, knownSnapshot, pendingCapture;
     private static Work work;
     private static CompletableFuture<Step> pending;
     private static Step waiting;
@@ -208,7 +208,9 @@ public final class CoarseTerrain {
     private static void capture(ClientLevel level, ShadowVolume volume, BlockPos block, List<HeldLight> held) {
         var before = captured;
         captured = CAPTURE.update(level, volume, block,
-            Minecraft.getInstance().options.getEffectiveRenderDistance(), held);
+            Minecraft.getInstance().options.getEffectiveRenderDistance(), held,
+            current == null ? null : current.work.scene, previous == null ? null : previous.work.scene,
+            work == null ? null : work.scene, pendingCapture);
         var dirty = CAPTURE.takeRevocations();
         if (before != null) dirty.addAll(CoarseDependencies.heldRemoval(before.heldLights(), captured.heldLights(),
             current == null ? List.of() : current.work.scene.heldLights(),
@@ -249,7 +251,7 @@ public final class CoarseTerrain {
         // A pre-edit worker/upload may finish, but cannot publish in this epoch.
         epoch++;
         if (uploading != null) { uploading.close(); uploading = null; }
-        waiting = null; work = null; observed = null;
+        waiting = null; work = null; observed = null; pendingCapture = null;
     }
     private static void revoke(DirtyRegions dirty) {
         if (dirty.isEmpty()) return;
@@ -292,7 +294,7 @@ public final class CoarseTerrain {
                 LanternClient.LOGGER.error("Coarse diffuse transport failed", failure);
                 work = null;
             }
-            pending = null; pendingSource = null;
+            pending = null; pendingSource = null; pendingCapture = null;
         }
         if (uploading == null && waiting != null && previous == null) {
             try { uploading = new Atlas(waiting.atlas, waiting.work, waiting.snapshot); }
@@ -419,6 +421,7 @@ public final class CoarseTerrain {
         final Quality quality = requestedQuality;
         final long revision = epoch, key = continuing ? prior.sequence : ++sequence;
         pendingSource = continuing ? prior.source : source;
+        pendingCapture = continuing ? null : target;
         pending = CompletableFuture.supplyAsync(() -> {
             long start = System.nanoTime();
             Work next = prior;

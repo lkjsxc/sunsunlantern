@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
+import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
@@ -38,6 +39,40 @@ class CoarseSceneTest {
         }
         field.snapshot();
         return field;
+    }
+
+    @Test void firstSeenOccludersKeepThePinnedSolveAliveThroughAtlasCompletion() {
+        var image = floor(List.of());
+        var scene = scene(image);
+        var pinned = scene.snapshot().prepare();
+        var field = new CoarseField(pinned, pinned.bounds(), SUN, Quality.FAST);
+        CoarseAtlas.Builder builder = null;
+
+        for (int tick = 0; tick < 18; tick++) {
+            int x = 2 + tick % 6, y = 1 + tick / 6;
+            scene.set(x, y, image, pinned);
+            var latest = scene.publish();
+            assertTrue(latest.geometryRevision() > pinned.geometryRevision());
+            assertEquals(pinned.revocationRevision(), latest.revocationRevision());
+            assertTrue(scene.takeRevocations().isEmpty());
+            assertTrue(latest.knownSection(x, y, 0));
+            assertFalse(pinned.knownSection(x, y, 0));
+
+            // A zero time budget advances exactly one bounded work unit.
+            for (int step = 0; step < 2048 && !field.complete(); step++) field.advance(0);
+            if (!field.complete()) continue;
+            if (builder == null) builder = new CoarseAtlas.Builder(field.snapshot(), pinned, field.faceCount());
+            for (int step = 0; step < 256 && !builder.complete(); step++) builder.advance(0);
+            if (builder.complete()) {
+                assertTrue(tick > 0);
+                var atlas = builder.result();
+                int receiver = atlas.slot(0, 0, 0, 1);
+                assertTrue(receiver >= 0);
+                assertEquals(1, atlas.component(receiver, 1, 0));
+                return;
+            }
+        }
+        fail("the pinned solve and atlas must finish while new sections are arriving");
     }
 
     @Test void unchangedUnloadReloadKeepsRevisionsSnapshotAndCoverage() {
@@ -95,7 +130,32 @@ class CoarseSceneTest {
         coverage.revoke(scene.takeRevocations());
         assertFalse(coverage.valid(0, 0, 0)); assertTrue(coverage.valid(8, 0, 0));
         assertFalse(after.openSky(0, 1, 0));
-        assertEquals(0, solve(after, SUN).incident(0, 0, 0, 1)[0]);
+        var shaded = solve(after, SUN);
+        assertEquals(0, shaded.incident(0, 0, 0, 1)[0]);
+
+        var shadedCoverage = shaded.dependencies().coverage();
+        scene.blockEdited(new BlockPos(0, 2, 0),
+            new GiScene.Edit(WHITE, VoxelTransport.AIR, true, false, null, null), 0);
+        shadedCoverage.revoke(scene.takeRevocations());
+        assertFalse(shadedCoverage.valid(0, 0, 0));
+        assertTrue(shadedCoverage.valid(8, 0, 0));
+        assertEquals(1, solve(scene.publish(), SUN).incident(0, 0, 0, 1)[0]);
+    }
+
+    @Test void removedTorchRevokesCapturedLightWithUnchangedVoxelMaterial() {
+        var torch = new Source(0, 2, 0, 128, 128, 128, 15, 0, true, Support.NONE, false, Spill.NONE);
+        var scene = scene(floor(List.of(torch)));
+        var night = new Sun(0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0);
+        var lit = solve(scene.snapshot(), night);
+        assertTrue(lit.incident(0, 0, 0, 1)[0] > 0);
+
+        scene.blockEdited(new BlockPos(0, 2, 0),
+            new GiScene.Edit(VoxelTransport.AIR, VoxelTransport.AIR, false, false, torch, null), 0);
+        var coverage = lit.dependencies().coverage();
+        coverage.revoke(scene.takeRevocations());
+        assertFalse(coverage.valid(0, 0, 0));
+        assertTrue(coverage.valid(8, 0, 0));
+        assertEquals(0, solve(scene.publish(), night).incident(0, 0, 0, 1)[0]);
     }
 
     @Test void reloadDetectsChangedHeightAndRemovedSourceWithoutChunkLoss() {
@@ -126,6 +186,29 @@ class CoarseSceneTest {
         assertTrue(shifted.knownSection(0, 0, 0)); assertTrue(shifted.knownSection(8, 0, 0));
         assertEquals(before.cell(0, 0, 0), shifted.cell(0, 0, 0));
         assertTrue(scene.takeRevocations().isEmpty());
+    }
+
+    @Test void recenteredColumnWithOlderEndpointEvidenceStillRevokesChangedCapture() {
+        var torch = new Source(0, 2, 0, 128, 128, 128, 15, 0, true, Support.NONE, false, Spill.NONE);
+        var original = floor(List.of(torch));
+        var scene = scene(original);
+        var retained = scene.snapshot();
+        var coverage = solve(retained, SUN).dependencies().coverage();
+        var shifted = new CoarseScene.Bounds(1, 0, 0, 10, 4, 1);
+        var initial = new CoarseScene.Bounds(0, 0, 0, 10, 4, 1);
+
+        scene.move(shifted, 0);
+        scene.move(initial, 0);
+        scene.set(0, 0, floor(List.of(torch)), retained);
+        assertTrue(scene.takeRevocations().isEmpty());
+
+        scene.move(shifted, 0);
+        scene.move(initial, 0);
+        scene.set(0, 0, floor(List.of()), retained);
+        coverage.revoke(scene.takeRevocations());
+        assertFalse(coverage.valid(0, 0, 0));
+        assertTrue(coverage.valid(8, 0, 0));
+        assertEquals(0, scene.publish().emission(0, 2, 0));
     }
     @Test void revokedPlaceholderRemainsKnownAcrossRecenterAndRecapture() {
         var scene = scene(floor(List.of()));

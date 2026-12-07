@@ -81,7 +81,7 @@ final class CoarseScene {
     }
 
     Snapshot update(ClientLevel level, ShadowVolume near, BlockPos camera, int renderDistance,
-                    List<HeldLight> held) {
+                    List<HeldLight> held, Snapshot... retained) {
         long start = System.nanoTime();
         if (world != level) { clear(); world = level; }
         int radius = Math.max(1, renderDistance), minY = level.getMinSectionY();
@@ -106,7 +106,7 @@ final class CoarseScene {
         while (System.nanoTime() < deadline) {
             if (capture != null) {
                 if (!capture.advance(level, deadline)) break;
-                set(capture.column, capture.sy, capture.finish(uniformCells));
+                set(capture.column, capture.sy, capture.finish(uniformCells), retained);
                 capture = null; copied++;
                 continue;
             }
@@ -121,7 +121,7 @@ final class CoarseScene {
             if (borrowed != null) {
                 boolean hasReceiver = false;
                 for (int cell : borrowed.cells()) if (receiver(cell)) { hasReceiver = true; break; }
-                set(column, sy, new Image(borrowed, hasReceiver));
+                set(column, sy, new Image(borrowed, hasReceiver), retained);
                 shared++;
                 continue;
             }
@@ -133,7 +133,7 @@ final class CoarseScene {
             var section = chunk.getSection(sy - level.getMinSectionY());
             if (section.hasOnlyAir()) {
                 set(column, sy, OpenAirSections.entirelyAbove(sy, tops) ? OPEN_IMAGE
-                    : new Image(new ShadowVolume.TransportSection(AIR, tops, List.of()), false));
+                    : new Image(new ShadowVolume.TransportSection(AIR, tops, List.of()), false), retained);
                 copied++;
             } else capture = new Capture(column, sx, sy, sz, section, tops);
         }
@@ -314,7 +314,7 @@ final class CoarseScene {
         if (columns[column].tops != null) { columns[column] = new Column(columns[column].images, null); changed = true; }
         scan = 0;
     }
-    void set(int column, int sy, Image next) {
+    void set(int column, int sy, Image next, Snapshot... retained) {
         int y = sy - bounds.y;
         Image before = columns[column].images[y];
         if (before == next) return;
@@ -329,13 +329,8 @@ final class CoarseScene {
             || before.data.tops() != next.data.tops();
         boolean sources = before == null ? next != null && !next.data.sources().isEmpty()
             : next == null ? !before.data.sources().isEmpty() : !before.data.sources().equals(next.data.sources());
-        if (before != null || next != null && occluders(next)) {
-            int sx = bounds.x + column % bounds.width, sz = bounds.z + column / bounds.width;
-            revocations.section(sx, sy, sz);
-            if (before != null && (next == null || before.data.tops() != next.data.tops()))
-                revocations.column(sx, sz);
-            revocationRevision++;
-        }
+        noteRevocation(bounds.x + column % bounds.width, sy, bounds.z + column / bounds.width,
+            before, next, retained);
         var images = columns[column].images.clone(); images[y] = next;
         columns[column] = new Column(images, columns[column].tops);
         if (geometry) geometryRevision++;
@@ -343,10 +338,28 @@ final class CoarseScene {
         revision++; changed = true;
     }
 
-    private static boolean occluders(Image image) {
-        if (image.data.cells() == AIR) return false;
-        for (int cell : image.data.cells()) if (cell != VoxelTransport.AIR) return true;
-        return false;
+    private void noteRevocation(int sx, int sy, int sz, Image before, Image next, Snapshot[] retained) {
+        boolean sectionChanged = before != null;
+        boolean heightsChanged = sectionChanged && (next == null || before.data.tops() != next.data.tops());
+        if (before == null && next != null) {
+            // Discovery extends the next solve without retiring the pinned one.
+            // A recenter can drop local capture while an older solve still knows
+            // this coordinate, so compare its evidence when the section returns.
+            for (var snapshot : retained) {
+                if (snapshot == null) continue;
+                var prior = snapshot.section(sx, sy, sz);
+                if (prior == null || prior.data == REVOKED_IMAGE.data) continue;
+                var compared = next.data.reuseGeometry(prior.data);
+                sectionChanged |= compared != prior.data || next.receivers != prior.receivers;
+                heightsChanged = compared.tops() != prior.data.tops();
+                if (heightsChanged) break;
+            }
+        }
+        if (sectionChanged) {
+            revocations.section(sx, sy, sz);
+            if (heightsChanged) revocations.column(sx, sz);
+            revocationRevision++;
+        }
     }
 
     /** Partial captures stay private until all 4096 voxels have been read. */
