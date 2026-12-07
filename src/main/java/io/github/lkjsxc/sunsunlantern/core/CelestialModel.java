@@ -95,10 +95,10 @@ public final class CelestialModel {
         // The terrain field admits this sky only through sampled open directions.
         // Both inputs also illuminate donors for the following diffuse sweeps.
         float highDay = day * day;
-        float night = 1 - smooth(y, -0.24, -0.10);
+        o.terrainNightWeight = 1 - smooth(y, -0.24, -0.10);
         o.terrainSunPower = o.sunPower * mix(1, DAYLIGHT_BEAM, highDay);
         o.terrainSkyPower = o.skyPower + (DAYLIGHT_SKY - ATMOSPHERE_DAYLIGHT_SKY) * highDay * skyWeather
-            + NIGHT_SKY_FILL * night * skyWeather;
+            + NIGHT_SKY_FILL * o.terrainNightWeight * skyWeather;
         // The diffuse field integrates the whole sky hemisphere. Golden-hour
         // horizon scatter must warm even surfaces whose sun ray is blocked.
         o.skyRed = mix(mix(0.32f, 0.65f, day), 0.98f, dusk);

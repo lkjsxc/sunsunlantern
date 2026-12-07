@@ -74,7 +74,14 @@ abstract class WaterShaderSourceMixin {
                             vec3 displayed = lanternDisplay(radiance, GiBeam.w);
                             if (useMesh) {
                                 bool meshLit = any(greaterThan(lanternBlockSky, vec2(0.0)));
-                                displayed = mix(meshLit ? color.rgb : vec3(0.0), displayed, coverage);
+                                vec3 mesh = meshLit ? color.rgb : vec3(0.0);
+                                float nightWeight = lanternMeshNightWeight(lanternBlockSky);
+                                if (nightWeight > 0.0) {
+                                    vec3 night = lanternMeshNight(lanternAlbedo.rgb * localTint,
+                                        coarseNormal, lanternBlockSky.y);
+                                    mesh = mix(mesh, lanternDisplay(night, GiBeam.w), nightWeight);
+                                }
+                                displayed = mix(mesh, displayed, coverage);
                             }
                             vec4 mapped = vec4(displayed, color.a);
                             // A completely unlit surface in a sky-occluded room must not

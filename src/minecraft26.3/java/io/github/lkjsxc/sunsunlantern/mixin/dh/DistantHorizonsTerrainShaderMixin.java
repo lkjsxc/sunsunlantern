@@ -24,8 +24,9 @@ abstract class DistantHorizonsTerrainShaderMixin {
         if (opaque) {
             if (!vertex) {
                 String tile = "clamp(fragColor.rgb * (tile.rgb * 2.0), 0.0, 1.0)";
+                String tiled = "fragColor.rgb = mix(fragColor.rgb, clampedColor, tile.a);";
                 String noise = "if (uNoiseEnabled";
-                if (!source.contains(tile) || !source.contains(noise)
+                if (!source.contains(tile) || !source.contains(tiled) || !source.contains(noise)
                     || !source.contains("fragColor = vertexColor;")) return;
                 callback.setReturnValue(source.replace("void main()", """
                     layout(location = 7) in vec3 lanternCoarseAlbedo;
@@ -44,12 +45,22 @@ abstract class DistantHorizonsTerrainShaderMixin {
                             lanternCoarsePosition, CoarseMasks.z, lanternUseMesh);
                         if (lanternUseMesh && any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) {
                             fragColor.rgb = vertexColor.rgb;
+                        }
+                        float lanternNightWeight = lanternUseMesh ? lanternMeshNightWeight(lanternCoarseBlockSky) : 0.0;
+                        vec3 lanternNightMesh = vec3(0.0);
+                        if (lanternNightWeight > 0.0) {
+                            lanternNightMesh = lanternMeshNight(lanternCoarseAlbedo, dhNormal(vNormalIndex),
+                                lanternCoarseBlockSky.y);
                         }""")
                     .replace("if (vTextureTileId != 0u)", "if (CoarseMasks.z <= 1 && vTextureTileId != 0u)")
                     .replace(tile, "lanternUseMesh ? " + tile + " : fragColor.rgb * (tile.rgb * 2.0)")
+                    .replace(tiled, tiled + "\n        lanternNightMesh *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);")
                     .replace(noise, """
                         if (CoarseMasks.z == 0 && !lanternUseMesh) fragColor.rgb = lanternDisplay(fragColor.rgb, CoarseBeam.w);
                         else if (CoarseMasks.z >= 1 && CoarseMasks.z <= 4) fragColor.rgb = giToDisplay(fragColor.rgb);
+                        if (lanternNightWeight > 0.0) {
+                            fragColor.rgb = mix(fragColor.rgb, lanternDisplay(lanternNightMesh, CoarseBeam.w), lanternNightWeight);
+                        }
                         if (CoarseMasks.z == 0 && uNoiseEnabled"""));
             } else if (source.contains("vertexColor *= vColor;") && source.contains("uint lights = meta & 0xFFu;")) {
                 // LodQuadBuilder.putVertex packs sky | (block << 4). The two names

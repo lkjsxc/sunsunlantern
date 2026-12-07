@@ -90,7 +90,9 @@ class FarOpticsTest {
         assertTrue(near.contains("lanternDisplay(radiance, GiBeam.w)"));
         assertTrue(far.contains("fragColor.rgb = CoarseMasks.z == 6 ? vec3(0.0) : lanternCoarseValue("));
         assertTrue(far.contains("lanternCoarsePosition, CoarseMasks.z, lanternUseMesh)"));
-        assertTrue(near.contains("mix(meshLit ? color.rgb : vec3(0.0), displayed, coverage)"));
+        assertTrue(near.contains("displayed = mix(mesh, displayed, coverage)"));
+        assertTrue(near.contains("if (useMesh) {") && near.contains("lanternMeshNightWeight(lanternBlockSky)"));
+        assertTrue(far.contains("lanternUseMesh ? lanternMeshNightWeight(lanternCoarseBlockSky) : 0.0"));
         assertTrue(far.contains("!lanternUseMesh) fragColor.rgb = lanternDisplay(fragColor.rgb, CoarseBeam.w)"));
         String defines = source("java/io/github/lkjsxc/sunsunlantern/shadow/DiffuseShaderDefines.java");
         assertTrue(defines.contains("FarOptics.EDGE_BLOCKS"));

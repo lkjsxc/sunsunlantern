@@ -83,6 +83,7 @@ final class CelestialTransportTest {
         assertTrue(source.power() > noon.primaryPower());
         assertTrue(source.skyPower() > noon.skyPower());
         assertEquals(0.54f, source.skyPower(), 1e-6f);
+        assertEquals(0, noon.terrainNightWeight());
 
         VoxelTransport.Scene roof = new VoxelTransport.Scene() {
             public int cell(int x, int y, int z) { return y == 1 ? VoxelTransport.BLOCKER : VoxelTransport.AIR; }
@@ -103,6 +104,8 @@ final class CelestialTransportTest {
         var full = CelestialModel.evaluate(18000, 0, 0, 0);
         var newMoon = CelestialModel.evaluate(114000, 0, 0, 0);
         var storm = CelestialModel.evaluate(114000, 0, 1, 1);
+        assertEquals(1, full.terrainNightWeight());
+        assertEquals(1, newMoon.terrainNightWeight());
         assertTrue(full.transport().power() > 0);
         assertEquals(0, newMoon.transport().power());
         assertTrue(newMoon.transport().skyPower() > newMoon.skyPower());

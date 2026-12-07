@@ -14,7 +14,7 @@ public final class CelestialState {
     int phaseIndex;
     float rain, thunder, daylight, sunPower, sunRed, sunGreen, sunBlue, moonPower;
     float skyPower, skyRed, skyGreen, skyBlue;
-    float terrainSunPower, terrainSkyPower;
+    float terrainSunPower, terrainSkyPower, terrainNightWeight;
     float zenithRed, zenithGreen, zenithBlue, horizonRed, horizonGreen, horizonBlue;
     Body body = Body.SUN;
 
@@ -36,6 +36,7 @@ public final class CelestialState {
     public float rain() { return rain; }
     public float thunder() { return thunder; }
     public float daylight() { return daylight; }
+    public float terrainNightWeight() { return terrainNightWeight; }
     public float sunPower() { return sunPower; }
     public float sunRed() { return sunRed; }
     public float sunGreen() { return sunGreen; }

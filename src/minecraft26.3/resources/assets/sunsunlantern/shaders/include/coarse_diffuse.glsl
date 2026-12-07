@@ -16,6 +16,7 @@ layout(std140) uniform LanternCoarse {
     vec4 CoarseBeam;
     vec4 CoarseSkyLight;
     ivec4 CoarseSourceEdits; // current and previous byte offsets and hash masks
+    vec4 CoarseMesh; // twilight weight for the coarse mesh fallback
 };
 uniform isampler2D LanternCoarseKeys;
 uniform isampler2D LanternCoarsePreviousKeys;
@@ -180,6 +181,25 @@ vec3 lanternCoarseInterpolate(vec4 incident, vec3 local, vec3 axis, ivec3 cell, 
     return mix(left, right, weight.x * sideU.a);
 }
 
+vec3 lanternMeshSky(vec3 reflectance, vec3 normal, float sky) {
+    float facing = 0.625 + 0.375 * normal.y;
+    return reflectance * CoarseSkyLight.rgb * (CoarseSkyLight.w * sky * sky * facing);
+}
+
+float lanternMeshNightWeight(vec2 blockSky) {
+    // Keep native block lighting where an uncaptured mesh supplies it.
+    return CoarseMesh.x * (1.0 - smoothstep(0.0, 4.0 / 15.0, blockSky.x));
+}
+
+vec3 lanternMeshNight(vec3 albedo, vec3 normal, float meshSky) {
+    float sky = clamp(meshSky, 0.0, 1.0);
+    // Approximate the high moon only for fully open, upward-facing mesh.
+    float overhead = smoothstep(0.5, 0.8, CoarsePrimary.y) * max(0.0, normal.y);
+    float beam = CoarsePrimary.w * max(0.0, CoarsePrimary.y) * overhead * smoothstep(13.0 / 15.0, 1.0, sky);
+    vec3 reflectance = giToLinear(albedo);
+    return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
+}
+
 // Normal terrain and DH both sample the same world-space completed faces.
 // Position is camera relative; integer eye coordinates are added after floor.
 vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, int mode, out bool useMesh) {
@@ -214,8 +234,7 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, float meshSky, vec3 position, 
             // Sparse sky rays can miss a bright opening. Mesh skylight can
             // establish ambient sky, but carries neither beam nor torch light.
             float sky = clamp(meshSky, 0.0, 1.0);
-            float facing = 0.625 + 0.375 * normal.y;
-            vec3 skyFill = giToLinear(albedo) * CoarseSkyLight.rgb * (CoarseSkyLight.w * sky * sky * facing);
+            vec3 skyFill = lanternMeshSky(giToLinear(albedo), normal, sky);
             return max(solved, skyFill);
         }
         // A darkening edit wins over a still-bright renderer mesh. This also
