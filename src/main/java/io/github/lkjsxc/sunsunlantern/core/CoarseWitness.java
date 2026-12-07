@@ -35,7 +35,7 @@ public final class CoarseWitness {
      * Incident is the full-float sum before half-float encoding; gpuIncident decodes the upload. */
     public record Light(Rgb sun, Rgb sky, Rgb emitter, Rgb firstBounce, Rgb higherBounce,
                         Rgb incident, Rgb emission, Rgb gpuIncident,
-                        double skyVisibility, double skyClass, double sunlit) {
+                        double skyVisibility, double skyClass, double sunlit, Light celestial) {
         public boolean positive() {
             return incident.r > 0 || incident.g > 0 || incident.b > 0
                 || emission.r > 0 || emission.g > 0 || emission.b > 0;
@@ -47,11 +47,11 @@ public final class CoarseWitness {
                 Rgb.mix(a.higherBounce, b.higherBounce, t), Rgb.mix(a.incident, b.incident, t),
                 Rgb.mix(a.emission, b.emission, t), Rgb.mix(a.gpuIncident, b.gpuIncident, t),
                 a.skyVisibility * (1 - t) + b.skyVisibility * t,
-                a.skyClass * (1 - t) + b.skyClass * t, a.sunlit * (1 - t) + b.sunlit * t);
+                a.skyClass * (1 - t) + b.skyClass * t, a.sunlit * (1 - t) + b.sunlit * t, null);
         }
     }
 
-    public enum State { UNKNOWN, PENDING, RETAINED, BLENDING, SOLVED }
+    public enum State { UNKNOWN, PENDING, CELESTIAL, RETAINED, BLENDING, SOLVED }
     public record Value(State state, Light light) {}
 
     /** Matches shader completion selection. In particular, solved black is never a missing value. */
@@ -119,9 +119,22 @@ public final class CoarseWitness {
                                 primary.g() + first.g() + higher.g(), primary.b() + first.b() + higher.b());
                             var encoded = new Rgb(atlas.component(slot, 0, 0),
                                 atlas.component(slot, 0, 1), atlas.component(slot, 0, 2));
+                            var celestialPrimary = member.celestialPrimary();
+                            var celestialFirst = group.celestialFirst();
+                            var celestialHigher = group.celestialHigher();
+                            var celestialIncident = new Rgb(
+                                celestialPrimary.r() + celestialFirst.r() + celestialHigher.r(),
+                                celestialPrimary.g() + celestialFirst.g() + celestialHigher.g(),
+                                celestialPrimary.b() + celestialFirst.b() + celestialHigher.b());
+                            var celestialEncoded = new Rgb(atlas.component(slot, 1, 3),
+                                atlas.component(slot, 2, 3), atlas.component(slot, 3, 3));
+                            var black = new Rgb(0, 0, 0);
+                            var celestial = new Light(direct, diffuse, black, Rgb.of(celestialFirst),
+                                Rgb.of(celestialHigher), celestialIncident, black, celestialEncoded,
+                                member.skyVisibility(), member.skyClass(), member.sunlit() ? 1 : 0, null);
                             light = new Light(direct, diffuse, residual, Rgb.of(first), Rgb.of(higher),
                                 total, Rgb.of(member.emitted()), encoded, member.skyVisibility(),
-                                member.skyClass(), member.sunlit() ? 1 : 0);
+                                member.skyClass(), member.sunlit() ? 1 : 0, celestial);
                         }
                         values[index] = light;
                     }

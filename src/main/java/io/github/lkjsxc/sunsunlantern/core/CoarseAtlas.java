@@ -14,7 +14,12 @@ public final class CoarseAtlas {
     private static final int FACE_MASK = 7, EMISSIVE = 8;
     public record Face(int x, int y, int z, int normal, float[] primary,
                        float[] first, float[] higher, float sky, boolean sunlit,
-                       int emission, boolean inset) {}
+                       int emission, boolean inset, float[] celestial) {
+        public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
+                    float sky, boolean sunlit, int emission, boolean inset) {
+            this(x, y, z, normal, primary, first, higher, sky, sunlit, emission, inset, new float[3]);
+        }
+    }
     private final int[][] keys;
     private final short[][] light;
     private final int mask, faces, probes;
@@ -68,11 +73,17 @@ public final class CoarseAtlas {
                     var m = members.next();
                     return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
                         m.skyClass(), m.sunlit(), m.emission(),
-                        scene.cell(m.x(), m.y(), m.z()) == VoxelTransport.INSET_TOP);
+                        scene.cell(m.x(), m.y(), m.z()) == VoxelTransport.INSET_TOP,
+                        celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher()));
                 }
             });
         }
         private static float[] rgb(VoxelTransport.Spectrum c) { return new float[]{c.r(), c.g(), c.b()}; }
+        private static float[] celestial(VoxelTransport.Spectrum primary, VoxelTransport.Spectrum first,
+                                         VoxelTransport.Spectrum higher) {
+            return new float[]{primary.r() + first.r() + higher.r(), primary.g() + first.g() + higher.g(),
+                primary.b() + first.b() + higher.b()};
+        }
         private void reset(int capacity) {
             this.capacity = capacity; row = maximum = 0;
             keys = new int[capacity / WIDTH][]; light = new short[capacity / WIDTH][];
@@ -118,7 +129,8 @@ public final class CoarseAtlas {
                     * VoxelTransport.emitterTint(face.emission >>> 4, c));
             }
             values[to + 3] = Float.floatToFloat16((face.sunlit ? 3 : 1) + face.sky);
-            values[to + 7] = Float.floatToFloat16(1);
+            // The three diagnostic alpha channels hold the source-independent sum.
+            for (int c = 0; c < 3; c++) values[to + 7 + 4 * c] = Float.floatToFloat16(face.celestial[c]);
             if (face.inset) values[to + 19] = Float.floatToFloat16(1);
         }
         public boolean complete() { return result != null; }

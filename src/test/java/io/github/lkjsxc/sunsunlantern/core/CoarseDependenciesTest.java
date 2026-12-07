@@ -113,6 +113,44 @@ class CoarseDependenciesTest {
         }
     }
 
+    @Test void pendingSourceEditPublishesTheSameAmbientLightAsTheSourceFreeSolve() {
+        var world = new World(); world.floor(0); world.floor(128);
+        world.set(1, 1, 1, WHITE);
+        world.lights = List.of(new Emitter(.5, 2.5, .5, 2, 1, .5f));
+        var lit = solve(world, BEAM, Quality.FULL);
+        var litBuilder = new CoarseAtlas.Builder(lit.snapshot(), world, lit.faceCount());
+        while (!litBuilder.complete()) litBuilder.advance(Long.MAX_VALUE);
+        var atlas = litBuilder.result();
+        var coverage = lit.dependencies().coverage(atlas);
+        var edit = DirtyRegions.empty().sourceVoxel(0, 2, 0);
+        assertTrue(coverage.revoke(edit));
+        assertEquals(CoarseDependencies.Coverage.State.CELESTIAL, coverage.state(0, 0, 0, 1));
+        assertEquals(CoarseDependencies.Coverage.State.FULL, coverage.state(128, 0, 0, 1));
+
+        int slot = atlas.slot(0, 0, 0, 1);
+        int grid = CoarseDependencies.MASK_BYTES_PER_SECTION;
+        var mask = ByteBuffer.allocate(grid + 2 * CoarseDependencies.maskBytes(coverage));
+        CoarseDependencies.mask(new byte[]{1}, 0, 0, 0, 1, 1, 1, mask, coverage, coverage);
+        assertEquals(129, Byte.toUnsignedInt(mask.get(0)));
+        assertEquals(0, coverage.faceMaskBytes());
+        int slotBit = 1 << (slot & 7);
+        assertEquals(slotBit, mask.get(grid + (slot >> 3)) & slotBit);
+        assertEquals(slotBit, mask.get(grid + coverage.sourceMaskBytes() + (slot >> 3)) & slotBit);
+
+        world.lights = List.of();
+        var ambient = solve(world, BEAM, Quality.FULL);
+        var ambientBuilder = new CoarseAtlas.Builder(ambient.snapshot(), world, ambient.faceCount());
+        while (!ambientBuilder.complete()) ambientBuilder.advance(Long.MAX_VALUE);
+        var reference = ambientBuilder.result();
+        int referenceSlot = reference.slot(0, 0, 0, 1);
+        assertTrue(atlas.component(slot, 0, 0) > reference.component(referenceSlot, 0, 0));
+        for (int channel = 0; channel < 3; channel++)
+            assertEquals(reference.component(referenceSlot, 0, channel), atlas.component(slot, channel + 1, 3));
+
+        coverage.revoke(DirtyRegions.empty().block(0, 0, 0));
+        assertEquals(CoarseDependencies.Coverage.State.MISSING, coverage.state(0, 0, 0, 1));
+    }
+
     @Test void donorInfluenceUsesSynchronousBoundedReverseEdges() {
         var reads = new CoarseDependencies(new World());
         reads.receiver(0, 0, 0); reads.cell(1000, 0, 0);

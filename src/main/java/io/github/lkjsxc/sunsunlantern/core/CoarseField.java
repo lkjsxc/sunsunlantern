@@ -76,7 +76,7 @@ public final class CoarseField {
     }
 
     /** Primary combines the member's sky sample with exact sun and emitter visibility. */
-    public record Member(int x, int y, int z, int normal, int lane, Spectrum primary,
+    public record Member(int x, int y, int z, int normal, int lane, Spectrum primary, Spectrum celestialPrimary,
                          float skyVisibility, float skyClass, boolean sunlit, int emission) {
         public Spectrum emitted() { return CoarseField.emitted(emission); }
     }
@@ -84,7 +84,7 @@ public final class CoarseField {
     public record Sample(int anchorX, int anchorY, int anchorZ, int normal, int mask,
                          int representativeX, int representativeY, int representativeZ,
                          Spectrum primary, float skyVisibility, float skyClass, boolean sunlit,
-                         Spectrum firstBounce, Spectrum higherBounce, int emission,
+                         Spectrum firstBounce, Spectrum higherBounce, Spectrum celestialFirst, Spectrum celestialHigher, int emission,
                          List<Member> members) {
         public Sample { members = List.copyOf(members); }
         public Spectrum emitted() { return CoarseField.emitted(emission); }
@@ -113,7 +113,7 @@ public final class CoarseField {
     private static final class MemberState {
         final int id, x, y, z, normal, lane;
         final boolean openSky;
-        final float[] primary = new float[3];
+        final float[] primary = new float[6];
         int group, emission;
         float skyVisibility, skyClass;
         boolean sunlit;
@@ -141,7 +141,7 @@ public final class CoarseField {
         final MemberState representative;
         final double[][] directions;
         final int[] hits, materials;
-        final float[] indirect;
+        final float[] indirect, celestial;
 
         Group(Patch patch, int mask, double[][] directions, int sweeps) {
             this.patch = patch;
@@ -152,6 +152,7 @@ public final class CoarseField {
             Arrays.fill(hits, -1);
             materials = new int[directions.length];
             indirect = new float[3 * sweeps];
+            celestial = new float[3 * sweeps];
         }
     }
 
@@ -182,7 +183,7 @@ public final class CoarseField {
     private int remainingSkyLanes;
     private double[][] linkDirections;
     private int primaryCursor, bounceCursor, sweep = 1;
-    private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete;
+    private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight;
     private long visibilityRays, knownCells, unknownCells;
     private Snapshot snapshot;
     private List<Sample> snapshotSamples;
@@ -225,6 +226,7 @@ public final class CoarseField {
         held = VoxelTransport.snapshotHeldLights(scene);
         snapshot = null; snapshotSamples = null; snapshotCursor = 0;
         primaryCursor = bounceCursor = 0;
+        hasEmitterLight = false;
         primaryStarted = false;
         sweep = 1;
         if (topologyComplete) phase = members.isEmpty() ? Phase.COMPLETE : Phase.PRIMARY;
@@ -420,10 +422,13 @@ public final class CoarseField {
                 VoxelTransport.point(member.y, VoxelTransport.DY[member.normal]),
                 VoxelTransport.point(member.z, VoxelTransport.DZ[member.normal]),
                 member.normal, member.skyVisibility, held);
+            ray.primary.write(member.primary, 3);
             primaryStarted = true;
         } else if (!ray.primary.complete()) ray.primary.step(scene, ray);
         if (!ray.primary.complete()) return;
         ray.primary.write(member.primary, 0);
+        hasEmitterLight |= member.primary[0] != member.primary[3]
+            || member.primary[1] != member.primary[4] || member.primary[2] != member.primary[5];
         member.sunlit = ray.primary.sunlit();
         member.emission = scene.emission(member.x, member.y, member.z);
         primaryStarted = false;
@@ -432,8 +437,13 @@ public final class CoarseField {
 
     private void bounceStep() {
         Group group = groups.get(bounceCursor);
-        if (sweep == 1) firstBounce(group);
-        else higherBounce(group);
+        if (sweep == 1) {
+            firstBounce(group, group.indirect, 0);
+            if (hasEmitterLight) firstBounce(group, group.celestial, 3);
+        } else {
+            higherBounce(group, group.indirect, false);
+            if (hasEmitterLight) higherBounce(group, group.celestial, true);
+        }
         if (++bounceCursor == groups.size()) {
             bounceCursor = 0;
             if (++sweep > quality.finalSweep()) phase = Phase.COMPLETE;
@@ -441,42 +451,40 @@ public final class CoarseField {
     }
 
     // Preserve the near solver's exact first bounce for the representative.
-    private void firstBounce(Group group) {
+    private void firstBounce(Group group, float[] target, int offset) {
         float red = 0, green = 0, blue = 0;
         for (int i = 0; i < group.hits.length; i++) {
             int hit = group.hits[i];
             if (hit < 0) continue;
             float[] primary = members.get(hit).primary;
             int material = group.materials[i];
-            red += VoxelTransport.albedo(material, 0) * primary[0];
-            green += VoxelTransport.albedo(material, 1) * primary[1];
-            blue += VoxelTransport.albedo(material, 2) * primary[2];
+            red += VoxelTransport.albedo(material, 0) * primary[offset];
+            green += VoxelTransport.albedo(material, 1) * primary[offset + 1];
+            blue += VoxelTransport.albedo(material, 2) * primary[offset + 2];
         }
-        group.indirect[0] = red / group.hits.length;
-        group.indirect[1] = green / group.hits.length;
-        group.indirect[2] = blue / group.hits.length;
+        target[0] = red / group.hits.length;
+        target[1] = green / group.hits.length;
+        target[2] = blue / group.hits.length;
     }
 
-    private void higherBounce(Group group) {
+    private void higherBounce(Group group, float[] target, boolean celestial) {
         double red = 0, green = 0, blue = 0;
-        int from = (sweep - 2) * 3;
+        int from = (sweep - 2) * 3, offset = celestial ? 3 : 0;
         for (int i = 0; i < group.hits.length; i++) {
             int hit = group.hits[i];
             if (hit < 0) continue;
             MemberState donor = members.get(hit);
             Group donorGroup = groups.get(donor.group);
+            float[] indirect = celestial ? donorGroup.celestial : donorGroup.indirect;
             int material = group.materials[i];
-            red += VoxelTransport.albedo(material, 0)
-                * ((double) donor.primary[0] + donorGroup.indirect[from]);
-            green += VoxelTransport.albedo(material, 1)
-                * ((double) donor.primary[1] + donorGroup.indirect[from + 1]);
-            blue += VoxelTransport.albedo(material, 2)
-                * ((double) donor.primary[2] + donorGroup.indirect[from + 2]);
+            red += VoxelTransport.albedo(material, 0) * ((double) donor.primary[offset] + indirect[from]);
+            green += VoxelTransport.albedo(material, 1) * ((double) donor.primary[offset + 1] + indirect[from + 1]);
+            blue += VoxelTransport.albedo(material, 2) * ((double) donor.primary[offset + 2] + indirect[from + 2]);
         }
         int to = (sweep - 1) * 3;
-        group.indirect[to] = (float) (red / group.hits.length);
-        group.indirect[to + 1] = (float) (green / group.hits.length);
-        group.indirect[to + 2] = (float) (blue / group.hits.length);
+        target[to] = (float) (red / group.hits.length);
+        target[to + 1] = (float) (green / group.hits.length);
+        target[to + 2] = (float) (blue / group.hits.length);
     }
 
     private MemberState find(int x, int y, int z, int normal) {
@@ -540,7 +548,7 @@ public final class CoarseField {
                 if ((group.mask & (1 << lane)) == 0) continue;
                 MemberState member = group.patch.members[lane];
                 values.add(new Member(member.x, member.y, member.z, member.normal, member.lane,
-                    spectrum(member.primary, 0), member.skyVisibility, member.skyClass,
+                    spectrum(member.primary, 0), spectrum(member.primary, 3), member.skyVisibility, member.skyClass,
                     member.sunlit, member.emission));
             }
             var representative = group.representative;
@@ -551,14 +559,14 @@ public final class CoarseField {
                 dependencyFaces[index] = CoarseDependencies.Topology.groupFaces(group.patch.key, group.mask);
             }
             Key key = group.patch.key;
-            Spectrum higher = new Spectrum(Math.max(0, group.indirect[finalOrder] - group.indirect[0]),
-                Math.max(0, group.indirect[finalOrder + 1] - group.indirect[1]),
-                Math.max(0, group.indirect[finalOrder + 2] - group.indirect[2]));
+            Spectrum first = spectrum(group.indirect, 0), higher = higher(group.indirect, finalOrder);
+            Spectrum celestialFirst = hasEmitterLight ? spectrum(group.celestial, 0) : first;
+            Spectrum celestialHigher = hasEmitterLight ? higher(group.celestial, finalOrder) : higher;
             recordLossProof(group, finalOrder, snapshotCursor - 1);
             snapshotSamples.add(new Sample(key.x, key.y, key.z, key.normal, group.mask,
                 representative.x, representative.y, representative.z, spectrum(representative.primary, 0),
                 representative.skyVisibility, representative.skyClass, representative.sunlit,
-                spectrum(group.indirect, 0), higher, representative.emission, values));
+                first, higher, celestialFirst, celestialHigher, representative.emission, values));
             if (clock.getAsLong() - start >= budgetNs) return false;
         }
         snapshot = new Snapshot(bounds, sun, quality, snapshotSamples, knownCells, unknownCells);
@@ -573,6 +581,12 @@ public final class CoarseField {
         dependencyProof = null;
         snapshotSamples = null;
         return true;
+    }
+
+    private static Spectrum higher(float[] indirect, int finalOrder) {
+        return new Spectrum(Math.max(0, indirect[finalOrder] - indirect[0]),
+            Math.max(0, indirect[finalOrder + 1] - indirect[1]),
+            Math.max(0, indirect[finalOrder + 2] - indirect[2]));
     }
 
     private void recordDonorGroups(Group group, int index) {
@@ -662,11 +676,11 @@ public final class CoarseField {
 
     /** Approximate retained Java storage, including arrays and sparse map entries. */
     public long approximateBytes() {
-        long bytes = 256L + 144L * patches.size() + 96L * members.size() + dependencies.approximateBytes();
+        long bytes = 256L + 144L * patches.size() + 112L * members.size() + dependencies.approximateBytes();
         if (dependencySnapshot != null) bytes += dependencySnapshot.approximateBytes();
         for (Group group : groups)
-            bytes += 112L + 8L * group.hits.length + 4L * group.indirect.length;
-        if (snapshot != null) bytes += 224L * groups.size() + 96L * members.size();
+            bytes += 128L + 8L * group.hits.length + 8L * group.indirect.length;
+        if (snapshot != null) bytes += 272L * groups.size() + 112L * members.size();
         return bytes;
     }
 }

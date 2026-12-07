@@ -549,6 +549,8 @@ public final class CoarseDependencies implements Scene {
         private final CoarseAtlas atlas;
         private final Set<Tile> revoked = new HashSet<>();
         private final Set<Tile> precise = new HashSet<>();
+        private final Set<Tile> sourceTiles = new HashSet<>();
+        private final BitSet sourceFaces = new BitSet();
         private final BitSet revokedFaces = new BitSet();
         private DirtyRegions preciseEdits = DirtyRegions.empty();
 
@@ -558,10 +560,33 @@ public final class CoarseDependencies implements Scene {
         }
 
         public boolean revoke(DirtyRegions dirty) {
+            if (dirty.sources().isEmpty()) return revokeGeometry(dirty);
+            boolean geometry = revokeGeometry(dirty.withoutSources());
+            var affected = new HashSet<Tile>();
+            var groups = dependencies.affected(dirty.sourcesOnly(), affected, false);
+            var topology = dependencies.topology;
+            var faces = new BitSet();
+            for (int group = groups.nextSetBit(0); group >= 0; group = groups.nextSetBit(group + 1)) {
+                Tile tile = topology.tiles[group];
+                if (atlas == null) affected.add(tile);
+                else if (!revoked.contains(tile)) {
+                    topology.markFaces(group, atlas, faces);
+                    precise.add(tile);
+                }
+            }
+            if (atlas == null) return sourceTiles.addAll(affected) || geometry;
+            faces.andNot(sourceFaces);
+            if (faces.isEmpty()) return geometry;
+            sourceFaces.or(faces);
+            return true;
+        }
+
+        private boolean revokeGeometry(DirtyRegions dirty) {
+            if (dirty.isEmpty()) return false;
             // Several edit notifications may affect the same retained endpoint.
             // Recheck their union before certifying the old half-float values.
             boolean boundLoss = atlas != null && preciseEdits != null && dirty.sections().isEmpty()
-                && dirty.columns().isEmpty() && dirty.sources().isEmpty() && !dirty.everything();
+                && dirty.columns().isEmpty() && !dirty.everything();
             if (boundLoss) {
                 preciseEdits.addAll(dirty);
                 dirty = preciseEdits;
@@ -588,19 +613,33 @@ public final class CoarseDependencies implements Scene {
             revokedFaces.or(faces);
             return true;
         }
-        public boolean hasRevocations() { return !revoked.isEmpty() || !revokedFaces.isEmpty(); }
-        public boolean validAt(int x, int y, int z) { return !revoked.contains(Tile.at(x, y, z)); }
-        public boolean validAt(int x, int y, int z, int normal) {
-            var tile = Tile.at(x, y, z);
-            if (revoked.contains(tile)) return false;
-            if (revokedFaces.isEmpty() || !precise.contains(tile)) return true;
-            int slot = atlas.slot(x, y, z, normal);
-            return slot < 0 || !revokedFaces.get(slot);
+        public boolean hasRevocations() {
+            return !revoked.isEmpty() || !revokedFaces.isEmpty() || !sourceFaces.isEmpty() || !sourceTiles.isEmpty();
         }
-        public int faceMaskBytes() { return revokedFaces.isEmpty() ? 0 : (atlas.mask() + 1) / 8; }
+        public boolean validAt(int x, int y, int z) {
+            var tile = Tile.at(x, y, z);
+            return !revoked.contains(tile) && !sourceTiles.contains(tile);
+        }
+        public boolean validAt(int x, int y, int z, int normal) {
+            return state(x, y, z, normal) == State.FULL;
+        }
+        public enum State { MISSING, CELESTIAL, FULL }
+        public State state(int x, int y, int z, int normal) {
+            var tile = Tile.at(x, y, z);
+            if (revoked.contains(tile)) return State.MISSING;
+            if (sourceTiles.contains(tile)) return State.CELESTIAL;
+            if (!precise.contains(tile)) return State.FULL;
+            int slot = atlas.slot(x, y, z, normal);
+            if (slot < 0) return State.FULL;
+            if (revokedFaces.get(slot)) return State.MISSING;
+            return sourceFaces.get(slot) ? State.CELESTIAL : State.FULL;
+        }
+        public int faceMaskBytes() { return planeBytes(revokedFaces); }
+        public int sourceMaskBytes() { return planeBytes(sourceFaces); }
+        private int planeBytes(BitSet faces) { return faces.isEmpty() ? 0 : (atlas.mask() + 1) / 8; }
         public long referencedBytes(IdentityHashMap<Object, Boolean> seen) {
-            return dependencies.referencedBytes(seen) + 48L * (revoked.size() + precise.size())
-                + revokedFaces.size() / 8L;
+            return dependencies.referencedBytes(seen) + 48L * (revoked.size() + precise.size() + sourceTiles.size())
+                + (revokedFaces.size() + sourceFaces.size()) / 8L;
         }
     }
 
@@ -616,10 +655,10 @@ public final class CoarseDependencies implements Scene {
     }
 
     /** The R8 grid stores residency, three pairs of tile bits and a face mask flag.
-     * Optional masks following the grid address the exact slots of each endpoint. */
+     * Optional geometry and source masks follow the grid in endpoint order. */
     public static void mask(byte[] known, int x, int y, int z, int width, int height, int depth,
                             ByteBuffer target, Coverage current, Coverage previous) {
-        if (known.length != width * height * depth || target.remaining() < known.length * MASK_BYTES_PER_SECTION + faceMaskBytes(current) + faceMaskBytes(previous))
+        if (known.length != width * height * depth || target.remaining() < known.length * MASK_BYTES_PER_SECTION + maskBytes(current) + maskBytes(previous))
             throw new IllegalArgumentException("wrong coarse mask size");
         int start = target.position();
         for (byte present : known) for (int at = 0; at < MASK_BYTES_PER_SECTION; at++) target.put(present);
@@ -629,14 +668,19 @@ public final class CoarseDependencies implements Scene {
         putFaces(target, previous);
     }
 
-    public static int faceMaskBytes(Coverage coverage) {
-        return coverage == null ? 0 : coverage.faceMaskBytes();
+    public static int maskBytes(Coverage coverage) {
+        return coverage == null ? 0 : coverage.faceMaskBytes() + coverage.sourceMaskBytes();
     }
 
     private static void putFaces(ByteBuffer target, Coverage coverage) {
-        int bytes = faceMaskBytes(coverage);
+        if (coverage == null) return;
+        putPlane(target, coverage.revokedFaces, coverage.faceMaskBytes());
+        putPlane(target, coverage.sourceFaces, coverage.sourceMaskBytes());
+    }
+
+    private static void putPlane(ByteBuffer target, BitSet faces, int bytes) {
         if (bytes == 0) return;
-        byte[] bits = coverage.revokedFaces.toByteArray();
+        byte[] bits = faces.toByteArray();
         target.put(bits);
         for (int padded = bits.length; padded < bytes; padded++) target.put((byte) 0);
     }

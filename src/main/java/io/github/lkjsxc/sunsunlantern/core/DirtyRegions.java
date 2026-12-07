@@ -82,6 +82,18 @@ public final class DirtyRegions {
         return this;
     }
 
+    DirtyRegions withoutSources() {
+        var result = empty().addAll(this);
+        result.sources.clear();
+        return result;
+    }
+
+    DirtyRegions sourcesOnly() {
+        var result = empty();
+        result.sources.addAll(sources);
+        return result;
+    }
+
     public boolean isEmpty() { return !all && voxels.isEmpty() && sky.isEmpty() && sources.isEmpty() && sections.isEmpty() && columns.isEmpty(); }
     boolean everything() { return all; }
     Set<Voxel> voxels() { return voxels; }

@@ -186,7 +186,7 @@ public final class CoarseTerrain {
                         if (TRACE != null) stats = new WorkerStats(next);
                         if (next.done) {
                             if (TIMING || TRACE != null) {
-                                next.snapshotBytes = 224L * next.snapshot.groupCount() + 96L * next.field.faceCount();
+                                next.snapshotBytes = 272L * next.snapshot.groupCount() + 112L * next.field.faceCount();
                                 next.coreBytes = next.field.approximateBytes() - next.snapshotBytes
                                     - next.dependencies.approximateBytes();
                             }
@@ -546,7 +546,7 @@ public final class CoarseTerrain {
         var currentCoverage = current == null ? null : current.coverage;
         var previousCoverage = previous == null ? null : previous.coverage;
         int maskBytes = Math.multiplyExact(sections, CoarseDependencies.MASK_BYTES_PER_SECTION)
-            + CoarseDependencies.faceMaskBytes(currentCoverage) + CoarseDependencies.faceMaskBytes(previousCoverage);
+            + CoarseDependencies.maskBytes(currentCoverage) + CoarseDependencies.maskBytes(previousCoverage);
         int width = MASK_WIDTH, height = Math.ceilDiv(maskBytes, width);
         int size = Math.multiplyExact(width, height);
         checkTexture(GpuFormat.R8_UNORM, width, height);
@@ -594,10 +594,16 @@ public final class CoarseTerrain {
             bytes.putInt(captured.sectionWidth()).putInt(captured.sectionHeight()).putInt(captured.sectionDepth()).putInt(1);
             bytes.putInt(current == null ? -1 : current.data.mask()).putInt(previous == null ? -1 : previous.data.mask())
                 .putInt(InspectionLayer.current().ordinal()).putInt(previous == null ? 0 : 1);
-            int currentFaces = CoarseDependencies.faceMaskBytes(current == null ? null : current.coverage);
-            int previousFaces = CoarseDependencies.faceMaskBytes(previous == null ? null : previous.coverage);
-            bytes.putInt(captured.sectionX()).putInt(captured.sectionY()).putInt(captured.sectionZ())
-                .putInt((currentFaces > 0 ? 1 : 0) | (previousFaces > 0 ? 2 : 0));
+            int masks = 0;
+            if (current != null) {
+                if (current.coverage.faceMaskBytes() > 0) masks |= 1;
+                if (current.coverage.sourceMaskBytes() > 0) masks |= 2;
+            }
+            if (previous != null) {
+                if (previous.coverage.faceMaskBytes() > 0) masks |= 4;
+                if (previous.coverage.sourceMaskBytes() > 0) masks |= 8;
+            }
+            bytes.putInt(captured.sectionX()).putInt(captured.sectionY()).putInt(captured.sectionZ()).putInt(masks);
             int x = (int) Math.floor(eye.x), y = (int) Math.floor(eye.y), z = (int) Math.floor(eye.z);
             bytes.putInt(x).putInt(y).putInt(z).putInt(0);
             bytes.putFloat((float) (eye.x - x)).putFloat((float) (eye.y - y)).putFloat((float) (eye.z - z))
