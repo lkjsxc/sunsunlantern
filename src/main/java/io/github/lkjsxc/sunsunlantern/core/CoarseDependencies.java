@@ -203,6 +203,7 @@ public final class CoarseDependencies implements Scene {
         private final Set<Tile> revoked = new HashSet<>();
         private Coverage(Snapshot dependencies) { this.dependencies = dependencies; }
         public boolean revoke(DirtyRegions dirty) { return revoked.addAll(dependencies.affected(dirty)); }
+        public boolean hasRevocations() { return !revoked.isEmpty(); }
         public boolean validAt(int x, int y, int z) { return !revoked.contains(Tile.at(x, y, z)); }
         public long approximateBytes() { return dependencies.approximateBytes() + 48L * revoked.size(); }
     }

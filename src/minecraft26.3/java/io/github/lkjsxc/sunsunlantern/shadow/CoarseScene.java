@@ -69,7 +69,7 @@ final class CoarseScene {
     private int[] order = new int[0];
     private int scan, known, receivers;
     private Capture capture;
-    private long generation, geometryRevision, sourceRevision, revocationRevision, revision;
+    private long generation, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision, revision;
     private boolean changed;
     private DirtyRegions revocations = DirtyRegions.empty();
     private Snapshot snapshot;
@@ -158,7 +158,7 @@ final class CoarseScene {
         }
         if (!snapshot.held.equals(validHeld)) {
             sourceRevision++;
-            snapshot = new Snapshot(this, generation, ++revision, geometryRevision, sourceRevision, revocationRevision,
+            snapshot = new Snapshot(this, generation, ++revision, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision,
                 bounds, snapshot.columns, List.copyOf(validHeld), known, receivers,
                 snapshot.nearby != null ? snapshot.nearby : snapshot.prepared == null ? null : snapshot.prepared.nearby);
         }
@@ -170,7 +170,7 @@ final class CoarseScene {
     Snapshot publish() {
         if (snapshot == null || changed) {
             var oldHeld = snapshot == null ? List.<HeldLight>of() : snapshot.held;
-            snapshot = new Snapshot(this, generation, ++revision, geometryRevision, sourceRevision, revocationRevision,
+            snapshot = new Snapshot(this, generation, ++revision, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision,
                 bounds, columns.clone(), oldHeld, known, receivers, null);
             changed = false;
         }
@@ -329,7 +329,7 @@ final class CoarseScene {
         for (int i = 0; i < counts.length; i++) { int n = counts[i]; counts[i] = sum; sum += n; }
         order = new int[bounds.sections()];
         for (int i = 0; i < order.length; i++) order[counts[distance(i, cameraY)]++] = i;
-        scan = 0; geometryRevision++; revision++; changed = true;
+        scan = 0; geometryRevision++; receiverMaskRevision++; revision++; changed = true;
     }
     private int distance(int slot, int cameraY) {
         int x = slot % bounds.width, z = slot / bounds.width % bounds.depth;
@@ -387,6 +387,7 @@ final class CoarseScene {
         columns[column] = new Column(images, columns[column].tops);
         if (geometry) geometryRevision++;
         if (sources) sourceRevision++;
+        if (visible && ((before == null) != (next == null))) receiverMaskRevision++;
         revision++; changed = true;
     }
 
@@ -458,7 +459,7 @@ final class CoarseScene {
 
     static final class Snapshot implements CoarseField.RegionalScene {
         private final CoarseScene owner;
-        private final long generation, revision, geometryRevision, sourceRevision, revocationRevision;
+        private final long generation, revision, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision;
         private final Bounds sectionBounds;
         private final Column[] columns;
         private final List<HeldLight> held;
@@ -468,11 +469,12 @@ final class CoarseScene {
         private volatile Snapshot prepared;
         private volatile long measuredBytes = -1;
         private Snapshot(CoarseScene owner, long generation, long revision, long geometryRevision, long sourceRevision,
-                         long revocationRevision, Bounds bounds, Column[] columns, List<HeldLight> held,
+                         long revocationRevision, long receiverMaskRevision, Bounds bounds, Column[] columns, List<HeldLight> held,
                          int known, int receivers, Map<Integer, List<Emitter>> nearby) {
             this.owner = owner; this.generation = generation; this.revision = revision;
             this.geometryRevision = geometryRevision; this.sourceRevision = sourceRevision;
-            this.revocationRevision = revocationRevision; this.sectionBounds = bounds;
+            this.revocationRevision = revocationRevision; this.receiverMaskRevision = receiverMaskRevision;
+            this.sectionBounds = bounds;
             this.columns = columns; this.held = held; this.known = known; this.receivers = receivers; this.nearby = nearby;
         }
         CoarseField.Bounds bounds() { return sectionBounds.blocks(); }
@@ -491,6 +493,10 @@ final class CoarseScene {
         boolean sameGeometry(Snapshot other) {
             return other != null && owner == other.owner && generation == other.generation
                 && geometryRevision == other.geometryRevision;
+        }
+        boolean sameReceiverMask(Snapshot other) {
+            return other != null && owner == other.owner && generation == other.generation
+                && receiverMaskRevision == other.receiverMaskRevision;
         }
 
         Snapshot prepare() {
@@ -513,7 +519,7 @@ final class CoarseScene {
             }
             var frozen = new HashMap<Integer, List<Emitter>>();
             lists.forEach((key, value) -> frozen.put(key, List.copyOf(value)));
-            var result = new Snapshot(owner, generation, revision, geometryRevision, sourceRevision, revocationRevision,
+            var result = new Snapshot(owner, generation, revision, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision,
                 bounds, columns, held, known, receivers, Map.copyOf(frozen));
             result.regions = regions; prepared = result;
             return result;

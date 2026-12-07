@@ -121,6 +121,7 @@ class CoarseSceneTest {
         scene.set(5, 0, floor(List.of()));
         scene.set(5, 1, CoarseScene.airSection(1, new int[256]));
         var supported = scene.publish();
+        assertTrue(initial.sameReceiverMask(supported));
         assertFalse(supported.knownSection(1, 0, 0));
         assertEquals(1, supported.receiverRegions().size());
         assertEquals(1, supported.sectionWidth());
@@ -130,7 +131,12 @@ class CoarseSceneTest {
         var support = floor(List.of());
         support.data().cells()[272] = VoxelTransport.BLOCKER;
         scene.set(5, 0, support);
-        assertEquals(0, solve(scene.publish(), sun).incident(15, 0, 1, 1)[0]);
+        var occluded = scene.publish();
+        assertTrue(supported.sameReceiverMask(occluded));
+        assertEquals(0, solve(occluded, sun).incident(15, 0, 1, 1)[0]);
+
+        scene.set(4, 1, CoarseScene.airSection(1, new int[256]));
+        assertFalse(occluded.sameReceiverMask(scene.publish()));
     }
 
     @Test void canceledBackgroundJobCannotSupplyAnAtlas() {
@@ -251,6 +257,7 @@ class CoarseSceneTest {
         scene.chunkChanged(null, 0, 0, true);
         scene.move(new CoarseScene.Bounds(-1, 0, 0, 10, 4, 1), 0);
         var shifted = scene.publish();
+        assertFalse(before.sameReceiverMask(shifted));
         assertEquals(before.revocationRevision(), shifted.revocationRevision());
         assertTrue(shifted.knownSection(0, 0, 0)); assertTrue(shifted.knownSection(8, 0, 0));
         assertEquals(before.cell(0, 0, 0), shifted.cell(0, 0, 0));

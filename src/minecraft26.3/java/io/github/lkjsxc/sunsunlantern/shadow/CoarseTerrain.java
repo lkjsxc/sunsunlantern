@@ -67,6 +67,8 @@ public final class CoarseTerrain {
     // Batch both textures once per frame. A small row count per submission
     // leaves the renderer waiting several seconds after a completed solve.
     private static final int UPLOAD_ROWS = 8;
+    private static final int MOVING_UPLOAD_ROWS = 2;
+    private static final long MOTION_GRACE_NS = 350_000_000;
     private static final int MASK_WIDTH = 512;
     private static ClientLevel world;
     private static long epoch, sequence;
@@ -83,6 +85,7 @@ public final class CoarseTerrain {
     private static float frameBlend;
     private static GpuBufferSlice frame;
     private static Vec3 eye;
+    private static long lastHorizontalMotion;
     private static Sun viewSun;
     private static long viewGeneration;
     private static Source requestedSource;
@@ -335,9 +338,8 @@ public final class CoarseTerrain {
     private static void revoke(DirtyRegions dirty) {
         if (dirty.isEmpty()) return;
         retireWork();
-        if (current != null) current.coverage.revoke(dirty);
-        if (previous != null) previous.coverage.revoke(dirty);
-        knownDirty = true;
+        if (current != null && current.coverage.revoke(dirty)) knownDirty = true;
+        if (previous != null && previous.coverage.revoke(dirty)) knownDirty = true;
     }
     private static void invalidate() {
         retireWork();
@@ -349,6 +351,8 @@ public final class CoarseTerrain {
     static void prepare(ClientLevel level, Vec3 camera, Sun sun, long generation,
                         Quality quality, double clock) {
         if (sun == null || captured == null || world != level || requestedQuality != quality) { end(); return; }
+        long now = System.nanoTime();
+        if (eye != null && (eye.x != camera.x || eye.z != camera.z)) lastHorizontalMotion = now;
         prepared = true; frame = null; uploadedBytes = 0; published = false; eye = camera; viewSun = sun; viewGeneration = generation; requestedQuality = quality;
         requestedSource = SOURCES.proposal() == null ? SOURCES.admitted() : SOURCES.proposal();
         displayClock = clock;
@@ -360,7 +364,6 @@ public final class CoarseTerrain {
             LanternClient.LOGGER.error("Coarse diffuse resources unavailable; keeping native renderer routing", failure);
             return;
         }
-        long now = System.nanoTime();
         if (previous != null && progress() >= 1) { previous.close(); previous = null; }
         if (pending != null && pending.result.isDone()) {
             try {
@@ -386,7 +389,12 @@ public final class CoarseTerrain {
             waiting = null;
         }
         boolean uploaded = false;
-        if (uploading != null) try { uploaded = uploading.upload(UPLOAD_ROWS); }
+        // Spread uploads across moving frames while the complete endpoint can
+        // still cover the view. Cold and revoked endpoints rebuild at full rate.
+        boolean moving = lastHorizontalMotion != 0 && now - lastHorizontalMotion < MOTION_GRACE_NS;
+        boolean retainDuringUpload = current != null && !current.coverage.hasRevocations() && SOURCES.proposal() == null;
+        int uploadRows = moving && retainDuringUpload ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS;
+        if (uploading != null) try { uploaded = uploading.upload(uploadRows); }
         catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Coarse atlas upload failed; using native renderer routing", failure);
             invalidate(); unavailable = true; end(); return;
@@ -511,7 +519,7 @@ public final class CoarseTerrain {
     }
     private static void uploadKnown() {
         if (!knownDirty && knownCurrent == current && knownPrevious == previous
-            && knownSnapshot != null && knownSnapshot.sameGeometry(captured)) { knownSnapshot = captured; return; }
+            && knownSnapshot != null && knownSnapshot.sameReceiverMask(captured)) { knownSnapshot = captured; return; }
         int sections = captured.sectionWidth() * captured.sectionHeight() * captured.sectionDepth();
         int maskBytes = Math.multiplyExact(sections, CoarseDependencies.MASK_BYTES_PER_SECTION);
         int width = MASK_WIDTH, height = Math.ceilDiv(maskBytes, width);
@@ -596,6 +604,7 @@ public final class CoarseTerrain {
     static void clear() {
         end(); invalidate();
         world = null; requestedQuality = null; viewSun = null; viewGeneration = 0;
+        eye = null; lastHorizontalMotion = 0;
         captured = knownSnapshot = null; knownCurrent = knownPrevious = null; unavailable = false; requestedSource = null; transition = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
     }
