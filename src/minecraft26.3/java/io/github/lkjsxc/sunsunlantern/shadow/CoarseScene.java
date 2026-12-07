@@ -459,9 +459,15 @@ final class CoarseScene {
 
     private void noteRevocation(int sx, int sy, int sz, Image before, Image next,
                                 DirtyRegions precise, Snapshot[] retained) {
-        boolean sectionChanged = before != null;
-        boolean heightsChanged = sectionChanged && (next == null || before.data.tops() != next.data.tops());
-        if (before == null && next != null) {
+        boolean revoked = false;
+        if (precise != null) {
+            if (before != null && !precise.isEmpty()) {
+                revocations.addAll(precise);
+                revoked = true;
+            }
+        } else if (before != null) {
+            revoked = revokeSectionChange(sx, sy, sz, before, next);
+        } else if (next != null) {
             // Discovery extends the next solve without retiring the pinned one.
             // A recenter can drop local capture while an older solve still knows
             // this coordinate, so compare its evidence when the section returns.
@@ -469,26 +475,44 @@ final class CoarseScene {
                 if (snapshot == null) continue;
                 var prior = snapshot.section(sx, sy, sz);
                 if (prior == null || prior.data == REVOKED_IMAGE.data) continue;
-                var compared = reuseGeometry(sy, next, prior);
-                sectionChanged |= compared != prior.data || next.receivers != prior.receivers;
-                heightsChanged = compared.tops() != prior.data.tops();
-                if (heightsChanged) break;
+                var compared = new Image(reuseGeometry(sy, next, prior), next.receivers, next.archived);
+                revoked |= revokeSectionChange(sx, sy, sz, prior, compared);
+                if (compared.data.tops() != prior.data.tops()) break;
             }
         }
-        if (sectionChanged && (precise == null || !precise.isEmpty())) {
-            if (precise == null) {
-                revocations.section(sx, sy, sz);
-                if (heightsChanged) revocations.column(sx, sz);
-            } else revocations.addAll(precise);
-            revocationRevision++;
+        if (revoked) revocationRevision++;
+    }
+
+    private boolean revokeSectionChange(int sx, int sy, int sz, Image before, Image next) {
+        if (next != null && before.receivers == next.receivers) {
+            if (before.data == next.data) return false;
+            if ((before.archived || next.archived) && sameTransportGeometry(before.data, next.data)) {
+                // The archive supplies whole sections even for source-only edits.
+                // Remove the captured emitters while retaining the old sky and terrain light.
+                boolean removed = false;
+                for (var source : before.data.sources()) {
+                    if (next.data.sources().contains(source)) continue;
+                    revocations.sourceVoxel(source.x(), source.y(), source.z());
+                    removed = true;
+                }
+                return removed;
+            }
         }
+        revocations.section(sx, sy, sz);
+        if (next == null || before.data.tops() != next.data.tops()) revocations.column(sx, sz);
+        return true;
+    }
+
+    private static boolean sameTransportGeometry(ShadowVolume.TransportSection first, ShadowVolume.TransportSection second) {
+        return first.cells() == second.cells() && first.tops() == second.tops() && (first == OPEN) == (second == OPEN);
     }
 
     private static ShadowVolume.TransportSection reuseGeometry(int sy, Image next, Image before) {
         var previous = before.data;
+        boolean archived = next.archived || before.archived;
+        if (archived && (next.data == OPEN) != (previous == OPEN)) return next.data;
         var data = next.data.reuseGeometry(previous);
-        if (data == previous || !(next.archived || before.archived) || data == OPEN || previous == OPEN
-            || !Arrays.equals(data.cells(), previous.cells()) || !data.sources().equals(previous.sources())) return data;
+        if (!archived || sameTransportGeometry(data, previous) || !Arrays.equals(data.cells(), previous.cells())) return data;
 
         // DH only decodes heights within and above its vertical window. The
         // resident heightmap may locate a surface far below an archived one.
@@ -499,7 +523,8 @@ final class CoarseScene {
         for (int i = 0; i < tops.length; i++) {
             if (Math.clamp(tops[i], floor, ceiling) != Math.clamp(oldTops[i], floor, ceiling)) return data;
         }
-        return previous;
+        return data.sources().equals(previous.sources()) ? previous
+            : new ShadowVolume.TransportSection(previous.cells(), oldTops, data.sources());
     }
 
     /** Partial captures stay private until all 4096 voxels have been read. */
@@ -627,16 +652,16 @@ final class CoarseScene {
                 int column = x + b.support + b.width * (z + b.support);
                 var image = columns[column].images[y];
                 int sx = b.x + b.support + x, sy = b.y + y, sz = b.z + b.support + z;
-                // Keep the mesh lighting until an atlas has solved this archive revision.
-                boolean covered = image != null && (!image.archived || containsImage(current, sx, sy, sz, image)
-                    || containsImage(previous, sx, sy, sz, image));
+                // Keep the mesh lighting until an atlas has solved this archive geometry.
+                boolean covered = image != null && (!image.archived || containsGeometry(current, sx, sy, sz, image)
+                    || containsGeometry(previous, sx, sy, sz, image));
                 target[x + width * (z + depth * y)] = (byte) (covered ? 1 : 0);
             }
         }
-        private static boolean containsImage(Snapshot snapshot, int sx, int sy, int sz, Image image) {
+        private static boolean containsGeometry(Snapshot snapshot, int sx, int sy, int sz, Image image) {
             if (snapshot == null) return false;
             var captured = snapshot.section(sx, sy, sz);
-            return captured != null && captured.data == image.data;
+            return captured != null && captured.receivers == image.receivers && sameTransportGeometry(captured.data, image.data);
         }
         @Override public List<CoarseField.Bounds> receiverRegions() {
             var result = regions;

@@ -5,6 +5,7 @@ import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
 import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
+import io.github.lkjsxc.sunsunlantern.core.CoarseDependencies;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.GiCelestialAdmission;
@@ -251,6 +252,31 @@ class CoarseSceneTest {
         scene.set(0, 0, changed);
         assertTrue(scene.hasRevocations());
         assertFalse(scene.publish().openSky(0, 0, 0));
+    }
+
+    @Test void archivedTorchRemovalRetainsAtlasGeometryAndSubtractsTheSource() {
+        var torch = new Source(0, 2, 0, 128, 128, 128, 15, 0, true, Support.NONE, false, Spill.NONE);
+        var original = floor(List.of(torch));
+        var scene = scene(new CoarseScene.Image(original.data(), true, true));
+        var before = scene.snapshot();
+        var lit = solve(before, SUN);
+        var builder = new CoarseAtlas.Builder(lit.snapshot(), before, lit.faceCount());
+        while (!builder.complete()) builder.advance(Long.MAX_VALUE);
+        var atlas = builder.result();
+        var coverage = lit.dependencies().coverage(atlas);
+
+        scene.set(0, 0, new CoarseScene.Image(floor(List.of()).data(), true, true), before);
+        var after = scene.publish();
+        assertTrue(after.sameGeometry(before));
+        assertTrue(after.sourceRevision() > before.sourceRevision());
+        assertEquals(0, after.emission(0, 2, 0));
+        assertTrue(coverage.revoke(scene.takeRevocations()));
+        assertTrue(coverage.sourceEditBytes() > 0);
+        assertEquals(CoarseDependencies.Coverage.State.FULL, coverage.state(0, 0, 0, 1));
+        assertEquals(CoarseDependencies.Coverage.State.FULL, coverage.state(128, 0, 0, 1));
+        byte[] mask = new byte[40];
+        after.writeKnown(mask, before, null);
+        assertEquals(1, mask[0]);
     }
 
     @Test void missingArchiveRingPreservesOnlyTheCertifiedClientSkyEdge() {
