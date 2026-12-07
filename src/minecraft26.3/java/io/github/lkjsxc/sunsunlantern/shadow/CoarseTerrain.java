@@ -67,6 +67,7 @@ public final class CoarseTerrain {
     // Batch both textures once per frame. A small row count per submission
     // leaves the renderer waiting several seconds after a completed solve.
     private static final int UPLOAD_ROWS = 8;
+    private static final int MASK_WIDTH = 512;
     private static ClientLevel world;
     private static long epoch, sequence;
     private static boolean knownDirty;
@@ -318,14 +319,9 @@ public final class CoarseTerrain {
     }
 
     static void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
+        // Capture coalesces the edits from the tick and retires stale results
+        // before it admits a celestial generation or draws either endpoint.
         CAPTURE.blockEdited(level, pos, edit);
-        if (level == world && (edit.geometry() || edit.height() || edit.removedSource())) {
-            var dirty = DirtyRegions.empty().block(pos.getX(), pos.getY(), pos.getZ());
-            if (edit.height()) dirty.blockColumn(pos.getX(), pos.getZ());
-            // GiTerrain admits a Sun before prepare(): retire a stale uploaded
-            // proposal here, not after it could justify that admission.
-            revoke(dirty);
-        }
     }
     static void chunkChanged(ClientLevel level, int x, int z, boolean unloaded) {
         CAPTURE.chunkChanged(level, x, z, unloaded);
@@ -516,7 +512,10 @@ public final class CoarseTerrain {
     private static void uploadKnown() {
         if (!knownDirty && knownCurrent == current && knownPrevious == previous
             && knownSnapshot != null && knownSnapshot.sameGeometry(captured)) { knownSnapshot = captured; return; }
-        int width = captured.sectionWidth(), height = captured.sectionHeight() * captured.sectionDepth();
+        int sections = captured.sectionWidth() * captured.sectionHeight() * captured.sectionDepth();
+        int tilesPerSection = CoarseDependencies.TILES_PER_SECTION;
+        int tiles = Math.multiplyExact(sections, tilesPerSection * tilesPerSection * tilesPerSection);
+        int width = MASK_WIDTH, height = Math.ceilDiv(tiles, width);
         int size = Math.multiplyExact(width, height);
         checkTexture(GpuFormat.R8_UNORM, width, height);
         if (known == null || knownWidth != width || knownHeight != height) {
@@ -533,12 +532,14 @@ public final class CoarseTerrain {
             if (knownStaging != null) MemoryUtil.memFree(knownStaging);
             knownStaging = MemoryUtil.memAlloc(size);
         }
-        byte[] available = new byte[size];
+        byte[] available = new byte[sections];
         captured.writeKnown(available);
+        knownStaging.clear().limit(size);
         CoarseDependencies.mask(available, captured.sectionX(), captured.sectionY(), captured.sectionZ(),
-            captured.sectionWidth(), captured.sectionHeight(), captured.sectionDepth(),
+            captured.sectionWidth(), captured.sectionHeight(), captured.sectionDepth(), knownStaging,
             current == null ? null : current.coverage, previous == null ? null : previous.coverage);
-        knownStaging.clear(); knownStaging.put(available).flip();
+        while (knownStaging.hasRemaining()) knownStaging.put((byte) 0);
+        knownStaging.flip();
         TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), known, knownStaging, 0, 0, width, height);
         uploadedBytes += size;
         knownSnapshot = captured; knownCurrent = current; knownPrevious = previous; knownDirty = false;

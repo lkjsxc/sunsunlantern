@@ -6,6 +6,7 @@ import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -51,7 +52,9 @@ class CoarseDependenciesTest {
     }
     private static byte[] mask(int width, CoarseDependencies.Coverage current, CoarseDependencies.Coverage previous) {
         var known = new byte[width]; Arrays.fill(known, (byte) 1);
-        CoarseDependencies.mask(known, 0, 0, 0, width, 1, 1, current, previous);
+        var tiles = ByteBuffer.allocate(width * 8);
+        CoarseDependencies.mask(known, 0, 0, 0, width, 1, 1, tiles, current, previous);
+        for (int i = 0; i < width; i++) known[i] = tiles.get(i * 2);
         return known;
     }
 
@@ -71,8 +74,8 @@ class CoarseDependenciesTest {
             world.set(18, 25, 0, WHITE);
             var dirty = DirtyRegions.empty().block(18, 25, 0).blockColumn(18, 0);
             assertTrue(current.revoke(dirty)); previous.revoke(dirty);
-            assertFalse(current.valid(0, 0, 0));
-            assertTrue(current.valid(8, 0, 0));
+            assertFalse(current.validAt(0, 0, 0));
+            assertTrue(current.validAt(128, 0, 0));
             assertEquals(7, mask(9, current, previous)[0]);
             assertEquals(1, mask(9, current, previous)[8]);
             assertEquals(controlLight, atlas.component(control, 0, 0), "retained radiance and hash chains stay intact");
@@ -101,8 +104,8 @@ class CoarseDependenciesTest {
             world.lights = List.of();
             coverage.revoke(DirtyRegions.empty().block(0, 2, 0));
             assertEquals(material, world.cell(0, 2, 0));
-            assertFalse(coverage.valid(0, 0, 0));
-            assertTrue(coverage.valid(8, 0, 0));
+            assertFalse(coverage.validAt(0, 0, 0));
+            assertTrue(coverage.validAt(128, 0, 0));
             var dark = solve(world, BEAM, quality);
             assertArrayEquals(new float[9], dark.incident(0, 0, 0, 1));
         }
@@ -116,10 +119,10 @@ class CoarseDependenciesTest {
         }
         var coverage = reads.snapshot(2).coverage();
         coverage.revoke(DirtyRegions.empty().block(1000, 0, 0));
-        assertFalse(coverage.valid(0, 0, 0));
-        assertFalse(coverage.valid(1, 0, 0));
-        assertFalse(coverage.valid(2, 0, 0));
-        assertTrue(coverage.valid(3, 0, 0), "two Jacobi orders cannot reach a third donor hop");
+        assertFalse(coverage.validAt(0, 0, 0));
+        assertFalse(coverage.validAt(16, 0, 0));
+        assertFalse(coverage.validAt(32, 0, 0));
+        assertTrue(coverage.validAt(48, 0, 0), "two Jacobi orders cannot reach a third donor hop");
     }
 
     @Test void skyHeightsAndEmptyEmitterBinsAreDependencies() {
@@ -129,10 +132,10 @@ class CoarseDependenciesTest {
         var dependencies = reads.snapshot(6);
         var sky = dependencies.coverage();
         sky.revoke(DirtyRegions.empty().column(2, 0));
-        assertFalse(sky.valid(0, 0, 0)); assertTrue(sky.valid(8, 0, 0));
+        assertFalse(sky.validAt(0, 0, 0)); assertTrue(sky.validAt(128, 0, 0));
         var source = dependencies.coverage();
         source.revoke(DirtyRegions.empty().block(144, 4, 0));
-        assertTrue(source.valid(0, 0, 0)); assertFalse(source.valid(8, 0, 0));
+        assertTrue(source.validAt(0, 0, 0)); assertFalse(source.validAt(128, 0, 0));
     }
 
     @Test void heldRemovalTracksItsReachBeforeBouncePropagation() {
@@ -143,10 +146,20 @@ class CoarseDependenciesTest {
         var latestPose = List.of(new HeldLight(64.5, 2.5, .5, 2, 1, .5f, 12));
         var removal = CoarseDependencies.heldRemoval(latestPose, List.of(), world.held, world.held);
         coverage.revoke(removal);
-        assertFalse(coverage.valid(0, 0, 0), "removal revokes the displayed old position, not just the latest pose");
-        assertTrue(coverage.valid(8, 0, 0));
+        assertFalse(coverage.validAt(0, 0, 0), "removal revokes the displayed old position, not just the latest pose");
+        assertTrue(coverage.validAt(128, 0, 0));
         assertTrue(CoarseDependencies.heldRemoval(world.held, latestPose, world.held, List.of()).isEmpty(),
             "ordinary held movement keeps completed light until replacement");
+    }
+
+    @Test void voxelEditsKeepIndependentReceiversInTheSameSection() {
+        var reads = new CoarseDependencies(new World());
+        reads.receiver(1, 0, 1); reads.cell(-1, 3, 1);
+        reads.receiver(9, 0, 1); reads.cell(-1, 12, 1);
+        var coverage = reads.snapshot(6).coverage();
+        assertTrue(coverage.revoke(DirtyRegions.empty().voxel(-1, 3, 1)));
+        assertFalse(coverage.validAt(1, 0, 1));
+        assertTrue(coverage.validAt(9, 0, 1));
     }
 
     @Test void warmRestartCannotMutateAnOlderEndpointsDependencies() {
@@ -157,8 +170,8 @@ class CoarseDependenciesTest {
         var next = field.dependencies().coverage();
         var remoteRaySection = DirtyRegions.empty().block(29, 40, 0);
         old.revoke(remoteRaySection); next.revoke(remoteRaySection);
-        assertTrue(old.valid(0, 0, 0));
-        assertFalse(next.valid(0, 0, 0));
+        assertTrue(old.validAt(0, 0, 0));
+        assertFalse(next.validAt(0, 0, 0));
     }
 
     @Test void masksPreserveWorldCoordinatesAndUnknownStatesAcrossRecenter() {
@@ -167,9 +180,10 @@ class CoarseDependenciesTest {
         var coverage = reads.snapshot(4).coverage();
         coverage.revoke(DirtyRegions.empty().block(-16, 0, 0));
         byte[] shifted = {0, 1, 1};
-        CoarseDependencies.mask(shifted, -2, 0, 0, 3, 1, 1, coverage, coverage);
-        assertArrayEquals(new byte[]{0, 7, 1}, shifted);
+        var tiles = ByteBuffer.allocate(24);
+        CoarseDependencies.mask(shifted, -2, 0, 0, 3, 1, 1, tiles, coverage, coverage);
+        assertArrayEquals(new byte[]{0, 0, 7, 1, 1, 1}, Arrays.copyOf(tiles.array(), 6));
         assertThrows(IllegalArgumentException.class,
-            () -> CoarseDependencies.mask(new byte[0], 0, 0, 0, 1, 1, 1, null, null));
+            () -> CoarseDependencies.mask(new byte[0], 0, 0, 0, 1, 1, 1, ByteBuffer.allocate(8), null, null));
     }
 }

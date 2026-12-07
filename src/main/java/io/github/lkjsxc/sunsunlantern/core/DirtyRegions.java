@@ -9,9 +9,11 @@ import java.util.Set;
  * A caller must include every changed cell/material and every changed openSky result;
  * use all() when the capture cannot establish a complete delta. */
 public final class DirtyRegions {
+    record Voxel(int x, int y, int z) {}
     record Section(int x, int y, int z) {}
     record Column(int x, int z) {}
 
+    private final Set<Voxel> voxels = new HashSet<>();
     private final Set<Section> sections = new HashSet<>();
     private final Set<Column> columns = new HashSet<>();
     private boolean all;
@@ -34,6 +36,12 @@ public final class DirtyRegions {
         return section(x >> 4, y >> 4, z >> 4);
     }
 
+    /** Preserve the tighter footprint of a client coarse block edit. */
+    public DirtyRegions voxel(int x, int y, int z) {
+        if (!all) voxels.add(new Voxel(x, y, z));
+        return this;
+    }
+
     public DirtyRegions column(int x, int z) {
         if (!all && columns.add(new Column(x, z))) sections.removeIf(s -> s.x == x && s.z == z);
         return this;
@@ -47,17 +55,20 @@ public final class DirtyRegions {
         if (other == this || all) return this;
         if (other.all) {
             all = true;
+            voxels.clear();
             sections.clear();
             columns.clear();
         } else {
             for (var column : other.columns) column(column.x, column.z);
             for (var section : other.sections) section(section.x, section.y, section.z);
+            voxels.addAll(other.voxels);
         }
         return this;
     }
 
-    public boolean isEmpty() { return !all && sections.isEmpty() && columns.isEmpty(); }
+    public boolean isEmpty() { return !all && voxels.isEmpty() && sections.isEmpty() && columns.isEmpty(); }
     boolean everything() { return all; }
+    Set<Voxel> voxels() { return voxels; }
     Set<Section> sections() { return sections; }
     Set<Column> columns() { return columns; }
 }

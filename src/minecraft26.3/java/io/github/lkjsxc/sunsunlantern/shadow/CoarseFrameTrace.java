@@ -140,8 +140,8 @@ final class CoarseFrameTrace {
                     var point = selection.points().get(i);
                     int x = point.x() >> 4, y = point.y() >> 4, z = point.z() >> 4;
                     frame.known[i] = capture != null && capture.knownSection(x, y, z);
-                    frame.currentValid[i] = frame.known[i] && (currentCoverage == null || currentCoverage.valid(x, y, z));
-                    frame.previousValid[i] = frame.known[i] && (previousCoverage == null || previousCoverage.valid(x, y, z));
+                    frame.currentValid[i] = frame.known[i] && (currentCoverage == null || currentCoverage.validAt(point.x(), point.y(), point.z()));
+                    frame.previousValid[i] = frame.known[i] && (previousCoverage == null || previousCoverage.validAt(point.x(), point.y(), point.z()));
                 }
             }
             if (!queue.offer(frame)) fail("Coarse GI trace writer fell behind at frame " + frame.number, null);

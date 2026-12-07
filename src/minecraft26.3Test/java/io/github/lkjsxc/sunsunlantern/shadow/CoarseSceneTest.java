@@ -165,7 +165,7 @@ class CoarseSceneTest {
         assertTrue(scene.takeRevocations().isEmpty());
         byte[] reloaded = new byte[40]; after.writeKnown(reloaded);
         assertArrayEquals(mask, reloaded);
-        assertTrue(field.dependencies().coverage().valid(0, 0, 0));
+        assertTrue(field.dependencies().coverage().validAt(0, 0, 0));
         assertEquals(WHITE, after.cell(0, 0, 0));
     }
 
@@ -178,8 +178,8 @@ class CoarseSceneTest {
         var after = scene.publish();
         assertTrue(after.revocationRevision() > before.revocationRevision());
         coverage.revoke(scene.takeRevocations());
-        assertFalse(coverage.valid(0, 0, 0));
-        assertTrue(coverage.valid(8, 0, 0));
+        assertFalse(coverage.validAt(0, 0, 0));
+        assertTrue(coverage.validAt(128, 0, 0));
         assertEquals(VoxelTransport.AIR, before.cell(2, 2, 2), "published scenes remain immutable");
         assertEquals(WHITE, after.cell(2, 2, 2));
         assertTrue(after.knownSection(0, 0, 0));
@@ -195,7 +195,7 @@ class CoarseSceneTest {
             new GiScene.Edit(VoxelTransport.AIR, WHITE, false, true, null, null), 2);
         var after = scene.publish();
         coverage.revoke(scene.takeRevocations());
-        assertFalse(coverage.valid(0, 0, 0)); assertTrue(coverage.valid(8, 0, 0));
+        assertFalse(coverage.validAt(0, 0, 0)); assertTrue(coverage.validAt(128, 0, 0));
         assertFalse(after.openSky(0, 1, 0));
         var shaded = solve(after, SUN);
         assertEquals(0, shaded.incident(0, 0, 0, 1)[0]);
@@ -204,8 +204,8 @@ class CoarseSceneTest {
         scene.blockEdited(new BlockPos(0, 2, 0),
             new GiScene.Edit(WHITE, VoxelTransport.AIR, true, false, null, null), 0);
         shadedCoverage.revoke(scene.takeRevocations());
-        assertFalse(shadedCoverage.valid(0, 0, 0));
-        assertTrue(shadedCoverage.valid(8, 0, 0));
+        assertFalse(shadedCoverage.validAt(0, 0, 0));
+        assertTrue(shadedCoverage.validAt(128, 0, 0));
         assertEquals(1, solve(scene.publish(), SUN).incident(0, 0, 0, 1)[0]);
     }
 
@@ -220,8 +220,8 @@ class CoarseSceneTest {
             new GiScene.Edit(VoxelTransport.AIR, VoxelTransport.AIR, false, false, torch, null), 0);
         var coverage = lit.dependencies().coverage();
         coverage.revoke(scene.takeRevocations());
-        assertFalse(coverage.valid(0, 0, 0));
-        assertTrue(coverage.valid(8, 0, 0));
+        assertFalse(coverage.validAt(0, 0, 0));
+        assertTrue(coverage.validAt(128, 0, 0));
         assertEquals(0, solve(scene.publish(), night).incident(0, 0, 0, 1)[0]);
     }
 
@@ -240,7 +240,7 @@ class CoarseSceneTest {
         assertTrue(before.emission(0, 2, 0) > 0); assertEquals(0, after.emission(0, 2, 0));
         assertTrue(before.openSky(0, 15, 0)); assertFalse(after.openSky(0, 15, 0));
         coverage.revoke(scene.takeRevocations());
-        assertFalse(coverage.valid(0, 0, 0)); assertTrue(coverage.valid(8, 0, 0));
+        assertFalse(coverage.validAt(0, 0, 0)); assertTrue(coverage.validAt(128, 0, 0));
     }
 
     @Test void recenterKeepsOverlappingCaptureAndRevocationRevision() {
@@ -273,8 +273,8 @@ class CoarseSceneTest {
         scene.move(initial, 0);
         scene.set(0, 0, floor(List.of()), retained);
         coverage.revoke(scene.takeRevocations());
-        assertFalse(coverage.valid(0, 0, 0));
-        assertTrue(coverage.valid(8, 0, 0));
+        assertFalse(coverage.validAt(0, 0, 0));
+        assertTrue(coverage.validAt(128, 0, 0));
         assertEquals(0, scene.publish().emission(0, 2, 0));
     }
     @Test void revokedPlaceholderRemainsKnownAcrossRecenterAndRecapture() {

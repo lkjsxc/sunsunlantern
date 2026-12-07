@@ -198,7 +198,11 @@ final class CoarseScene {
     void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
         if (level != world || bounds == null) return;
         int column = column(pos.getX() >> 4, pos.getZ() >> 4);
-        if (column < 0) return;
+        if (column < 0) {
+            if (edit.geometry() || edit.removedSource()) revocations.voxel(pos.getX(), pos.getY(), pos.getZ());
+            if (edit.height()) revocations.blockColumn(pos.getX(), pos.getZ());
+            return;
+        }
         var chunk = level.getChunkSource().getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, false);
         if (chunk == null) { invalidateColumn(column); return; }
         int top = edit.height() ? chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, pos.getX() & 15, pos.getZ() & 15) : 0;
@@ -211,12 +215,21 @@ final class CoarseScene {
         int column = column(pos.getX() >> 4, pos.getZ() >> 4);
         if (column < 0) return;
         int editedY = pos.getY() >> 4;
+        var editedVoxel = DirtyRegions.empty();
+        if (edit.geometry() || edit.removedSource()) editedVoxel.voxel(pos.getX(), pos.getY(), pos.getZ());
+        // An older atlas can still have read this block after its capture
+        // shifted out of the local sampled sections.
+        revocations.addAll(editedVoxel);
         if (capture != null && capture.column == column && (edit.height() || capture.sy == editedY)) {
             dirty.set(index(column, capture.sy)); capture = null; scan = 0;
         }
         int at = (pos.getX() & 15) + 16 * (pos.getZ() & 15);
         int cellIndex = at + 256 * (pos.getY() & 15);
         int[] updatedTops = columns[column].tops;
+        int editedLayer = editedY - bounds.y;
+        if (edit.height() && updatedTops == null
+            && (editedLayer < 0 || editedLayer >= bounds.height || columns[column].images[editedLayer] == null))
+            revocations.blockColumn(pos.getX(), pos.getZ());
         if (edit.height() && updatedTops != null) {
             updatedTops = updatedTops.clone(); updatedTops[at] = top;
             columns[column] = new Column(columns[column].images, updatedTops); changed = true;
@@ -244,13 +257,21 @@ final class CoarseScene {
                     if (!nextSources.equals(sources)) sources = List.copyOf(nextSources);
                 }
             }
-            int floor = (sy << 4) - 1;
-            if (edit.height() && Math.clamp(tops[at], floor, floor + 16) != Math.clamp(top, floor, floor + 16)) {
-                tops = updatedTops == null ? tops.clone() : updatedTops; tops[at] = top;
+            var changes = DirtyRegions.empty();
+            if (sy == editedY) changes.addAll(editedVoxel);
+            if (edit.height()) {
+                int floor = (sy << 4) - 1;
+                int oldTop = Math.clamp(tops[at], floor, floor + 16), newTop = Math.clamp(top, floor, floor + 16);
+                if (oldTop != newTop) {
+                    for (int y = Math.min(oldTop, newTop) + 1; y <= Math.max(oldTop, newTop); y++)
+                        changes.voxel(pos.getX(), y, pos.getZ());
+                    tops = updatedTops == null ? tops.clone() : updatedTops;
+                    tops[at] = top;
+                }
             }
             if (cells != previous.cells() || tops != previous.tops() || sources != previous.sources()) {
                 set(column, sy, new Image(new ShadowVolume.TransportSection(cells, tops, sources),
-                    image.receivers || receiver(edit.after())));
+                    image.receivers || receiver(edit.after())), changes);
             }
         }
     }
@@ -333,6 +354,10 @@ final class CoarseScene {
         scan = 0;
     }
     void set(int column, int sy, Image next, Snapshot... retained) {
+        set(column, sy, next, null, retained);
+    }
+
+    private void set(int column, int sy, Image next, DirtyRegions precise, Snapshot... retained) {
         int y = sy - bounds.y;
         Image before = columns[column].images[y];
         if (before == next) return;
@@ -349,7 +374,7 @@ final class CoarseScene {
         boolean sources = before == null ? next != null && !next.data.sources().isEmpty()
             : next == null ? !before.data.sources().isEmpty() : !before.data.sources().equals(next.data.sources());
         noteRevocation(bounds.x + column % bounds.width, sy, bounds.z + column / bounds.width,
-            before, next, retained);
+            before, next, precise, retained);
         var images = columns[column].images.clone(); images[y] = next;
         columns[column] = new Column(images, columns[column].tops);
         if (geometry) geometryRevision++;
@@ -357,7 +382,8 @@ final class CoarseScene {
         revision++; changed = true;
     }
 
-    private void noteRevocation(int sx, int sy, int sz, Image before, Image next, Snapshot[] retained) {
+    private void noteRevocation(int sx, int sy, int sz, Image before, Image next,
+                                DirtyRegions precise, Snapshot[] retained) {
         boolean sectionChanged = before != null;
         boolean heightsChanged = sectionChanged && (next == null || before.data.tops() != next.data.tops());
         if (before == null && next != null) {
@@ -374,9 +400,11 @@ final class CoarseScene {
                 if (heightsChanged) break;
             }
         }
-        if (sectionChanged) {
-            revocations.section(sx, sy, sz);
-            if (heightsChanged) revocations.column(sx, sz);
+        if (sectionChanged && (precise == null || !precise.isEmpty())) {
+            if (precise == null) {
+                revocations.section(sx, sy, sz);
+                if (heightsChanged) revocations.column(sx, sz);
+            } else revocations.addAll(precise);
             revocationRevision++;
         }
     }

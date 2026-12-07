@@ -29,10 +29,11 @@ uint lanternCoarseHash(ivec3 cell, int face) {
 }
 
 int lanternCoarseState(ivec3 cell) {
-    ivec3 section = (cell >> 4) - CoarseOrigin.xyz;
-    if (any(lessThan(section, ivec3(0))) || any(greaterThanEqual(section, CoarseGrid.xyz))) return 0;
-    return int(round(255.0 * texelFetch(LanternCoarseKnown,
-        ivec2(section.x, section.y * CoarseGrid.z + section.z), 0).r));
+    ivec3 tile = (cell >> 3) - CoarseOrigin.xyz * 2;
+    ivec3 size = CoarseGrid.xyz * 2;
+    if (any(lessThan(tile, ivec3(0))) || any(greaterThanEqual(tile, size))) return 0;
+    int index = tile.x + size.x * (tile.z + size.z * tile.y);
+    return int(round(255.0 * texelFetch(LanternCoarseKnown, ivec2(index & 511, index >> 9), 0).r));
 }
 
 bool lanternCoarseKnown(ivec3 cell) { return (lanternCoarseState(cell) & 1) != 0; }
