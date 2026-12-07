@@ -2,10 +2,13 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 /** Owned by one view renderer. The meter batch and frozen gain never escape to the solver. */
 public final class ViewExposure {
+    // Clear daylight keeps a brighter diffuse reference through adaptation.
+    private static final double DAYLIGHT_REFERENCE_LUMINANCE = 0.40;
     private final CameraExposure meter = new CameraExposure();
     private Object world;
     private long previous;
     private double x, y, z, dt;
+    private double referenceLuminance = CameraExposure.TARGET_LUMINANCE;
     private boolean initialized, frozen, enabled;
     private float gain = 1;
 
@@ -18,6 +21,10 @@ public final class ViewExposure {
     }
 
     public void begin(Object identity, boolean active, long now, double px, double py, double pz) {
+        begin(identity, active, now, px, py, pz, 0);
+    }
+
+    public void begin(Object identity, boolean active, long now, double px, double py, double pz, float daylight) {
         double dx = px - x, dy = py - y, dz = pz - z;
         boolean discontinuity = !initialized || identity != world || dx*dx + dy*dy + dz*dz > 32*32;
         if (discontinuity) meter.reset();
@@ -28,13 +35,15 @@ public final class ViewExposure {
         x = px; y = py; z = pz;
         enabled = active && initialized;
         frozen = false;
+        referenceLuminance = CameraExposure.TARGET_LUMINANCE
+            + daylight * (DAYLIGHT_REFERENCE_LUMINANCE - CameraExposure.TARGET_LUMINANCE);
         meter.beginMetering();
     }
 
     public CameraExposure meter() { return meter; }
     public float freeze(boolean adapt) {
         if (!frozen) {
-            if (enabled && adapt) meter.update(dt);
+            if (enabled && adapt) meter.update(dt, referenceLuminance);
             gain = enabled ? meter.gain() : 1;
             frozen = true;
         }

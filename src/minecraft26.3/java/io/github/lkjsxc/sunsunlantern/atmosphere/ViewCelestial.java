@@ -21,13 +21,13 @@ public final class ViewCelestial {
         active = LanternOptions.giEnabled() && level != null && level.dimension() == Level.OVERWORLD;
         exposure = viewExposure;
         var camera = state.cameraRenderState;
-        exposure.begin(level, active && camera.fogType == FogType.NONE && !state.renderWireframeTerrain,
-            System.nanoTime(), camera.pos.x, camera.pos.y, camera.pos.z);
         if (active) {
             float partial = level.tickRateManager().runsNormally() ? state.worldPartialTicks : 0;
             CelestialModel.evaluate(level.getOverworldClockTime(), partial,
                 level.getRainLevel(partial), level.getThunderLevel(partial), FRAME);
         }
+        exposure.begin(level, active && camera.fogType == FogType.NONE && !state.renderWireframeTerrain,
+            System.nanoTime(), camera.pos.x, camera.pos.y, camera.pos.z, active ? FRAME.daylight() : 0);
     }
 
     public static boolean active() { return active; }

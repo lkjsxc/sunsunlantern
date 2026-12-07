@@ -83,10 +83,14 @@ public final class CameraExposure {
     public float gain() { return gain; }
 
     public double targetEv() {
+        return targetEv(TARGET_LUMINANCE);
+    }
+
+    private double targetEv(double referenceLuminance) {
         if (accepted == 0) return ev;
         // The floor is exactly the brightest gain we permit for genuinely black samples.
-        double floor = TARGET_LUMINANCE / Math.scalb(1.0, (int) MAX_EV);
-        double target = Math.log(TARGET_LUMINANCE / Math.max(floor, meanLuminance())) / LOG_2;
+        double floor = referenceLuminance / Math.scalb(1.0, (int) MAX_EV);
+        double target = Math.log(referenceLuminance / Math.max(floor, meanLuminance())) / LOG_2;
         return Math.max(MIN_EV, Math.min(MAX_EV, target));
     }
 
@@ -94,8 +98,12 @@ public final class CameraExposure {
      * integration in EV space for a constant target, including fractional frames.
      * No trustworthy samples => hold the previous exposure, regardless of dt. */
     public void update(double dt) {
+        update(dt, TARGET_LUMINANCE);
+    }
+
+    void update(double dt, double referenceLuminance) {
         if (!(dt > 0) || !Double.isFinite(dt) || accepted == 0) return;
-        double target = targetEv();
+        double target = targetEv(referenceLuminance);
         double tau = target > ev ? DARK_ADAPTATION_SECONDS : BRIGHT_ADAPTATION_SECONDS;
         ev += (target - ev) * -Math.expm1(-dt / tau);
         ev = Math.max(MIN_EV, Math.min(MAX_EV, ev));

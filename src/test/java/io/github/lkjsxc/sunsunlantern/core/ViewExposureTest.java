@@ -7,6 +7,21 @@ import java.nio.ByteOrder;
 import org.junit.jupiter.api.Test;
 
 final class ViewExposureTest {
+    @Test void daylightPreservesBrighterAdaptedTerrainAndHoldsWithoutPublishedSamples() {
+        Object world = new Object();
+        var view = new ViewExposure();
+        view.begin(world, true, 1, 0, 0, 0, 1);
+        view.freeze(true);
+        view.begin(world, true, 60_000_000_001L, 0, 0, 0, 1);
+        view.meter().addSample(0.4f, 0.4f, 0.4f, true);
+        assertEquals(1, view.freeze(true), 1e-6);
+        view.begin(world, true, 120_000_000_001L, 0, 0, 0, 0);
+        assertEquals(1, view.freeze(true), 1e-6);
+        view.begin(world, true, 180_000_000_001L, 0, 0, 0, 0);
+        view.meter().addSample(0.4f, 0.4f, 0.4f, true);
+        assertEquals(0.45, view.freeze(true), 1e-6);
+    }
+
     @Test void monotonicViewGainFreezesOnceAndResetsOnlyAtDiscontinuities() {
         Object world = new Object();
         ViewExposure view = new ViewExposure();
