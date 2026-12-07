@@ -44,16 +44,22 @@ final class CoarseScene {
         Arrays.fill(cells, VoxelTransport.UNKNOWN); Arrays.fill(tops, Integer.MAX_VALUE);
         REVOKED_IMAGE = new Image(new ShadowVolume.TransportSection(cells, tops, List.of()), false);
     }
-    record Bounds(int x, int y, int z, int width, int height, int depth, int support) {
+    record Bounds(int x, int y, int z, int width, int height, int depth, int support, int archiveMargin) {
         Bounds(int x, int y, int z, int width, int height, int depth) {
             this(x, y, z, width, height, depth, 0);
+        }
+        Bounds(int x, int y, int z, int width, int height, int depth, int support) {
+            this(x, y, z, width, height, depth, support, 0);
         }
         int sections() { return width * height * depth; }
         int receiverWidth() { return width - 2 * support; }
         int receiverDepth() { return depth - 2 * support; }
         boolean receiverColumn(int sx, int sz) {
-            return sx >= x + support && sx < x + width - support
-                && sz >= z + support && sz < z + depth - support;
+            return containsColumn(sx, sz, support);
+        }
+        boolean containsColumn(int sx, int sz, int margin) {
+            return sx >= x + margin && sx < x + width - margin
+                && sz >= z + margin && sz < z + depth - margin;
         }
         CoarseField.Bounds blocks() {
             return new CoarseField.Bounds((x + support) << 4, y << 4, (z + support) << 4,
@@ -105,9 +111,10 @@ final class CoarseScene {
         // DH can draw receiver faces outside normal render distance. Reuse the
         // resident margin for them as well as for rays, with no extra chunk loads.
         boolean readArchive = archive != null && DhCoarseArchive.renderingEnabled();
-        int radius = Math.max(1, renderDistance) + (readArchive ? 2 : 1), minY = level.getMinSectionY();
+        int archiveMargin = readArchive ? 1 : 0;
+        int radius = Math.max(1, renderDistance) + 1 + archiveMargin, minY = level.getMinSectionY();
         Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
-            2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, RAY_ONLY_MARGIN);
+            2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, RAY_ONLY_MARGIN, archiveMargin);
         if (!next.equals(bounds)) move(next, camera.getY() >> 4);
         near.sealTransportEdits();
         // Residency is not geometry. Keep immutable coverage across unloads and
@@ -637,13 +644,14 @@ final class CoarseScene {
         @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
             int sx = x >> 4, sz = z >> 4;
             var image = section(sx, y >> 4, sz);
-            // Only a fully captured air section above its heightmap certifies
-            // the rising ray at the actual lateral boundary of the capture.
-            return image != null && image.data == OPEN && columnOutsideCapture(nextX >> 4, nextZ >> 4);
-        }
-        private boolean columnOutsideCapture(int sx, int sz) {
+            if (image == null || image.data != OPEN) return false;
             var b = sectionBounds;
-            return sx < b.x || sz < b.z || sx >= b.x + b.width || sz >= b.z + b.depth;
+            int tx = nextX >> 4, tz = nextZ >> 4;
+            if (!b.containsColumn(tx, tz, 0)) return true;
+            // The ray only calls this on missing voxels. An unfinished archive
+            // ring must preserve the certified edge of the client capture.
+            return b.archiveMargin != 0 && !image.archived && section(tx, y >> 4, tz) == null
+                && b.containsColumn(sx, sz, b.archiveMargin) && !b.containsColumn(tx, tz, b.archiveMargin);
         }
         @Override public int emission(int x, int y, int z) {
             var image = section(x >> 4, y >> 4, z >> 4);

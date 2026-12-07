@@ -200,6 +200,29 @@ class CoarseSceneTest {
         assertEquals(1, mask[0]);
     }
 
+    @Test void missingArchiveRingPreservesOnlyTheCertifiedClientSkyEdge() {
+        var scene = new CoarseScene();
+        scene.move(new CoarseScene.Bounds(-1, 0, -1, 5, 4, 5, 0, 1), 0);
+        scene.set(13, 0, floor(List.of()));
+        scene.set(13, 1, CoarseScene.airSection(1, new int[256]));
+        var missingArchive = scene.publish();
+
+        assertTrue(missingArchive.openSkyEdge(47, 22, 20, 48, 20));
+        assertFalse(missingArchive.openSkyEdge(32, 22, 20, 31, 20));
+        assertFalse(missingArchive.openSkyEdge(47, 2, 20, 48, 20));
+        var sun = new Sun(.2, Math.sqrt(.96), 0, 1, 1, 1, 1, 0, 0, 0, 0);
+        assertEquals(Math.sqrt(.96), solve(missingArchive, sun).incident(43, 0, 20, 1)[0], .001);
+
+        int[] blocked = new int[4096];
+        Arrays.fill(blocked, VoxelTransport.BLOCKER);
+        scene.set(14, 1, new CoarseScene.Image(
+            new ShadowVolume.TransportSection(blocked, new int[256], List.of()), false, true));
+        var capturedArchive = scene.publish();
+
+        assertFalse(capturedArchive.openSkyEdge(47, 22, 20, 48, 20));
+        assertEquals(0, solve(capturedArchive, sun).incident(43, 0, 20, 1)[0]);
+    }
+
     @Test void decodedBlockEditRevokesOnlyDependentSections() {
         var scene = scene(floor(List.of()));
         var before = scene.snapshot();
