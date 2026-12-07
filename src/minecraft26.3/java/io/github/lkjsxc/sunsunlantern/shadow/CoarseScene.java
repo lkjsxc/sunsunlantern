@@ -27,6 +27,8 @@ import net.minecraft.world.level.levelgen.Heightmap;
 final class CoarseScene {
     private static final long CAPTURE_NS = 500_000;
     private static final int RAY_ONLY_MARGIN = DistantHorizonsSupport.available() ? 0 : 1;
+    private static final int LOCAL_RANKS = 1 + Math.max(CoarseTerrain.LOCAL_RADIUS + CoarseTerrain.LOCAL_SUPPORT,
+        CoarseTerrain.LOCAL_HEIGHT + Math.max(CoarseTerrain.LOCAL_BELOW, CoarseTerrain.LOCAL_ABOVE));
     private static final int[] AIR = new int[4096], OPEN_TOPS = new int[256];
     private static final ShadowVolume.TransportSection OPEN;
     static {
@@ -214,6 +216,21 @@ final class CoarseScene {
         return snapshot;
     }
 
+    /** Every resident section in the inclusive range has been read.
+     * Absent chunks stay unknown; rays stop there in every solve. */
+    boolean capturedAround(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        if (bounds == null) return false;
+        int y0 = Math.max(minY, bounds.y), y1 = Math.min(maxY, bounds.y + bounds.height - 1);
+        for (int sz = Math.max(minZ, bounds.z); sz <= Math.min(maxZ, bounds.z + bounds.depth - 1); sz++)
+            for (int sx = Math.max(minX, bounds.x); sx <= Math.min(maxX, bounds.x + bounds.width - 1); sx++) {
+                int column = column(sx, sz);
+                if (chunks[column] == null) continue;
+                if (capture != null && capture.column == column && capture.sy >= y0 && capture.sy <= y1) return false;
+                for (int y = y0; y <= y1; y++) if (dirty.get(index(column, y))) return false;
+            }
+        return true;
+    }
+
     void chunkChanged(ClientLevel level, int sx, int sz, boolean unloaded) {
         if (level != world || bounds == null) return;
         int column = column(sx, sz);
@@ -365,7 +382,7 @@ final class CoarseScene {
             }
         }
         // Counting sort avoids boxing section coordinates on each chunk crossing.
-        int max = Math.max(bounds.width, Math.max(Math.abs(cameraY - bounds.y),
+        int max = LOCAL_RANKS + Math.max(bounds.width, Math.max(Math.abs(cameraY - bounds.y),
             Math.abs(bounds.y + bounds.height - 1 - cameraY)) * 3);
         int[] counts = new int[max + 1];
         for (int i = 0; i < bounds.sections(); i++) counts[distance(i, cameraY)]++;
@@ -379,8 +396,14 @@ final class CoarseScene {
         int x = slot % bounds.width, z = slot / bounds.width % bounds.depth;
         int y = slot / columns.length + bounds.y;
         int horizontal = Math.max(Math.abs(x - bounds.width / 2), Math.abs(z - bounds.depth / 2));
-        // Finish the visible horizon while deeper sections are still being copied.
-        return Math.max(horizontal, Math.abs(y - cameraY) * 3);
+        int vertical = y - cameraY;
+        // The field around the camera waits for every section its rays can read.
+        if (horizontal <= CoarseTerrain.LOCAL_RADIUS + CoarseTerrain.LOCAL_SUPPORT
+            && vertical >= -CoarseTerrain.LOCAL_HEIGHT - CoarseTerrain.LOCAL_BELOW
+            && vertical <= CoarseTerrain.LOCAL_HEIGHT + CoarseTerrain.LOCAL_ABOVE)
+            return Math.min(LOCAL_RANKS - 1, Math.max(horizontal, Math.abs(vertical)));
+        // Then finish the visible horizon while deeper sections are still being copied.
+        return LOCAL_RANKS + Math.max(horizontal, Math.abs(vertical) * 3);
     }
     private int nextDirty() {
         if (dirty.isEmpty()) return -1;
@@ -639,6 +662,18 @@ final class CoarseScene {
             int x = sx - b.x, y = sy - b.y, z = sz - b.z;
             return x < 0 || y < 0 || z < 0 || x >= b.width || y >= b.height || z >= b.depth
                 ? null : columns[x + b.width * z].images[y];
+        }
+        /** Identical voxel, height and source data in an inclusive range of sections. */
+        boolean sameSections(Snapshot other, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+            if (other == this) return true;
+            if (other == null) return false;
+            for (int sz = minZ; sz <= maxZ; sz++) for (int sx = minX; sx <= maxX; sx++)
+                for (int sy = minY; sy <= maxY; sy++) {
+                    var a = section(sx, sy, sz); var b = other.section(sx, sy, sz);
+                    if (a == b) continue;
+                    if (a == null || b == null || a.data != b.data || a.receivers != b.receivers) return false;
+                }
+            return true;
         }
         boolean knownSection(int sx, int sy, int sz) {
             return sectionBounds.receiverColumn(sx, sz) && section(sx, sy, sz) != null;

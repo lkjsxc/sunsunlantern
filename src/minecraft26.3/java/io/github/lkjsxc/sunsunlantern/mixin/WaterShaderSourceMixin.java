@@ -68,7 +68,7 @@ abstract class WaterShaderSourceMixin {
                             bool useMesh = false;
                             if (coverage < 1.0) {
                                 vec3 coarse = lanternCoarseValue(lanternAlbedo.rgb * localTint,
-                                    coarseNormal, lanternBlockSky.y, lanternGiPosition, 0, useMesh);
+                                    coarseNormal, lanternGiPosition, 0, useMesh);
                                 if (!useMesh) radiance = mix(coarse, gi, coverage);
                             }
                             vec3 displayed = lanternDisplay(radiance, GiBeam.w);

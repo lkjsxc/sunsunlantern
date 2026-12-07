@@ -103,6 +103,32 @@ public final class DirtyRegions {
         return result;
     }
 
+    /** Whether a change to terrain, sky height or a placed light lies in the inclusive
+     * range of sections. A column has every height. Held lights are not terrain. */
+    public boolean touches(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        if (all) return true;
+        for (var set : java.util.List.of(voxels, sky, sources)) for (var voxel : set) {
+            int x = voxel.x >> 4, y = voxel.y >> 4, z = voxel.z >> 4;
+            if (x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ) return true;
+        }
+        for (var section : sections)
+            if (section.x >= minX && section.x <= maxX && section.y >= minY && section.y <= maxY
+                && section.z >= minZ && section.z <= maxZ) return true;
+        for (var column : columns)
+            if (column.x >= minX && column.x <= maxX && column.z >= minZ && column.z <= maxZ) return true;
+        return false;
+    }
+
+    /** Counts and one example of each kind, for timing logs. */
+    @Override public String toString() {
+        if (all) return "all";
+        return "voxels=" + voxels.size() + first(voxels) + " sky=" + sky.size() + first(sky)
+            + " sources=" + sources.size() + first(sources) + " held=" + held.size() + first(held)
+            + " sections=" + sections.size() + first(sections) + " columns=" + columns.size() + first(columns);
+    }
+
+    private static String first(Set<?> set) { return set.isEmpty() ? "" : set.iterator().next().toString(); }
+
     public boolean isEmpty() {
         return !all && voxels.isEmpty() && sky.isEmpty() && sources.isEmpty() && held.isEmpty() && sections.isEmpty() && columns.isEmpty();
     }

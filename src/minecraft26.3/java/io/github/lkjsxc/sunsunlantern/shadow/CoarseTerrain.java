@@ -48,7 +48,9 @@ public final class CoarseTerrain {
         .withUniform("LanternCoarseLight", UniformType.COMBINED_IMAGE_SAMPLER)
         .withUniform("LanternCoarsePreviousKeys", UniformType.COMBINED_IMAGE_SAMPLER)
         .withUniform("LanternCoarsePreviousLight", UniformType.COMBINED_IMAGE_SAMPLER)
-        .withUniform("LanternCoarseKnown", UniformType.COMBINED_IMAGE_SAMPLER).build();
+        .withUniform("LanternCoarseKnown", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("LanternCoarseLocalKeys", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("LanternCoarseLocalLight", UniformType.COMBINED_IMAGE_SAMPLER).build();
     private static final CoarseScene CAPTURE = new CoarseScene();
     private static final CoarseFrameTrace TRACE = CoarseFrameTrace.open();
     private static CoarseFrameTrace.Frame traceFrame;
@@ -102,6 +104,98 @@ public final class CoarseTerrain {
     private static GpuTextureView knownView;
     private static int knownWidth, knownHeight;
     private static ByteBuffer staging, knownStaging;
+
+    // The same transport over the chunks around the camera. A whole-domain solve
+    // restarts whenever its bounds or any captured section change, so on the move
+    // it cannot keep faces just past the near field supplied. This small field can.
+    // Sections: receivers reach RADIUS chunks and HEIGHT sections from the camera's.
+    // The 56-block Sun ray reads SUPPORT chunks sideways and ABOVE sections up;
+    // an 18-block gather ray reads BELOW sections down.
+    static final int LOCAL_RADIUS = 2, LOCAL_HEIGHT = 3, LOCAL_SUPPORT = 4, LOCAL_ABOVE = 4, LOCAL_BELOW = 2;
+    private static final Executor LOCAL_WORKER = Executors.newSingleThreadExecutor(task -> {
+        var thread = new Thread(task, "Sunsun Lantern local diffuse field");
+        thread.setDaemon(true);
+        thread.setPriority(Thread.NORM_PRIORITY - 2);
+        return thread;
+    });
+    /** Receiver bounds, the section columns its rays can read, and the light it was solved for. */
+    record LocalKey(CoarseField.Bounds bounds, int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
+                    long generation, Quality quality) {
+        static LocalKey around(CoarseScene.Snapshot scene, Vec3 eye, int minSection, int maxSection,
+                               long generation, Quality quality) {
+            int cx = (int) Math.floor(eye.x) >> 4, cy = (int) Math.floor(eye.y) >> 4, cz = (int) Math.floor(eye.z) >> 4;
+            int x0 = Math.max(cx - LOCAL_RADIUS, scene.sectionX()), z0 = Math.max(cz - LOCAL_RADIUS, scene.sectionZ());
+            int x1 = Math.min(cx + LOCAL_RADIUS, scene.sectionX() + scene.sectionWidth() - 1);
+            int z1 = Math.min(cz + LOCAL_RADIUS, scene.sectionZ() + scene.sectionDepth() - 1);
+            int y0 = Math.max(cy - LOCAL_HEIGHT, minSection), y1 = Math.min(cy + LOCAL_HEIGHT, maxSection);
+            if (x1 < x0 || z1 < z0 || y1 < y0) return null;
+            return new LocalKey(new CoarseField.Bounds(x0 << 4, y0 << 4, z0 << 4,
+                (x1 - x0 + 1) << 4, (y1 - y0 + 1) << 4, (z1 - z0 + 1) << 4),
+                x0 - LOCAL_SUPPORT, y0 - LOCAL_BELOW, z0 - LOCAL_SUPPORT,
+                x1 + LOCAL_SUPPORT, y1 + LOCAL_ABOVE, z1 + LOCAL_SUPPORT, generation, quality);
+        }
+        boolean sameField(LocalKey other) {
+            return other != null && bounds.equals(other.bounds) && quality == other.quality;
+        }
+    }
+    record LocalResult(CoarseField field, CoarseAtlas atlas, long workerNs, boolean reused) {}
+    /** Held lights stay with the near field: their reach ends inside it, and a
+     * moving hand would restart this solve on every frame. */
+    private record WithoutHeld(CoarseScene.Snapshot scene) implements CoarseField.RegionalScene {
+        @Override public List<CoarseField.Bounds> receiverRegions() { return scene.receiverRegions(); }
+        @Override public int cell(int x, int y, int z) { return scene.cell(x, y, z); }
+        @Override public boolean openSky(int x, int y, int z) { return scene.openSky(x, y, z); }
+        @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
+            return scene.openSkyEdge(x, y, z, nextX, nextZ);
+        }
+        @Override public List<VoxelTransport.Emitter> emitters(int x, int y, int z) { return scene.emitters(x, y, z); }
+        @Override public int emission(int x, int y, int z) { return scene.emission(x, y, z); }
+    }
+    static final class LocalJob {
+        final LocalKey key;
+        final CoarseScene.Snapshot scene;
+        final long edits;
+        final CompletableFuture<LocalResult> result = new CompletableFuture<>();
+
+        LocalJob(LocalKey key, CoarseScene.Snapshot scene, long edits) {
+            this.key = key; this.scene = scene; this.edits = edits;
+        }
+
+        /** A prior field is passed only for unchanged bounds, quality and sections in reach. */
+        void submit(Executor executor, CoarseField prior, Sun sun) {
+            executor.execute(() -> {
+                if (result.isCancelled()) return;
+                try {
+                    long start = System.nanoTime();
+                    var prepared = new WithoutHeld(scene.prepare());
+                    CoarseField field = prior;
+                    if (field != null) field.restart(prepared, sun);
+                    else field = new CoarseField(prepared, key.bounds, sun, key.quality);
+                    while (!field.complete()) {
+                        if (result.isCancelled()) return;
+                        field.advance(SLICE_NS);
+                    }
+                    while (!field.prepareSnapshot(SLICE_NS)) if (result.isCancelled()) return;
+                    var builder = new CoarseAtlas.Builder(field.snapshot(), prepared, field.faceCount());
+                    while (!builder.complete()) {
+                        if (result.isCancelled()) return;
+                        builder.advance(SLICE_NS);
+                    }
+                    result.complete(new LocalResult(field, builder.result(), System.nanoTime() - start, prior != null));
+                } catch (Throwable failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
+        }
+    }
+    private static LocalJob localPending;
+    private static LocalKey localLatest, localCurrentKey, localUploadingKey;
+    private static CoarseScene.Snapshot localLatestScene;
+    private static CoarseField localField;
+    private static Atlas localCurrent, localUploading;
+    // Changes in reach since the world was entered, and the count each table was solved after.
+    private static long localEdits, localCurrentEdits, localUploadingEdits;
+    private static boolean localFailed;
 
     static final class Work {
         final long epoch, sequence, startedNs;
@@ -342,11 +436,75 @@ public final class CoarseTerrain {
     }
     private static void revoke(DirtyRegions dirty) {
         if (dirty.isEmpty()) return;
+        if (TIMING) LanternClient.LOGGER.info("GI coarse revoke ns={} {}", System.nanoTime(), dirty);
+        // A table solved for the previous chunk can still be on screen while its successor is prepared.
+        // It stays there for faces nothing else supplies, but may no longer stand in for a revoked one.
+        // The running solve finishes: cancelling it on each step of a nearby flow would never let one end.
+        for (var key : new LocalKey[] {localLatest, localUploadingKey, localCurrentKey})
+            if (key != null && dirty.touches(key.minX, key.minY, key.minZ, key.maxX, key.maxY, key.maxZ)) {
+                localEdits++; localLatestScene = null;
+                break;
+            }
         retireWork();
         if (current != null && current.coverage.revoke(dirty)) knownDirty = true;
         if (previous != null && previous.coverage.revoke(dirty)) knownDirty = true;
     }
+    private static void dropLocal() {
+        if (localPending != null) { localPending.result.cancel(false); localPending = null; }
+        if (localUploading != null) { localUploading.close(); localUploading = null; }
+        if (localCurrent != null) { localCurrent.close(); localCurrent = null; }
+        localLatest = localCurrentKey = localUploadingKey = null; localLatestScene = null; localField = null;
+    }
+
+    /** @return whether this frame's atlas upload budget was spent here */
+    private static boolean local(ClientLevel level, long now) {
+        if (localFailed) return false;
+        if (localPending != null && localPending.result.isDone()) {
+            var job = localPending;
+            localPending = null;
+            try {
+                var done = job.result.join();
+                localField = done.field();
+                if (localUploading != null) localUploading.close();
+                localUploading = new Atlas(done.atlas(), null); localUploadingKey = job.key;
+                localUploadingEdits = job.edits;
+                if (TIMING) LanternClient.LOGGER.info("GI local publish ns={} faces={} groups={} workerNs={} reused={} bounds={}",
+                    now, done.atlas().faces(), done.field().groupCount(), done.workerNs(), done.reused(), job.key.bounds());
+            } catch (RuntimeException failure) {
+                LanternClient.LOGGER.error("Local diffuse transport failed; the whole-domain field continues alone", failure);
+                dropLocal(); localFailed = true;
+                return false;
+            }
+        }
+        boolean uploaded = false;
+        if (localUploading != null) {
+            uploaded = true;
+            if (localUploading.upload(UPLOAD_ROWS)) {
+                if (localCurrent != null) localCurrent.close();
+                localCurrent = localUploading; localCurrentKey = localUploadingKey;
+                localCurrentEdits = localUploadingEdits;
+                localUploading = null; localUploadingKey = null;
+            }
+        }
+        if (localPending != null || localUploading != null) return uploaded;
+        var key = LocalKey.around(captured, eye, level.getMinSectionY(), level.getMaxSectionY(), viewGeneration, requestedQuality);
+        if (key == null) return uploaded;
+        boolean sameSections = localLatestScene != null
+            && captured.sameSections(localLatestScene, key.minX, key.minY, key.minZ, key.maxX, key.maxY, key.maxZ);
+        if (key.equals(localLatest) && sameSections) return uploaded;
+        // A partly read neighbourhood would stop rays early and publish shade that is not there.
+        if (!CAPTURE.capturedAround(key.minX, key.minY, key.minZ, key.maxX, key.maxY, key.maxZ)) return uploaded;
+        var prior = key.sameField(localLatest) && sameSections ? localField : null;
+        if (TIMING) LanternClient.LOGGER.info("GI local solve ns={} bounds={} generation={} sameKey={} sameSections={} reuse={}",
+            now, key.bounds(), key.generation(), key.equals(localLatest), sameSections, prior != null);
+        localField = null; localLatest = key; localLatestScene = captured;
+        localPending = new LocalJob(key, captured, localEdits);
+        localPending.submit(LOCAL_WORKER, prior, viewSun);
+        return uploaded;
+    }
+
     private static void invalidate() {
+        dropLocal();
         retireWork();
         if (current != null) { current.close(); current = null; }
         if (previous != null) { previous.close(); previous = null; }
@@ -393,6 +551,12 @@ public final class CoarseTerrain {
             }
             waiting = null;
         }
+        boolean localUpload;
+        try { localUpload = local(level, now); }
+        catch (RuntimeException failure) {
+            LanternClient.LOGGER.error("Local diffuse atlas unavailable; the whole-domain field continues alone", failure);
+            dropLocal(); localFailed = true; localUpload = false;
+        }
         boolean uploaded = false;
         // Batch speculative updates while moving to avoid submitting two
         // texture copies on every frame.
@@ -401,7 +565,7 @@ public final class CoarseTerrain {
             && current.scene.heldLights().equals(captured.heldLights());
         paceWorker = moving && retainDuringUpload;
         boolean batchUploads = paceWorker && retainedView(current.scene.bounds(), camera);
-        if (uploading != null) try {
+        if (uploading != null && !localUpload) try {
             if (uploading.rows == uploading.data.height()) uploaded = true;
             else if (!batchUploads || lastAtlasUpload == 0 || now - lastAtlasUpload >= MOVING_UPLOAD_INTERVAL_NS) {
                 uploaded = uploading.upload(batchUploads ? MOVING_UPLOAD_ROWS : UPLOAD_ROWS);
@@ -589,8 +753,9 @@ public final class CoarseTerrain {
         var encoder = device.createCommandEncoder();
         var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         Atlas a = current == null ? empty : current, b = previous == null ? empty : previous;
+        Atlas local = localCurrent == null ? empty : localCurrent;
         if (frame == null) try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(160);
+            var bytes = stack.malloc(176);
             bytes.putInt(captured.sectionWidth()).putInt(captured.sectionHeight()).putInt(captured.sectionDepth()).putInt(1);
             bytes.putInt(current == null ? -1 : current.data.mask()).putInt(previous == null ? -1 : previous.data.mask())
                 .putInt(InspectionLayer.current().ordinal()).putInt(previous == null ? 0 : 1);
@@ -622,6 +787,8 @@ public final class CoarseTerrain {
                 .putInt(bCoverage == null ? -1 : bCoverage.sourceEditMask());
             bytes.putFloat(ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0);
             bytes.putFloat(0).putFloat(0).putFloat(0);
+            bytes.putInt(localCurrent == null ? -1 : localCurrent.data.mask())
+                .putInt(localCurrentEdits == localEdits ? 1 : 0).putInt(0).putInt(0);
             bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
@@ -632,10 +799,14 @@ public final class CoarseTerrain {
         pass.setUniform("LanternCoarsePreviousKeys", b.keysView, nearest);
         pass.setUniform("LanternCoarsePreviousLight", b.lightView, nearest);
         pass.setUniform("LanternCoarseKnown", knownView, nearest);
+        pass.setUniform("LanternCoarseLocalKeys", local.keysView, nearest);
+        pass.setUniform("LanternCoarseLocalLight", local.lightView, nearest);
     }
     static long gpuBytes() {
         return (current == null ? 0 : current.data.bufferBytes())
             + (previous == null ? 0 : previous.data.bufferBytes())
+            + (localCurrent == null ? 0 : localCurrent.data.bufferBytes())
+            + (localUploading == null ? 0 : localUploading.data.bufferBytes())
             + (uploading == null ? 0 : uploading.data.bufferBytes())
             + (empty == null ? 0 : empty.data.bufferBytes()) + (long) knownWidth * knownHeight;
     }
@@ -650,7 +821,7 @@ public final class CoarseTerrain {
         end(); invalidate();
         world = null; requestedQuality = null; viewSun = null; viewGeneration = 0;
         eye = null; lastHorizontalMotion = lastAtlasUpload = 0; paceWorker = false;
-        captured = knownSnapshot = null; knownCurrent = knownPrevious = null; unavailable = false; requestedSource = null; transition = null;
+        captured = knownSnapshot = null; knownCurrent = knownPrevious = null; unavailable = false; localFailed = false; requestedSource = null; transition = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
     }
     static void close() {
