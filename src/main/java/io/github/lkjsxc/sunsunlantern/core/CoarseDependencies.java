@@ -13,19 +13,23 @@ import java.util.Map;
 import java.util.Set;
 
 /** Coarse dependencies observed during the original voxel solve. Group reads
- * and receiver validity in half-sections to limit unrelated invalidation. */
+ * and receiver validity in four-block tiles to limit unrelated invalidation. */
 public final class CoarseDependencies implements Scene {
-    public static final int TILES_PER_SECTION = 2;
-    private static final int TILE_SHIFT = 3;
+    private static final int TILE_SHIFT = 2;
+    private static final int PER_SECTION = 4;
+    private static final int SECTION_SHIFT = 4 - TILE_SHIFT;
+    private static final int TILES_PER_BYTE = 3;
+    public static final int MASK_BYTES_PER_SECTION = 22;
     private record Tile(int x, int y, int z) {
         static Tile at(int x, int y, int z) { return new Tile(x >> TILE_SHIFT, y >> TILE_SHIFT, z >> TILE_SHIFT); }
-        Section section() { return new Section(x >> 1, y >> 1, z >> 1); }
+        Section section() { return new Section(x >> SECTION_SHIFT, y >> SECTION_SHIFT, z >> SECTION_SHIFT); }
     }
     private static final class Reads {
         final Set<Tile> tiles = new HashSet<>(), donors = new HashSet<>();
+        Set<Tile> lights;
         final Set<Section> emitters = new HashSet<>();
     }
-    private record Frozen(Set<Tile> tiles, Set<Section> emitters, Set<Tile> donors) {}
+    private record Frozen(Set<Tile> tiles, Set<Section> emitters, Set<Tile> lights, Set<Tile> donors) {}
 
     private Scene source;
     private final Map<Tile, Reads> receivers = new HashMap<>(), primary = new HashMap<>();
@@ -74,6 +78,10 @@ public final class CoarseDependencies implements Scene {
         track(x, y, z);
         return source.openSky(x, y, z);
     }
+    @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
+        track(x, y, z);
+        return source.openSkyEdge(x, y, z, nextX, nextZ);
+    }
     @Override public List<Emitter> emitters(int x, int y, int z) {
         int sx = x >> 4, sy = y >> 4, sz = z >> 4;
         if (active != null && (lastEmitterBin == null || lastEmitterBin.x() != sx
@@ -84,33 +92,28 @@ public final class CoarseDependencies implements Scene {
             for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
                 active.emitters.add(new Section(sx + dx, sy + dy, sz + dz));
         }
-        var lights = source.emitters(x, y, z);
-        for (var light : lights) {
-            if (Math.abs(light.x() - x - .5) > 13 || Math.abs(light.y() - y - .5) > 13
-                || Math.abs(light.z() - z - .5) > 13) continue;
-            // A solid source's expanded position may straddle its block or
-            // the neighboring voxel whose opening made it visible.
-            int lx = (int) Math.floor(light.x()), ly = (int) Math.floor(light.y()), lz = (int) Math.floor(light.z());
-            for (int ty = (ly - 1) >> TILE_SHIFT; ty <= (ly + 1) >> TILE_SHIFT; ty++)
-                for (int tz = (lz - 1) >> TILE_SHIFT; tz <= (lz + 1) >> TILE_SHIFT; tz++)
-                    for (int tx = (lx - 1) >> TILE_SHIFT; tx <= (lx + 1) >> TILE_SHIFT; tx++)
-                        track(tx << TILE_SHIFT, ty << TILE_SHIFT, tz << TILE_SHIFT);
-        }
-        return lights;
+        return source.emitters(x, y, z);
     }
+
+    @Override public void receivedLight(double x, double y, double z, boolean held) {
+        if (active == null) return;
+        if (active.lights == null) active.lights = new HashSet<>();
+        int lx = (int) Math.floor(x), ly = (int) Math.floor(y), lz = (int) Math.floor(z);
+        // A solid source's expanded emission position can straddle its block.
+        int offset = held ? 0 : 1;
+        for (int ty = (ly - offset) >> TILE_SHIFT; ty <= (ly + offset) >> TILE_SHIFT; ty++)
+            for (int tz = (lz - offset) >> TILE_SHIFT; tz <= (lz + offset) >> TILE_SHIFT; tz++)
+                for (int tx = (lx - offset) >> TILE_SHIFT; tx <= (lx + offset) >> TILE_SHIFT; tx++)
+                    active.lights.add(new Tile(tx, ty, tz));
+    }
+
     @Override public int emission(int x, int y, int z) {
         track(x, y, z);
-        return source.emission(x, y, z);
+        int emission = source.emission(x, y, z);
+        if (emission != 0) receivedLight(x + .5, y + .5, z + .5, true);
+        return emission;
     }
     @Override public List<HeldLight> heldLights() { return source.heldLights(); }
-
-    void held(List<HeldLight> lights, double x, double y, double z) {
-        for (var light : lights) {
-            double dx = light.x() - x, dy = light.y() - y, dz = light.z() - z;
-            if (dx * dx + dy * dy + dz * dz < light.reach() * light.reach())
-                track((int) Math.floor(light.x()), (int) Math.floor(light.y()), (int) Math.floor(light.z()));
-        }
-    }
 
     void donor(int x, int y, int z) {
         if (active != null) active.donors.add(Tile.at(x, y, z));
@@ -122,7 +125,8 @@ public final class CoarseDependencies implements Scene {
             var sourceReads = primary.get(tile);
             var cells = new HashSet<>(reads.tiles); var emitters = new HashSet<>(reads.emitters);
             if (sourceReads != null) { cells.addAll(sourceReads.tiles); emitters.addAll(sourceReads.emitters); }
-            frozen.put(tile, new Frozen(Set.copyOf(cells), Set.copyOf(emitters), Set.copyOf(reads.donors)));
+            var lights = sourceReads == null || sourceReads.lights == null ? Set.<Tile>of() : Set.copyOf(sourceReads.lights);
+            frozen.put(tile, new Frozen(Set.copyOf(cells), Set.copyOf(emitters), lights, Set.copyOf(reads.donors)));
         });
         return new Snapshot(Map.copyOf(frozen), sweeps);
     }
@@ -132,7 +136,7 @@ public final class CoarseDependencies implements Scene {
         for (var reads : receivers.values())
             bytes += 192L + 48L * (reads.tiles.size() + reads.emitters.size() + reads.donors.size());
         for (var reads : primary.values())
-            bytes += 192L + 48L * (reads.tiles.size() + reads.emitters.size());
+            bytes += 192L + 48L * (reads.tiles.size() + reads.emitters.size() + (reads.lights == null ? 0 : reads.lights.size()));
         return bytes;
     }
 
@@ -149,12 +153,18 @@ public final class CoarseDependencies implements Scene {
             if (dirty.everything()) { affected.addAll(receivers.keySet()); return affected; }
             var tiles = new HashSet<Tile>();
             for (var voxel : dirty.voxels()) tiles.add(Tile.at(voxel.x(), voxel.y(), voxel.z()));
+            var lights = new HashSet<Tile>();
+            for (var source : dirty.sources()) lights.add(Tile.at(source.x(), source.y(), source.z()));
             var sections = dirty.sections();
             var columns = dirty.columns();
             receivers.forEach((receiver, reads) -> {
+                if (!lights.isEmpty() && reads.lights.stream().anyMatch(lights::contains)) {
+                    affected.add(receiver);
+                    return;
+                }
                 for (var tile : reads.tiles) {
                     if (tiles.contains(tile) || !sections.isEmpty() && sections.contains(tile.section())
-                        || !columns.isEmpty() && columns.contains(new Column(tile.x >> 1, tile.z >> 1))) {
+                        || !columns.isEmpty() && columns.contains(new Column(tile.x >> SECTION_SHIFT, tile.z >> SECTION_SHIFT))) {
                         affected.add(receiver);
                         return;
                     }
@@ -182,7 +192,7 @@ public final class CoarseDependencies implements Scene {
         public long approximateBytes() {
             long bytes = 64;
             for (var reads : receivers.values())
-                bytes += 128L + 40L * (reads.tiles.size() + reads.emitters.size() + reads.donors.size());
+                bytes += 128L + 40L * (reads.tiles.size() + reads.emitters.size() + reads.lights.size() + reads.donors.size());
             return bytes;
         }
     }
@@ -204,34 +214,32 @@ public final class CoarseDependencies implements Scene {
         var dirty = DirtyRegions.empty();
         if (before.size() <= after.size()) return dirty;
         for (var lights : List.of(before, current, previous)) for (var light : lights)
-            dirty.voxel((int) Math.floor(light.x()), (int) Math.floor(light.y()), (int) Math.floor(light.z()));
+            dirty.sourceVoxel((int) Math.floor(light.x()), (int) Math.floor(light.y()), (int) Math.floor(light.z()));
         return dirty;
     }
 
-    /** Expand section residency into the R8 tile grid and apply endpoint validity. */
+    /** The R8 grid stores a residency bit and three pairs of endpoint bits per byte. */
     public static void mask(byte[] known, int x, int y, int z, int width, int height, int depth,
                             ByteBuffer target, Coverage current, Coverage previous) {
-        if (known.length != width * height * depth || target.remaining() < known.length * 8)
+        if (known.length != width * height * depth || target.remaining() < known.length * MASK_BYTES_PER_SECTION)
             throw new IllegalArgumentException("wrong coarse mask size");
-        for (int ty = 0; ty < height * 2; ty++) for (int tz = 0; tz < depth * 2; tz++)
-            for (int tx = 0; tx < width; tx++) {
-                byte present = known[tx + width * ((tz >> 1) + depth * (ty >> 1))];
-                target.put(present).put(present);
-            }
-        mark(target, x * 2, y * 2, z * 2, width * 2, height * 2, depth * 2, current, 2);
-        mark(target, x * 2, y * 2, z * 2, width * 2, height * 2, depth * 2, previous, 4);
+        int start = target.position();
+        for (byte present : known) for (int at = 0; at < MASK_BYTES_PER_SECTION; at++) target.put(present);
+        mark(target, start, x, y, z, width, height, depth, current, 1);
+        mark(target, start, x, y, z, width, height, depth, previous, 2);
     }
 
-    private static void mark(ByteBuffer mask, int x, int y, int z, int width, int height, int depth,
-                             Coverage coverage, int bit) {
+    private static void mark(ByteBuffer mask, int start, int x, int y, int z, int width, int height,
+                             int depth, Coverage coverage, int bit) {
         if (coverage == null) return;
-        int start = mask.position() - width * height * depth;
         for (var tile : coverage.revoked) {
-            int lx = tile.x - x, ly = tile.y - y, lz = tile.z - z;
-            if (lx < 0 || ly < 0 || lz < 0 || lx >= width || ly >= height || lz >= depth) continue;
-            int at = start + lx + width * (lz + depth * ly);
+            int sx = (tile.x >> SECTION_SHIFT) - x, sy = (tile.y >> SECTION_SHIFT) - y;
+            int sz = (tile.z >> SECTION_SHIFT) - z;
+            if (sx < 0 || sy < 0 || sz < 0 || sx >= width || sy >= height || sz >= depth) continue;
+            int local = (tile.x & 3) + PER_SECTION * ((tile.z & 3) + PER_SECTION * (tile.y & 3));
+            int at = start + MASK_BYTES_PER_SECTION * (sx + width * (sz + depth * sy)) + local / TILES_PER_BYTE;
             byte state = mask.get(at);
-            if (state != 0) mask.put(at, (byte) (state | bit));
+            if (state != 0) mask.put(at, (byte) (state | bit << (1 + 2 * (local % TILES_PER_BYTE))));
         }
     }
 }

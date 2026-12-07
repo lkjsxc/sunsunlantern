@@ -543,12 +543,13 @@ at the patch representative. Donor links retain the actual hit face's primary
 and voxel albedo. Fast and Full use the near solver's directions, reach and
 sweep counts; no sub-block sun mask is computed for the coarse route.
 
-CoarseScene captures loaded columns over normal render distance and the full
-world height. It shares immutable ShadowVolume sections when those actual world
-coordinates are present, and incrementally copies other nonempty sections.
-Empty sections still carry real roof heights; unknown sections remain unknown.
-The near capture and solver bounds are unchanged. The single worker runs near
-work before bounded coarse slices. Snapshot freezing and GPU hash encoding also
+CoarseScene places receivers over normal render distance and the full world
+height. It shares immutable ShadowVolume sections for matching world coordinates
+and incrementally copies the rest, prioritizing sections around eye altitude.
+One additional ring of already resident chunks supplies voxel ray contacts.
+At the outer edge of this ring, a fully captured air section above its heightmap
+lets a rising ray exit into the sky. Empty sections carry roof-height evidence.
+The near solver uses its own capture and worker. Snapshot freezing and GPU hash encoding also
 yield between patches, rows or faces. Initial source-index construction and
 individual work units can exceed a slice target; traces report observed maximum
 slice time, rather than treating that target as a hard deadline.
@@ -558,7 +559,7 @@ integer hash table. Full voxel positions and normals prevent coarse cells from
 joining opposite sides of thin walls or roofs. An immutable completed table
 stays bound while its replacement is uploaded in rows. Matching completed faces
 blend; missing replacement faces retain the prior completed endpoint. A separate
-captured-section mask distinguishes pending voxel transport from absent data.
+mask records section residency and endpoint validity for four-block tiles.
 Known pending receivers use retained light or black, never mesh light. Texture
 allocation checks use each format's declared device limits. An oversized or
 failed replacement is reported and selects native renderer routing until the
@@ -574,12 +575,11 @@ encode steps independently of render cadence. New captures extend the next solve
 while the pinned worker continues to publication. If an
 older pinned or displayed snapshot already knows that section, the returning
 capture is checked against its geometry and sources. A genuine edit or
-changed recapture revokes receiver sections that depended on it. The coarse
-solver records original voxel reads, sky-height columns, source neighborhoods and
-donor links, then extends affected sections through the quality's Jacobi sweep
-count. Section granularity conservatively includes neighboring faces in the same
-section. Primary dependencies refresh on each source key; each completed endpoint
-retains its own immutable evidence.
+changed recapture revokes receiver tiles that depended on it. The coarse solver
+records voxel and sky-height reads, actual point-light contributions, source
+neighborhoods for bulk recapture, and donor links. It extends the affected tiles
+through the quality's Jacobi sweep count. Primary dependencies refresh on each
+source key. Each completed endpoint retains its own immutable evidence.
 
 Capture comparison and held-source removal run before celestial admission, so
 a newly discovered hazard retires the upload before it can justify a new Sun.

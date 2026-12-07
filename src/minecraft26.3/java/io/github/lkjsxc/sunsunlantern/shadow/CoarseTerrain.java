@@ -513,9 +513,8 @@ public final class CoarseTerrain {
         if (!knownDirty && knownCurrent == current && knownPrevious == previous
             && knownSnapshot != null && knownSnapshot.sameGeometry(captured)) { knownSnapshot = captured; return; }
         int sections = captured.sectionWidth() * captured.sectionHeight() * captured.sectionDepth();
-        int tilesPerSection = CoarseDependencies.TILES_PER_SECTION;
-        int tiles = Math.multiplyExact(sections, tilesPerSection * tilesPerSection * tilesPerSection);
-        int width = MASK_WIDTH, height = Math.ceilDiv(tiles, width);
+        int maskBytes = Math.multiplyExact(sections, CoarseDependencies.MASK_BYTES_PER_SECTION);
+        int width = MASK_WIDTH, height = Math.ceilDiv(maskBytes, width);
         int size = Math.multiplyExact(width, height);
         checkTexture(GpuFormat.R8_UNORM, width, height);
         if (known == null || knownWidth != width || knownHeight != height) {

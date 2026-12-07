@@ -144,8 +144,7 @@ final class CoarseScene {
             }
             var section = chunk.getSection(sy - level.getMinSectionY());
             if (section.hasOnlyAir()) {
-                set(column, sy, OpenAirSections.entirelyAbove(sy, tops) ? OPEN_IMAGE
-                    : new Image(new ShadowVolume.TransportSection(AIR, tops, List.of()), false), retained);
+                set(column, sy, airSection(sy, tops), retained);
                 copied++;
             } else capture = new Capture(column, sx, sy, sz, section, tops);
         }
@@ -199,7 +198,8 @@ final class CoarseScene {
         if (level != world || bounds == null) return;
         int column = column(pos.getX() >> 4, pos.getZ() >> 4);
         if (column < 0) {
-            if (edit.geometry() || edit.removedSource()) revocations.voxel(pos.getX(), pos.getY(), pos.getZ());
+            if (edit.geometry()) revocations.voxel(pos.getX(), pos.getY(), pos.getZ());
+            if (edit.removedSource()) revocations.sourceVoxel(pos.getX(), pos.getY(), pos.getZ());
             if (edit.height()) revocations.blockColumn(pos.getX(), pos.getZ());
             return;
         }
@@ -216,7 +216,8 @@ final class CoarseScene {
         if (column < 0) return;
         int editedY = pos.getY() >> 4;
         var editedVoxel = DirtyRegions.empty();
-        if (edit.geometry() || edit.removedSource()) editedVoxel.voxel(pos.getX(), pos.getY(), pos.getZ());
+        if (edit.geometry()) editedVoxel.voxel(pos.getX(), pos.getY(), pos.getZ());
+        if (edit.removedSource()) editedVoxel.sourceVoxel(pos.getX(), pos.getY(), pos.getZ());
         // An older atlas can still have read this block after its capture
         // shifted out of the local sampled sections.
         revocations.addAll(editedVoxel);
@@ -276,6 +277,11 @@ final class CoarseScene {
         }
     }
 
+    static Image airSection(int sy, int[] tops) {
+        return OpenAirSections.entirelyAbove(sy, tops) ? OPEN_IMAGE
+            : new Image(new ShadowVolume.TransportSection(AIR, tops, List.of()), false);
+    }
+
     private static boolean receiver(int cell) { return cell >= VoxelTransport.DIFFUSE || cell == VoxelTransport.INSET_TOP; }
     private static int sourceOrder(Source s) { return (s.z() & 15) * 256 + (s.x() & 15) * 16 + (s.y() & 15); }
     private static int[] readTops(ChunkAccess chunk) {
@@ -316,7 +322,7 @@ final class CoarseScene {
         }
         // Counting sort avoids boxing section coordinates on each chunk crossing.
         int max = Math.max(bounds.width, Math.max(Math.abs(cameraY - bounds.y),
-            Math.abs(bounds.y + bounds.height - 1 - cameraY))) + 1;
+            Math.abs(bounds.y + bounds.height - 1 - cameraY)) * 3);
         int[] counts = new int[max + 1];
         for (int i = 0; i < bounds.sections(); i++) counts[distance(i, cameraY)]++;
         int sum = 0;
@@ -328,7 +334,9 @@ final class CoarseScene {
     private int distance(int slot, int cameraY) {
         int x = slot % bounds.width, z = slot / bounds.width % bounds.depth;
         int y = slot / columns.length + bounds.y;
-        return Math.max(Math.max(Math.abs(x - bounds.width / 2), Math.abs(z - bounds.depth / 2)), Math.abs(y - cameraY));
+        int horizontal = Math.max(Math.abs(x - bounds.width / 2), Math.abs(z - bounds.depth / 2));
+        // Finish the visible horizon while deeper sections are still being copied.
+        return Math.max(horizontal, Math.abs(y - cameraY) * 3);
     }
     private int nextDirty() {
         if (dirty.isEmpty()) return -1;
@@ -548,15 +556,25 @@ final class CoarseScene {
         @Override public int cell(int x, int y, int z) {
             int sx = x >> 4, sz = z >> 4;
             var image = section(sx, y >> 4, sz);
-            // The support ring ends at the verified open sky above its terrain.
-            // Rising rays leave it by the solver's existing vertical sky exit.
-            if (image == null || image.data == OPEN && !sectionBounds.receiverColumn(sx, sz))
-                return VoxelTransport.UNKNOWN;
+            if (image == null) return VoxelTransport.UNKNOWN;
             return image.data.cells()[(x & 15) + 16 * ((z & 15) + 16 * (y & 15))];
         }
         @Override public boolean openSky(int x, int y, int z) {
             var image = section(x >> 4, y >> 4, z >> 4);
             return image != null && y > image.data.tops()[(x & 15) + 16 * (z & 15)];
+        }
+        @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
+            int sx = x >> 4, sz = z >> 4;
+            var image = section(sx, y >> 4, sz);
+            // The extra resident ring is an air margin for the receiver domain.
+            // Only a fully captured air section above its heightmap certifies
+            // the rising ray at the real lateral boundary.
+            return image != null && image.data == OPEN && !sectionBounds.receiverColumn(sx, sz)
+                && columnOutsideCapture(nextX >> 4, nextZ >> 4);
+        }
+        private boolean columnOutsideCapture(int sx, int sz) {
+            var b = sectionBounds;
+            return sx < b.x || sz < b.z || sx >= b.x + b.width || sz >= b.z + b.depth;
         }
         @Override public int emission(int x, int y, int z) {
             var image = section(x >> 4, y >> 4, z >> 4);

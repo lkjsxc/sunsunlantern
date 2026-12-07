@@ -32,7 +32,11 @@ public final class VoxelTransport {
     public interface Scene {
         int cell(int x, int y, int z);
         boolean openSky(int x, int y, int z);
+        /** Evidence at the last captured voxel when a rising ray reaches the domain edge. */
+        default boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) { return false; }
         List<Emitter> emitters(int x, int y, int z);
+        /** Optional provenance for unobstructed point contributions. */
+        default void receivedLight(double x, double y, double z, boolean held) {}
         /** World-space held sources, independent of captured geometry and placed-source bins.
          * Return a stable snapshot; the solver copies this list once per generation. */
         default List<HeldLight> heldLights() { return List.of(); }
@@ -178,7 +182,9 @@ public final class VoxelTransport {
                 if (crossZ) { cz += sz; tz += iz; }
                 material = cell(scene, cx, cy, cz);
                 if (material == AIR) continue;
-                if (material == UNKNOWN && sky && crossY && dy > 0 && openSky(scene, previousX, previousY, previousZ)) {
+                if (material == UNKNOWN && sky && dy > 0
+                    && (crossY && openSky(scene, previousX, previousY, previousZ)
+                        || !crossY && scene.openSkyEdge(previousX, previousY, previousZ, cx, cz))) {
                     return SKY;
                 }
                 x = cx;
@@ -230,17 +236,17 @@ public final class VoxelTransport {
         void step(Scene scene, Ray ray) {
             if (emitter < lights.size()) {
                 Emitter light = lights.get(emitter++);
-                inject(scene, ray, light.x, light.y, light.z, light.red, light.green, light.blue, 144);
+                inject(scene, ray, light.x, light.y, light.z, light.red, light.green, light.blue, 144, false);
             } else {
                 HeldLight light = held.get(heldEmitter++);
                 inject(scene, ray, light.x, light.y, light.z, light.red, light.green, light.blue,
-                    light.reach * light.reach);
+                    light.reach * light.reach, true);
             }
         }
 
         /** Both point-source types use exactly the same occlusion and falloff. */
         private void inject(Scene scene, Ray ray, double x, double y, double z,
-                            float r, float g, float b, double reachSquared) {
+                            float r, float g, float b, double reachSquared, boolean held) {
             double dx = x - px, dy = y - py, dz = z - pz;
             double lengthSquared = dx * dx + dy * dy + dz * dz;
             if (lengthSquared <= 0.0001 || lengthSquared >= reachSquared) return;
@@ -252,6 +258,7 @@ public final class VoxelTransport {
             }
             double range = 1 - lengthSquared / reachSquared;
             float contribution = (float) (cosine * range * range / (lengthSquared + 0.35));
+            scene.receivedLight(x, y, z, held);
             red += r * contribution;
             green += g * contribution;
             blue += b * contribution;

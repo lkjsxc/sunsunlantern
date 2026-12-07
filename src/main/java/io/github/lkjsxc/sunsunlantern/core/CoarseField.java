@@ -160,6 +160,7 @@ public final class CoarseField {
     private final Bounds bounds;
     private final Quality quality;
     private final List<Bounds> regions;
+    private Scene rawScene;
     private Scene scene;
     private final CoarseDependencies dependencies;
     private CoarseDependencies.Snapshot dependencySnapshot;
@@ -180,7 +181,8 @@ public final class CoarseField {
     private int snapshotCursor;
 
     public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality) {
-        dependencies = new CoarseDependencies(Objects.requireNonNull(scene));
+        rawScene = Objects.requireNonNull(scene);
+        dependencies = new CoarseDependencies(rawScene);
         this.scene = dependencies;
         this.bounds = Objects.requireNonNull(bounds);
         this.sun = Objects.requireNonNull(sun);
@@ -208,7 +210,8 @@ public final class CoarseField {
      * field. Complete donor/sky topology is retained; partial topology safely resumes.
      */
     public void restart(Scene scene, Sun sun) {
-        dependencies.source(Objects.requireNonNull(scene));
+        rawScene = Objects.requireNonNull(scene);
+        dependencies.source(rawScene);
         dependencySnapshot = null;
         this.sun = Objects.requireNonNull(sun);
         held = VoxelTransport.snapshotHeldLights(scene);
@@ -243,14 +246,17 @@ public final class CoarseField {
         int x = region.x + scan % region.width;
         int z = region.z + scan / region.width % region.depth;
         int y = region.y + scan / (region.width * region.depth);
-        dependencies.receiver(x, y, z);
-        int material = scene.cell(x, y, z);
+        int material = rawScene.cell(x, y, z);
         if (material == VoxelTransport.UNKNOWN) unknownCells++;
         else knownCells++;
         if (VoxelTransport.diffuse(material) || material == VoxelTransport.INSET_TOP) {
             for (int normal = 0; normal < 6; normal++) {
                 if (material == VoxelTransport.INSET_TOP && normal != 1) continue;
-                if (!VoxelTransport.exposed(scene, x, y, z, normal)) continue;
+                if (!VoxelTransport.exposed(rawScene, x, y, z, normal)) continue;
+                // A newly exposed face is absent from the old atlas. Track
+                // neighbor changes only when a completed face can go stale.
+                dependencies.receiver(x, y, z);
+                dependencies.cell(x + VoxelTransport.DX[normal], y + VoxelTransport.DY[normal], z + VoxelTransport.DZ[normal]);
                 boolean open = scene.openSky(x + VoxelTransport.DX[normal],
                     y + VoxelTransport.DY[normal], z + VoxelTransport.DZ[normal]);
                 var member = new MemberState(members.size(), x, y, z, normal, open);
@@ -376,9 +382,6 @@ public final class CoarseField {
         Group group = groups.get(member.group);
         dependencies.receiver(member.x, member.y, member.z);
         if (!primaryStarted) {
-            dependencies.held(held, VoxelTransport.point(member.x, VoxelTransport.DX[member.normal]),
-                VoxelTransport.point(member.y, VoxelTransport.DY[member.normal]),
-                VoxelTransport.point(member.z, VoxelTransport.DZ[member.normal]));
             ray.primary.begin(scene, sun, ray,
                 VoxelTransport.point(member.x, VoxelTransport.DX[member.normal]),
                 VoxelTransport.point(member.y, VoxelTransport.DY[member.normal]),

@@ -52,9 +52,9 @@ class CoarseDependenciesTest {
     }
     private static byte[] mask(int width, CoarseDependencies.Coverage current, CoarseDependencies.Coverage previous) {
         var known = new byte[width]; Arrays.fill(known, (byte) 1);
-        var tiles = ByteBuffer.allocate(width * 8);
+        var tiles = ByteBuffer.allocate(width * CoarseDependencies.MASK_BYTES_PER_SECTION);
         CoarseDependencies.mask(known, 0, 0, 0, width, 1, 1, tiles, current, previous);
-        for (int i = 0; i < width; i++) known[i] = tiles.get(i * 2);
+        for (int i = 0; i < width; i++) known[i] = (byte) (tiles.get(i * CoarseDependencies.MASK_BYTES_PER_SECTION) & 7);
         return known;
     }
 
@@ -102,7 +102,7 @@ class CoarseDependenciesTest {
             var coverage = lit.dependencies().coverage();
             int material = world.cell(0, 2, 0);
             world.lights = List.of();
-            coverage.revoke(DirtyRegions.empty().block(0, 2, 0));
+            coverage.revoke(DirtyRegions.empty().sourceVoxel(0, 2, 0));
             assertEquals(material, world.cell(0, 2, 0));
             assertFalse(coverage.validAt(0, 0, 0));
             assertTrue(coverage.validAt(128, 0, 0));
@@ -180,10 +180,14 @@ class CoarseDependenciesTest {
         var coverage = reads.snapshot(4).coverage();
         coverage.revoke(DirtyRegions.empty().block(-16, 0, 0));
         byte[] shifted = {0, 1, 1};
-        var tiles = ByteBuffer.allocate(24);
+        var tiles = ByteBuffer.allocate(3 * CoarseDependencies.MASK_BYTES_PER_SECTION);
         CoarseDependencies.mask(shifted, -2, 0, 0, 3, 1, 1, tiles, coverage, coverage);
-        assertArrayEquals(new byte[]{0, 0, 7, 1, 1, 1}, Arrays.copyOf(tiles.array(), 6));
+        int section = CoarseDependencies.MASK_BYTES_PER_SECTION;
+        assertEquals(0, tiles.get(0));
+        assertEquals(7, tiles.get(section));
+        assertEquals(1, tiles.get(section + 1));
+        assertEquals(1, tiles.get(section * 2));
         assertThrows(IllegalArgumentException.class,
-            () -> CoarseDependencies.mask(new byte[0], 0, 0, 0, 1, 1, 1, ByteBuffer.allocate(8), null, null));
+            () -> CoarseDependencies.mask(new byte[0], 0, 0, 0, 1, 1, 1, ByteBuffer.allocate(CoarseDependencies.MASK_BYTES_PER_SECTION), null, null));
     }
 }

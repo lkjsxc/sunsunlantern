@@ -119,10 +119,12 @@ class CoarseSceneTest {
         assertEquals(0, solve(initial, sun).incident(15, 0, 1, 1)[0]);
 
         scene.set(5, 0, floor(List.of()));
+        scene.set(5, 1, CoarseScene.airSection(1, new int[256]));
         var supported = scene.publish();
         assertFalse(supported.knownSection(1, 0, 0));
         assertEquals(1, supported.receiverRegions().size());
         assertEquals(1, supported.sectionWidth());
+        assertEquals(VoxelTransport.AIR, supported.cell(20, 20, 1));
         assertEquals(.8, solve(supported, sun).incident(15, 0, 1, 1)[0], .001);
 
         var support = floor(List.of());
