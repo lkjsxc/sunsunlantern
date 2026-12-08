@@ -235,6 +235,8 @@ final class CoarseTiles {
     private Job pending;
     private Upload uploading;
     private int uploadedRows;
+    // giTiming only: the time all of a table's writes took, and its longest frame.
+    private long uploadNs, uploadPeakNs;
     private boolean failed;
 
     boolean ready() { return !failed && keysView != null; }
@@ -329,7 +331,7 @@ final class CoarseTiles {
             return;
         }
         uploading = new Upload(tile, job, done, row);
-        uploadedRows = 0;
+        uploadedRows = 0; uploadNs = uploadPeakNs = 0;
     }
 
     private void settle(Tile tile, Job job) {
@@ -363,6 +365,7 @@ final class CoarseTiles {
     private void upload(ByteBuffer staging, long now) {
         var atlas = uploading.done.atlas();
         var encoder = RenderSystem.getDevice().createCommandEncoder();
+        long began = TIMING ? System.nanoTime() : 0;
         do {
             int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
             staging.clear(); atlas.keys(staging, uploadedRows, count);
@@ -372,6 +375,10 @@ final class CoarseTiles {
                 CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
             uploadedRows += count;
         } while (uploadedRows < atlas.height() && hurried && now - hurryStart < HURRY_NS);
+        if (TIMING) {
+            long spent = System.nanoTime() - began;
+            uploadNs += spent; uploadPeakNs = Math.max(uploadPeakNs, spent);
+        }
         if (uploadedRows < atlas.height()) return;
         // Whole and not yet shown: show() moves the directory, so a draw never reads a half-written table.
         Tile tile = uploading.tile;
@@ -380,9 +387,9 @@ final class CoarseTiles {
         tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
         tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation;
         settle(tile, job);
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={}",
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={}",
             now, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
-            uploading.done.field().faceCount(), tile.fieldBytes, directory.usedRows(), job.generation);
+            uploading.done.field().faceCount(), tile.fieldBytes, directory.usedRows(), job.generation, uploadNs, uploadPeakNs);
         uploading = null;
         trimFields();
     }
