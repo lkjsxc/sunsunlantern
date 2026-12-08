@@ -66,8 +66,9 @@ final class DhCoarseArchive {
     private static final boolean TRACE = Boolean.getBoolean("sunsunlantern.dhArchiveTrace");
     /** For measuring: a fixed ring width, or zero to follow Distant Horizons' settings. */
     private static final int RINGS = Integer.getInteger("sunsunlantern.dhArchiveRings", 0);
-    /** The widest ring by default. Wider ones are not measured on a graphics card yet. */
-    private static final int MAX_RINGS = 8;
+    /** The widest ring by default. On a Radeon 780M a frame took the same time at 1, 8 and 16 chunks
+     * (about 2 ms over the measured ocean), and 16 settled as fast as 8. Wider is not measured. */
+    private static final int MAX_RINGS = 16;
     private static final ScheduledExecutorService WORKER = Executors.newSingleThreadScheduledExecutor(task -> {
         var thread = new Thread(task, "Sunsun Lantern DH snapshots");
         thread.setDaemon(true);
