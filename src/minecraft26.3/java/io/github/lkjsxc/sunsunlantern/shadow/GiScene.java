@@ -276,6 +276,20 @@ final class GiScene implements VoxelTransport.Scene {
         return section != null && y > section.tops()[(x & 15) + 16 * (z & 15)];
     }
 
+    /**
+     * A ray that leaves the captured columns sideways from a cell open to the sky
+     * has reached the sky, as a ray that ends inside the capture in such a cell
+     * has. Otherwise a low Sun lights only the receivers whose 56-block ray
+     * happens to end inside these 96 blocks, and the rest of the near field
+     * loses its beam along a straight line. A section missing inside the
+     * capture still blocks.
+     */
+    @Override
+    public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
+        int dx = (nextX >> 4) - this.x, dz = (nextZ >> 4) - this.z;
+        return (dx < 0 || dz < 0 || dx >= WIDTH || dz >= WIDTH) && openSky(x, y, z);
+    }
+
     @Override
     public int emission(int x, int y, int z) {
         var section = section(x >> 4, y >> 4, z >> 4);

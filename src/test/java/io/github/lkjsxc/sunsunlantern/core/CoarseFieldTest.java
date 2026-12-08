@@ -217,14 +217,9 @@ final class CoarseFieldTest {
             assertTrue(front < 1 && front > back);
             assertEquals(front, coarse.incident(0, 0, 0, 1)[0]);
             assertEquals(back, coarse.incident(0, 0, 1, 1)[0]);
-            var snapshot = coarse.snapshot();
-            var builder = new CoarseAtlas.Builder(snapshot, scene, snapshot.faceCount());
-            while (!builder.complete()) builder.advance(Long.MAX_VALUE);
-            var atlas = builder.result();
-            var points = List.of(new CoarseWitness.Point(0, 0, 0, 1), new CoarseWitness.Point(0, 0, 1, 1));
-            var witness = new CoarseWitness.Selection(points).capture(snapshot, atlas);
-            assertEquals(front, witness.getFirst().skyVisibility());
-            assertEquals(back, witness.getLast().skyVisibility());
+            var members = patch.members();
+            assertEquals(front, members.stream().filter(m -> m.x() == 0 && m.z() == 0).findFirst().orElseThrow().skyVisibility());
+            assertEquals(back, members.stream().filter(m -> m.x() == 0 && m.z() == 1).findFirst().orElseThrow().skyVisibility());
         }
     }
 
@@ -279,6 +274,26 @@ final class CoarseFieldTest {
         }
     }
 
+    @Test void fieldKeepsItsLinksAfterReleasingTheSnapshot() {
+        var scene = new VoxelTransportPacing.Rooms();
+        var bounds = new Bounds(0, 0, 0, 32, 32, 32);
+        var full = solve(scene, bounds, BEAM, Quality.FULL);
+        var lean = solve(scene, bounds, BEAM, Quality.FULL);
+        assertEquals(full.snapshot(), lean.snapshot());
+        long kept = lean.approximateBytes(), visibility = lean.visibilityRays();
+        lean.releaseSnapshot();
+        assertTrue(lean.approximateBytes() < kept);
+        assertEquals(full.snapshot(), lean.snapshot());
+        lean.releaseSnapshot();
+        scene.lamp(true);
+        var tilted = new Sun(0.6, 0.8, 0, 1);
+        lean.restart(scene, tilted);
+        finish(lean);
+        assertEquals(visibility, lean.visibilityRays());
+        assertEquals(solve(scene, bounds, tilted, Quality.FULL).snapshot(), lean.snapshot());
+        scene.lamp(false);
+    }
+
     @Test void zeroBudgetYieldsAfterAtMostOneRayAndPreservesTheResult() {
         var scene = new World();
         scene.floor(0);
@@ -319,6 +334,24 @@ final class CoarseFieldTest {
         assertEquals(0, field.unknownCells());
         assertEquals(16, field.faceCount());
         assertEquals(15, sample(field, 0, 0, 0, 1).mask());
+    }
+
+    @Test void lowSunLeavingTheCaptureSidewaysNeedsACertifiedOpenEdge() {
+        // 13 degrees above the horizon: the ray leaves the 64-block capture after 33 of its 56 blocks.
+        var low = new Sun(0.9686, 0.2254, 0.1051, 1);
+        var blocked = new World();
+        blocked.floor(0);
+        assertFalse(sample(solve(blocked, SMALL, low, Quality.FULL), 0, 0, 0, 1).sunlit());
+        var open = new World() {
+            @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
+                return !loaded.contains(nextX, y, nextZ) && openSky(x, y, z);
+            }
+        };
+        open.floor(0);
+        assertTrue(sample(solve(open, SMALL, low, Quality.FULL), 0, 0, 0, 1).sunlit());
+        // A roof over the last known cell is not an open edge.
+        for (int z = -4; z < 8; z++) open.set(31, 20, z, WHITE);
+        assertFalse(sample(solve(open, SMALL, low, Quality.FULL), 0, 0, 0, 1).sunlit());
     }
 
     @Test void missingVoxelsCannotProvideSkyOrInventReceivers() {

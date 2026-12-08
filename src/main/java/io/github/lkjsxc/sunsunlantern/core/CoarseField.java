@@ -1,7 +1,6 @@
 package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
-import io.github.lkjsxc.sunsunlantern.core.DirtyRegions.Voxel;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Ray;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
@@ -78,9 +77,7 @@ public final class CoarseField {
 
     /** Primary combines the member's sky sample with exact sun and emitter visibility. */
     public record Member(int x, int y, int z, int normal, int lane, Spectrum primary, Spectrum celestialPrimary,
-                         float skyVisibility, float skyClass, boolean sunlit, int emission,
-                         Map<Voxel, Spectrum> placed) {
-        public Member { placed = Map.copyOf(placed); }
+                         float skyVisibility, float skyClass, boolean sunlit, int emission) {
         public Spectrum emitted() { return CoarseField.emitted(emission); }
     }
 
@@ -88,12 +85,8 @@ public final class CoarseField {
                          int representativeX, int representativeY, int representativeZ,
                          Spectrum primary, float skyVisibility, float skyClass, boolean sunlit,
                          Spectrum firstBounce, Spectrum higherBounce, Spectrum celestialFirst, Spectrum celestialHigher, int emission,
-                         List<Member> members, Map<Voxel, Spectrum> placedFirst, Map<Voxel, Spectrum> placedFinal) {
-        public Sample {
-            members = List.copyOf(members);
-            placedFirst = Map.copyOf(placedFirst);
-            placedFinal = Map.copyOf(placedFinal);
-        }
+                         List<Member> members) {
+        public Sample { members = List.copyOf(members); }
         public Spectrum emitted() { return CoarseField.emitted(emission); }
     }
 
@@ -121,7 +114,6 @@ public final class CoarseField {
         final int id, x, y, z, normal, lane;
         final boolean openSky;
         final float[] primary = new float[6];
-        Map<Voxel, Spectrum> placed = Map.of();
         int group, emission;
         float skyVisibility, skyClass;
         boolean sunlit;
@@ -150,7 +142,6 @@ public final class CoarseField {
         final double[][] directions;
         final int[] hits, materials;
         final float[] indirect, celestial;
-        Map<Voxel, Spectrum> placedFirst = Map.of(), placedOdd = Map.of(), placedEven = Map.of();
 
         Group(Patch patch, int mask, double[][] directions, int sweeps) {
             this.patch = patch;
@@ -170,16 +161,7 @@ public final class CoarseField {
     private final Bounds bounds;
     private final Quality quality;
     private final List<Bounds> regions;
-    private Scene rawScene;
     private Scene scene;
-    private final CoarseDependencies dependencies;
-    private CoarseDependencies.Snapshot dependencySnapshot;
-    private CoarseDependencies.Topology dependencyTopology;
-    private CoarseDependencies.Tile[] dependencyTiles;
-    private int[][] dependencyDonors;
-    private short[] dependencyFaces;
-    private short[][] dependencyWeights;
-    private float[] dependencyProof;
     private Sun sun;
     private List<HeldLight> held;
     private final Map<Key, Patch> patches = new HashMap<>();
@@ -192,16 +174,15 @@ public final class CoarseField {
     private int remainingSkyLanes;
     private double[][] linkDirections;
     private int primaryCursor, bounceCursor, sweep = 1;
-    private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight, hasPlacedLight;
+    private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight;
     private long visibilityRays, knownCells, unknownCells;
     private Snapshot snapshot;
     private List<Sample> snapshotSamples;
     private int snapshotCursor;
 
+    /** The field records no dependencies: its owner revalidates whole regions itself. */
     public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality) {
-        rawScene = Objects.requireNonNull(scene);
-        dependencies = new CoarseDependencies(rawScene);
-        this.scene = dependencies;
+        this.scene = Objects.requireNonNull(scene);
         this.bounds = Objects.requireNonNull(bounds);
         this.sun = Objects.requireNonNull(sun);
         this.quality = Objects.requireNonNull(quality);
@@ -228,17 +209,13 @@ public final class CoarseField {
      * field. Complete donor/sky topology is retained; partial topology safely resumes.
      */
     public void restart(Scene scene, Sun sun) {
-        rawScene = Objects.requireNonNull(scene);
-        dependencies.source(rawScene);
-        dependencySnapshot = null;
+        this.scene = Objects.requireNonNull(scene);
         this.sun = Objects.requireNonNull(sun);
         held = VoxelTransport.snapshotHeldLights(scene);
         snapshot = null; snapshotSamples = null; snapshotCursor = 0;
         primaryCursor = bounceCursor = 0;
         hasEmitterLight = false;
-        hasPlacedLight = false;
         primaryStarted = false;
-        dependencies.takePlacedLight();
         sweep = 1;
         if (topologyComplete) phase = members.isEmpty() ? Phase.COMPLETE : Phase.PRIMARY;
     }
@@ -267,18 +244,13 @@ public final class CoarseField {
         int x = region.x + scan % region.width;
         int z = region.z + scan / region.width % region.depth;
         int y = region.y + scan / (region.width * region.depth);
-        int material = rawScene.cell(x, y, z);
+        int material = scene.cell(x, y, z);
         if (material == VoxelTransport.UNKNOWN) unknownCells++;
         else knownCells++;
         if (VoxelTransport.diffuse(material) || material == VoxelTransport.INSET_TOP) {
             for (int normal = 0; normal < 6; normal++) {
                 if (material == VoxelTransport.INSET_TOP && normal != 1) continue;
-                if (!VoxelTransport.exposed(rawScene, x, y, z, normal)) continue;
-                // A newly exposed face is absent from the old atlas. Track
-                // neighbor changes only when a completed face can go stale.
-                dependencies.receiver(x, y, z);
-                dependencies.receiverMaterial(x, y, z);
-                dependencies.cell(x + VoxelTransport.DX[normal], y + VoxelTransport.DY[normal], z + VoxelTransport.DZ[normal]);
+                if (!VoxelTransport.exposed(scene, x, y, z, normal)) continue;
                 boolean open = scene.openSky(x + VoxelTransport.DX[normal],
                     y + VoxelTransport.DY[normal], z + VoxelTransport.DZ[normal]);
                 var member = new MemberState(members.size(), x, y, z, normal, open);
@@ -301,7 +273,6 @@ public final class CoarseField {
 
     private void groupStep() {
         if (patchCursor == patchOrder.size()) {
-            dependencies.linkGroups(groups.size());
             phase = Phase.LINKS;
             return;
         }
@@ -323,7 +294,6 @@ public final class CoarseField {
                     component |= adjacent & remaining;
                 } while (before != component);
                 var representative = patch.members[Integer.numberOfTrailingZeros(component)];
-                dependencies.receiver(representative.x, representative.y, representative.z);
                 Group group = new Group(patch, component, directionsFor(representative), quality.finalSweep());
                 for (int lane = 0; lane < 4; lane++) {
                     if ((component & (1 << lane)) != 0) patch.members[lane].group = groups.size();
@@ -359,7 +329,6 @@ public final class CoarseField {
 
     private void linkStep() {
         if (linkGroup == groups.size()) {
-            dependencies.finishLink();
             topologyComplete = true;
             phase = members.isEmpty() ? Phase.COMPLETE : Phase.PRIMARY;
             return;
@@ -368,8 +337,6 @@ public final class CoarseField {
         boolean representative = remainingSkyLanes == 0;
         MemberState member = representative ? group.representative
             : group.patch.members[Integer.numberOfTrailingZeros(remainingSkyLanes)];
-        dependencies.receiver(member.x, member.y, member.z);
-        dependencies.link(linkGroup);
         if (linkSample == 0 && !refiningSky) {
             linkDirections = representative ? group.directions : directionsFor(member);
         }
@@ -381,20 +348,16 @@ public final class CoarseField {
             VoxelTransport.point(member.z, VoxelTransport.DZ[member.normal]),
             member.normal, direction[0], direction[1], direction[2], quality.transportReach());
         visibilityRays++;
-        boolean sky = result == VoxelTransport.SKY;
-        boolean donor = false;
-        if (sky) skyHits++;
+        if (result == VoxelTransport.SKY) skyHits++;
         if (representative && ray.fullCubeHit) skyBlockedByGeometry = true;
         if (representative && !refiningSky && VoxelTransport.diffuse(result)) {
             MemberState hit = find(ray.x, ray.y, ray.z, ray.normal);
             if (hit != null) {
-                donor = true;
                 group.hits[linkSample] = hit.id;
                 // Material is the actual hit voxel, never the patch representative.
                 group.materials[linkSample] = result;
             }
         }
-        dependencies.finishLinkRay(sky, donor);
         if (++linkSample < directions.length) return;
         if (!refiningSky) {
             member.skyClass = (float) skyHits / directions.length;
@@ -424,9 +387,7 @@ public final class CoarseField {
     }
 
     private void primaryStep() {
-        dependencies.primary();
         MemberState member = members.get(primaryCursor);
-        dependencies.receiver(member.x, member.y, member.z);
         if (!primaryStarted) {
             ray.primary.begin(scene, sun, ray,
                 VoxelTransport.point(member.x, VoxelTransport.DX[member.normal]),
@@ -438,8 +399,6 @@ public final class CoarseField {
         } else if (!ray.primary.complete()) ray.primary.step(scene, ray);
         if (!ray.primary.complete()) return;
         ray.primary.write(member.primary, 0);
-        member.placed = dependencies.takePlacedLight();
-        hasPlacedLight |= !member.placed.isEmpty();
         hasEmitterLight |= member.primary[0] != member.primary[3]
             || member.primary[1] != member.primary[4] || member.primary[2] != member.primary[5];
         member.sunlit = ray.primary.sunlit();
@@ -457,42 +416,9 @@ public final class CoarseField {
             higherBounce(group, group.indirect, false);
             if (hasEmitterLight) higherBounce(group, group.celestial, true);
         }
-        var placed = hasPlacedLight ? placedBounce(group) : Map.<Voxel, Spectrum>of();
-        if (sweep == 1) group.placedFirst = placed;
-        if ((sweep & 1) == 0) group.placedEven = placed;
-        else group.placedOdd = placed;
         if (++bounceCursor == groups.size()) {
             bounceCursor = 0;
             if (++sweep > quality.finalSweep()) phase = Phase.COMPLETE;
-        }
-    }
-
-    /** The source terms follow the same fixed donor links as the mixed Jacobi rows. */
-    private Map<Voxel, Spectrum> placedBounce(Group group) {
-        Map<Voxel, Spectrum> result = null;
-        for (int i = 0; i < group.hits.length; i++) {
-            int hit = group.hits[i];
-            if (hit < 0) continue;
-            var donor = members.get(hit);
-            var donorGroup = groups.get(donor.group);
-            var indirect = sweep == 1 ? Map.<Voxel, Spectrum>of()
-                : (sweep & 1) == 0 ? donorGroup.placedOdd : donorGroup.placedEven;
-            if (donor.placed.isEmpty() && indirect.isEmpty()) continue;
-            if (result == null) result = new HashMap<>();
-            int material = group.materials[i];
-            addPlaced(result, donor.placed, material, group.hits.length);
-            addPlaced(result, indirect, material, group.hits.length);
-        }
-        return result == null ? Map.of() : result;
-    }
-
-    private static void addPlaced(Map<Voxel, Spectrum> result, Map<Voxel, Spectrum> incoming, int material, int samples) {
-        for (var entry : incoming.entrySet()) {
-            var incomingRgb = entry.getValue();
-            var weighted = new Spectrum(VoxelTransport.albedo(material, 0) * incomingRgb.r() / samples,
-                VoxelTransport.albedo(material, 1) * incomingRgb.g() / samples,
-                VoxelTransport.albedo(material, 2) * incomingRgb.b() / samples);
-            result.merge(entry.getKey(), weighted, CoarseSourceEdits::add);
         }
     }
 
@@ -578,13 +504,6 @@ public final class CoarseField {
         long start = clock.getAsLong();
         if (snapshotSamples == null) {
             snapshotSamples = new ArrayList<>(groups.size());
-            dependencyProof = new float[groups.size() * CoarseDependencies.Topology.PROOF_FIELDS];
-            if (dependencyTopology == null) {
-                dependencyTiles = new CoarseDependencies.Tile[groups.size()];
-                dependencyDonors = new int[groups.size()][];
-                dependencyFaces = new short[groups.size()];
-                dependencyWeights = new short[groups.size()][];
-            }
         }
         int finalOrder = (quality.finalSweep() - 1) * 3;
         while (snapshotCursor < groups.size()) {
@@ -595,37 +514,20 @@ public final class CoarseField {
                 MemberState member = group.patch.members[lane];
                 values.add(new Member(member.x, member.y, member.z, member.normal, member.lane,
                     spectrum(member.primary, 0), spectrum(member.primary, 3), member.skyVisibility, member.skyClass,
-                    member.sunlit, member.emission, member.placed));
+                    member.sunlit, member.emission));
             }
             var representative = group.representative;
-            if (dependencyTopology == null) {
-                int index = snapshotCursor - 1;
-                dependencyTiles[index] = CoarseDependencies.Tile.at(representative.x, representative.y, representative.z);
-                recordDonorGroups(group, index);
-                dependencyFaces[index] = CoarseDependencies.Topology.groupFaces(group.patch.key, group.mask);
-            }
             Key key = group.patch.key;
             Spectrum first = spectrum(group.indirect, 0), higher = higher(group.indirect, finalOrder);
             Spectrum celestialFirst = hasEmitterLight ? spectrum(group.celestial, 0) : first;
             Spectrum celestialHigher = hasEmitterLight ? higher(group.celestial, finalOrder) : higher;
-            recordLossProof(group, finalOrder, snapshotCursor - 1);
             snapshotSamples.add(new Sample(key.x, key.y, key.z, key.normal, group.mask,
                 representative.x, representative.y, representative.z, spectrum(representative.primary, 0),
                 representative.skyVisibility, representative.skyClass, representative.sunlit,
-                first, higher, celestialFirst, celestialHigher, representative.emission, values, group.placedFirst,
-                (quality.finalSweep() & 1) == 0 ? group.placedEven : group.placedOdd));
+                first, higher, celestialFirst, celestialHigher, representative.emission, values));
             if (clock.getAsLong() - start >= budgetNs) return false;
         }
         snapshot = new Snapshot(bounds, sun, quality, snapshotSamples, knownCells, unknownCells);
-        if (dependencyTopology == null) {
-            dependencyTopology = new CoarseDependencies.Topology(dependencyTiles, dependencyDonors, dependencyFaces, dependencyWeights);
-            dependencyTiles = null;
-            dependencyDonors = null;
-            dependencyFaces = null;
-            dependencyWeights = null;
-        }
-        dependencySnapshot = dependencies.snapshot(quality.finalSweep(), dependencyTopology, dependencyProof);
-        dependencyProof = null;
         snapshotSamples = null;
         return true;
     }
@@ -636,85 +538,9 @@ public final class CoarseField {
             Math.max(0, indirect[finalOrder + 2] - indirect[2]));
     }
 
-    private void recordDonorGroups(Group group, int index) {
-        int[] donors = new int[group.hits.length];
-        double[] weights = new double[group.hits.length];
-        int count = 0;
-        for (int ray = 0; ray < group.hits.length; ray++) {
-            int hit = group.hits[ray];
-            if (hit < 0) continue;
-            int donor = members.get(hit).group;
-            int at = 0;
-            while (at < count && donors[at] != donor) at++;
-            if (at == count) donors[count++] = donor;
-            int material = group.materials[ray];
-            weights[at] += Math.max(VoxelTransport.albedo(material, 0),
-                Math.max(VoxelTransport.albedo(material, 1), VoxelTransport.albedo(material, 2)));
-        }
-        dependencyDonors[index] = Arrays.copyOf(donors, count);
-        short[] encoded = new short[count];
-        for (int i = 0; i < count; i++)
-            encoded[i] = (short) Math.ceil(Math.nextUp(65535.0 * weights[i] / group.hits.length));
-        dependencyWeights[index] = encoded;
-    }
-
-    private void recordLossProof(Group group, int finalOrder, int index) {
-        float source = 0, maxFirst = 0, maxBounce = 0, nonBeam = 0;
-        float firstMargin = Float.POSITIVE_INFINITY, finalMargin = Float.POSITIVE_INFINITY;
-        int normal = group.representative.normal;
-        float beam = (float) (VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y()
-            + VoxelTransport.DZ[normal] * sun.z()) * sun.power();
-        for (int channel = 0; channel < 3; channel++) {
-            float beamChannel = beam * switch (channel) {
-                case 0 -> sun.red();
-                case 1 -> sun.green();
-                default -> sun.blue();
-            };
-            float first = group.indirect[channel], last = group.indirect[finalOrder + channel];
-            float higher = Math.max(0, last - first);
-            float subtraction = 2 * Math.ulp(last);
-            firstMargin = Math.min(firstMargin, halfMargin(first));
-            finalMargin = Math.min(finalMargin, halfMargin(higher) - subtraction);
-            maxFirst = Math.max(maxFirst, first);
-            maxBounce = Math.max(maxBounce, last);
-            for (int members = group.mask; members != 0; members &= members - 1) {
-                MemberState member = group.patch.members[Integer.numberOfTrailingZeros(members)];
-                float direct = member.primary[channel];
-                float total = direct + first + higher;
-                source = Math.max(source, Math.nextUp(direct + last));
-                // An unchanged beam is a lower bound on the new primary, even
-                // when the exact sky term and point-source sum were rounded.
-                float residual = direct - (member.sunlit ? beamChannel : 0);
-                if (residual > 0) nonBeam = Math.max(nonBeam, Math.nextUp(residual));
-                finalMargin = Math.min(finalMargin, halfMargin(total) - subtraction - 4 * Math.ulp(total));
-            }
-        }
-        int base = index * CoarseDependencies.Topology.PROOF_FIELDS;
-        dependencyProof[base] = source;
-        // Higher orders accumulate in double and round once to float. Two
-        // float ulps cover both endpoints and the preceding double operations.
-        dependencyProof[base + CoarseDependencies.Topology.LATER_ROUNDING] = 2 * Math.ulp(maxBounce);
-        dependencyProof[base + 2] = firstMargin;
-        dependencyProof[base + 3] = finalMargin;
-        dependencyProof[base + 4] = maxBounce;
-        dependencyProof[base + 5] = nonBeam;
-        // First order uses the near field's float products and sum.
-        dependencyProof[base + CoarseDependencies.Topology.FIRST_ROUNDING] =
-            Math.nextUp(maxFirst * (4 * (group.hits.length + 4) * 0x1.0p-24f));
-    }
-
-    private static float halfMargin(float value) {
-        short code = Float.floatToFloat16(value);
-        if (code < 0 || code >= 0x7bff) return 0;
-        float rounded = Float.float16ToFloat(code);
-        float lower = code == 0 ? -Float.float16ToFloat((short) 1) : Float.float16ToFloat((short) (code - 1));
-        float upper = Float.float16ToFloat((short) (code + 1));
-        return Math.nextDown(Math.min(value - (rounded + lower) * .5f, (rounded + upper) * .5f - value));
-    }
-
-    public CoarseDependencies.Snapshot dependencies() {
-        snapshot();
-        return dependencySnapshot;
+    /** Drops the frozen copy once its consumer is done; the solve and its links stay for a restart. */
+    public void releaseSnapshot() {
+        snapshot = null; snapshotCursor = 0;
     }
 
     private static Spectrum spectrum(float[] values, int offset) {
@@ -723,11 +549,10 @@ public final class CoarseField {
 
     /** Approximate retained Java storage, including arrays and sparse map entries. */
     public long approximateBytes() {
-        long bytes = 256L + 144L * patches.size() + 112L * members.size() + dependencies.approximateBytes();
-        if (dependencySnapshot != null) bytes += dependencySnapshot.approximateBytes();
+        long bytes = 256L + 144L * patches.size() + 104L * members.size();
         for (Group group : groups)
-            bytes += 128L + 8L * group.hits.length + 8L * group.indirect.length;
-        if (snapshot != null) bytes += 272L * groups.size() + 112L * members.size();
+            bytes += 104L + 8L * group.hits.length + 8L * group.indirect.length;
+        if (snapshot != null) bytes += 256L * groups.size() + 104L * members.size();
         return bytes;
     }
 }

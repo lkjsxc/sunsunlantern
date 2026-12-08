@@ -11,8 +11,6 @@ class DirtyRegionsTest {
         assertTrue(DirtyRegions.empty().voxel(32, 48, -16).touches(2, 3, -1, 4, 5, 1));
         assertTrue(DirtyRegions.empty().skyVoxel(79, 95, 31).touches(2, 3, -1, 4, 5, 1));
         assertTrue(DirtyRegions.empty().sourceVoxel(50, 60, 0).touches(2, 3, -1, 4, 5, 1));
-        // A torch carried past is no change to the terrain.
-        assertFalse(DirtyRegions.empty().heldVoxel(50, 60, 0).touches(2, 3, -1, 4, 5, 1));
         assertTrue(DirtyRegions.empty().section(4, 5, 1).touches(2, 3, -1, 4, 5, 1));
         // A changed column has no height of its own.
         assertTrue(DirtyRegions.empty().column(2, -1).touches(2, 3, -1, 4, 5, 1));

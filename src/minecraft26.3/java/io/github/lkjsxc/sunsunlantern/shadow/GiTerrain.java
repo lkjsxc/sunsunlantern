@@ -359,7 +359,7 @@ public final class GiTerrain extends RenderPipeline {
         }
         long now = System.nanoTime();
         history.frame(now);
-        var lightingKey = CoarseTerrain.admit(level, volume, camera.blockPos, held, nextQuality, nextSun,
+        var lightingKey = CoarseTerrain.admit(level, volume, camera.blockPos, nextQuality, nextSun,
             celestialKey.timeBin(), celestialKey.rainBin(), celestialKey.thunderBin(), history.displayClock());
         if (CoarseTerrain.unavailable()) return;
         nextSun = lightingKey.sun();
@@ -414,7 +414,11 @@ public final class GiTerrain extends RenderPipeline {
             else if (edited || removal) editMask = classifyEdits(nextScene, next, removedEmitter, settledSource);
         }
         if (reset || editMask != null && editMask.fallback() != null) {
-            PUBLICATION.invalidate(!reset);
+            // An edit whose reach cannot be bounded hands every receiver to the far
+            // table, which holds the same light more coarsely until this field has
+            // solved again. Drawing them black instead blanked the ground around the
+            // camera for seconds whenever a lamp 40 blocks away went out.
+            PUBLICATION.invalidate(false);
             revokeMeter();
             CAPTURED_COLUMNS.clear();
             fullySubmitted = null;
@@ -630,8 +634,7 @@ public final class GiTerrain extends RenderPipeline {
                 trace.weights[g] = history.sunWeight(g);
             }
         }
-        CoarseTerrain.prepare(level, camera.pos, issuedSun, issuedCelestial, quality,
-            history.displayClock());
+        CoarseTerrain.prepare(level, camera.pos, issuedSun, quality, history.displayClock());
         prepared = CoarseTerrain.ready();
     }
 
