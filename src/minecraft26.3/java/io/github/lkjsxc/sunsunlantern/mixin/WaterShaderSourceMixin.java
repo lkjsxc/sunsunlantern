@@ -62,6 +62,8 @@ abstract class WaterShaderSourceMixin {
                         // Both transport resolutions use this same authored material.
                         float tintPeak = max(lanternMaterialTint.r, max(lanternMaterialTint.g, lanternMaterialTint.b));
                         vec3 localTint = tintPeak > 0.0 ? (lanternMaterialTint / tintPeak) * lanternAuthoredPeak : vec3(0.0);
+                        // A face inside its cell keeps the occlusion its own model bakes.
+                        localTint *= lanternMeshShade(coarseNormal);
                         vec3 gi = lanternDiffuse(lanternAlbedo.rgb * localTint, coverage, normal);
                         if (GiOptions.y == 0) {
                             vec3 radiance = gi;

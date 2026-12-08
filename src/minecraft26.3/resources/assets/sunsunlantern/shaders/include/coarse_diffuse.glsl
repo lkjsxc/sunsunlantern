@@ -170,7 +170,7 @@ vec3 lanternMeshFar(vec3 albedo, vec3 normal, float meshSky) {
     return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
 }
 
-// One level's face for the block cell, or alpha zero. local is camera relative in blocks.
+// One level's face for the block cell with its filter class, or alpha zero. local is camera relative in blocks.
 vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed,
                         vec3 albedo, int mode) {
     ivec3 at = cell >> level;
@@ -179,7 +179,7 @@ vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, 
     for (int depth = 0; depth < 2; depth++) {
         vec4 completed = lanternCoarseCompleted(level, at, face, albedo, mode);
         if (completed.a > 0.0) return vec4(fullFace && completed.a > 1.0
-            ? lanternCoarseInterpolate(level, completed, scaled, axis, at, face, albedo) : completed.rgb, 1.0);
+            ? lanternCoarseInterpolate(level, completed, scaled, axis, at, face, albedo) : completed.rgb, completed.a);
         if (!crossed) break;
         at.y--;
     }
@@ -222,6 +222,8 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
     }
     if (shaped) cell = CoarseCamera.xyz + ivec3(floor(local - 0.025 * normal));
     const ivec3 down = ivec3(0, -1, 0);
+    // Set where the face found is a top standing in for a face of another direction.
+    bool turned = false;
 #ifdef LANTERN_GI_TERRAIN
     // A torch or a lantern keeps the light its own mesh carries.
     bool emitter = lanternBlockSky.x > 13.5 / 15.0;
@@ -240,6 +242,7 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
         if (found.a == 0.0 && !emitter
             && lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode).a == 0.0) {
             found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
+            turned = face != 1;
         }
 #endif
     } else if (insetTop) {
@@ -249,11 +252,21 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
         found = lanternCoarseFind(cell, local, axis, face, false, false, albedo, mode);
         if (found.a == 0.0 && !emitter) {
             found = lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode);
-            if (found.a == 0.0) found = lanternCoarseFind(cell - lanternFaceNormal(face), local, axis, face, false, false, albedo, mode);
+            turned = face != 1;
+            if (found.a == 0.0) {
+                found = lanternCoarseFind(cell - lanternFaceNormal(face), local, axis, face, false, false, albedo, mode);
+                if (found.a > 0.0) turned = false;
+            }
             // The ground below, as for a crossed quad.
             if (found.a == 0.0) found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
             if (found.a == 0.0) found = lanternCoarseFind(cell + 3 * down, local, axis, 1, false, false, albedo, mode);
         }
+    }
+    // As lanternDiffuse does: in the top's beam the face takes the Sun at its own angle. A class of four
+    // or more is a face in the beam.
+    if (turned && mode == 0 && found.a >= 4.0) {
+        float exchange = max(0.0, dot(normal, CoarsePrimary.xyz)) - max(0.0, CoarsePrimary.y);
+        found.rgb = max(vec3(0.0), found.rgb + giToLinear(albedo) * CoarsePrimary.w * CoarseBeam.rgb * exchange);
     }
     if (found.a > 0.0) return found.rgb;
     useMesh = mode == 0;

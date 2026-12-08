@@ -160,6 +160,27 @@ float lanternDomainCollar(vec3 world, int size) {
     return a == b || GiCollarAfter.w >= 1.0 ? b : mix(a, b, GiCollarAfter.w);
 }
 
+// The solver sees whole cells. What a model shades inside its own cell (the corner where a tread meets
+// a riser, the foot of a wall post) is known to the mesh alone, as the ambient occlusion baked into its
+// colour. A face inside a cell keeps that factor on its solved light. The mesh's fixed shade for each
+// direction is kept at half strength: the solved light already depends on the direction, but with the
+// Sun behind the viewer and a pale floor it is nearly the same on a tread and a riser, and the steps
+// of a staircase ran together.
+float lanternMeshShade(vec3 normal) {
+    vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
+    vec3 axis = abs(normal);
+    bool aligned = max(axis.x, max(axis.y, axis.z)) > 0.99;
+    if (aligned && dot(axis, abs(world - round(world))) <= 0.025) return 1.0;
+    if (!aligned && axis.y < 0.05) return 1.0;
+    float peak = max(lanternMaterialTint.r, max(lanternMaterialTint.g, lanternMaterialTint.b));
+    float least = min(lanternMaterialTint.r, min(lanternMaterialTint.g, lanternMaterialTint.b));
+    // Without the authored peak a tinted mesh (a vine) cannot tell its tint from its shade.
+    if (lanternAuthoredPeak >= 1.0 && peak - least > 0.02 * peak) return 1.0;
+    float directional = axis.y >= max(axis.x, axis.z) ? (normal.y > 0.0 ? 1.0 : 0.5) : axis.z >= axis.x ? 0.8 : 0.6;
+    float occlusion = clamp(peak / max(lanternAuthoredPeak * directional, 0.001), 0.0, 1.0);
+    return occlusion * mix(1.0, directional, 0.5);
+}
+
 vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     coverage = 0.0;
     vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
@@ -177,6 +198,10 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         face = axis.y >= max(axis.x, axis.z) ? int(normal.y > 0.0)
             : axis.z >= axis.x ? 2 + int(normal.z > 0.0) : 4 + int(normal.x > 0.0);
     }
+
+    // The beam a receiver of another direction holds is exchanged for the beam on this face.
+    float ownCosine = max(0.0, dot(normal, GiPrimary.xyz));
+    int ownFace = face;
 
     int size = GiOptions.x;
     ivec3 cell = crossed || insetTop ? ivec3(floor(world)) : ivec3(floor(world - 0.025 * normal));
@@ -244,6 +269,10 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     face = faces[found];
     normal = vec3(lanternFaceNormal(face));
     axis = abs(normal);
+    // Bars, a pane or a door read the ground they stand on. In its beam they take the Sun at their own
+    // angle, and none on a face turned away from it.
+    vec3 turned = !crossed && face != ownFace
+        ? GiPrimary.w * GiBeam.rgb * (ownCosine - max(0.0, dot(normal, GiPrimary.xyz))) : vec3(0.0);
     if (borrowed && !crossed) world = vec3(cell) + 0.5;
     if (GiOptions.y == 7) {
         // Keep mask air black, and use orientation and distance to expose overlapping blockers.
@@ -283,11 +312,13 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 detail = lanternSunDetail(detailWord, world, face);
 #ifdef LANTERN_GI_SETTLED
     vec3 surface = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
-    return reflectance * max(vec3(0.0), surface + max(detail, -surface)) + emitted;
+    surface = max(vec3(0.0), surface + max(detail, -surface));
+    return reflectance * max(vec3(0.0), surface + float(incident.a >= 3.0) * turned) + emitted;
 #else
     if (validity == 1.0) {
         vec3 surface = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
-        return reflectance * max(vec3(0.0), surface + max(detail, -surface)) + emitted;
+        surface = max(vec3(0.0), surface + max(detail, -surface));
+        return reflectance * max(vec3(0.0), surface + float(incident.a >= 3.0) * turned) + emitted;
     }
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
     float t = lanternProgress(validity, prior.a);
@@ -324,6 +355,9 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         result = (a * before + t * after) / max(k, 0.000001);
     }
     result += (a * oldDetail + t * detail) / max(k, 0.000001);
+    result = max(vec3(0.0), result);
+    // Each endpoint of the blend carries the exchange only while its own receiver is in the beam.
+    result += turned * (a * float(oldVisibility >= 3.0) + t * float(incident.a >= 3.0)) / max(k, 0.000001);
     return reflectance * max(vec3(0.0), result) + emitted;
 #endif
 }
