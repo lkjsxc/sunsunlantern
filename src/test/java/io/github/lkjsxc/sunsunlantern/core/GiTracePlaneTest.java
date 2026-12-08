@@ -258,6 +258,18 @@ final class GiTracePlaneTest {
         assertEquals(State.absent, at(-1, -1).state());
     }
 
+    @Test void facesInTheBeamBorrowFromEachOtherAcrossSkyClassesAndNeverAcrossTheShadowEdge() {
+        upload(-1, -1, 3.5f, 4, 0, 0);
+        valid(-1, -1, 255);
+        upload(0, -1, 4, 0, 0, 0);
+        valid(0, -1, 255);
+        assertEquals(3.5, at(-1, -1).meanY());
+        assertEquals(0.5, at(0, -1).meanY());
+        upload(0, -1, 2, 0, 0, 0);
+        assertEquals(4, at(-1, -1).meanY());
+        assertEquals(0, at(0, -1).meanY());
+    }
+
     @Test void knownZeroIsARealNeighborAndRevokedOrDisconnectedFacesStayBlack() {
         upload(-1, -1, 1, 4, 0, 0);
         valid(-1, -1, 255);

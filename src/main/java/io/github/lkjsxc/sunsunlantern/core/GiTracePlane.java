@@ -176,6 +176,12 @@ public final class GiTracePlane {
         return a + w * (b - a);
     }
 
+    /** A shaded face matches its own sky class. A face in the beam matches every face in the beam. */
+    private static boolean matches(short candidate, short owner) {
+        if (Float.float16ToFloat(owner) < 3) return candidate == owner;
+        return Float.float16ToFloat(candidate) >= 3;
+    }
+
     private Neighbor neighbor(Domain domain, int x, int z, short visibility, float phase, boolean target) {
         if (domain.face(x, worldY, z, 1) < 0) return Neighbor.NONE;
         int slot = slot(x, z);
@@ -183,12 +189,12 @@ public final class GiTracePlane {
         int code = Byte.toUnsignedInt(validity[slot]);
         if (code < 2) return Neighbor.NONE;
         float targetY = luminance(at);
-        boolean acceptsTarget = faces[at + 3] == visibility;
+        boolean acceptsTarget = matches(faces[at + 3], visibility);
         if (target) return acceptsTarget ? new Neighbor(targetY, 1) : Neighbor.NONE;
 
         float w = weight(at, code, phase);
         float priorY = luminance(at + HISTORY);
-        float a = faces[at + 7] == visibility ? (1 - w) * priorCoverage(at) : 0;
+        float a = matches(faces[at + 7], visibility) ? (1 - w) * priorCoverage(at) : 0;
         float b = acceptsTarget ? w : 0;
         float eligible = a + b;
         return eligible > 0 ? new Neighbor((a * priorY + b * targetY) / eligible, eligible) : Neighbor.NONE;
@@ -197,7 +203,6 @@ public final class GiTracePlane {
     // Neighbor eligibility is constant within each quadrant. The bilinear area's
     // mean equals the four midpoint values, including fractional neighbor weights.
     private float mean(Domain domain, int x, int z, short visibility, float center, float phase, boolean target) {
-        if (Float.float16ToFloat(visibility) >= 3) return center;
         float total = 0;
         for (int dx = -1; dx <= 1; dx += 2) {
             for (int dz = -1; dz <= 1; dz += 2) {
