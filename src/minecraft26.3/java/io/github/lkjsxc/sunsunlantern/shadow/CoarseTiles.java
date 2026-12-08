@@ -382,6 +382,10 @@ final class CoarseTiles {
     /** Whether a solve is running or waiting on the worker. */
     boolean busy() { return pending != null; }
 
+    /** Solves started since the world loaded. */
+    int started() { return started; }
+    private int started;
+
     private void accept(long now) {
         var job = pending;
         pending = null;
@@ -723,8 +727,9 @@ final class CoarseTiles {
         CoarseField prior = need == Need.RELIGHT ? tile.field : null;
         if (need == Need.RELIGHT) plan = tile.solved;
         tile.field = null; tile.fieldBytes = 0;
-        if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} tile={} need={} generation={} solve={}",
-            now, key, need, generation, plan.solve);
+        if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} level={} tile={} need={} generation={} solve={}",
+            now, level, key, need, generation, plan.solve);
+        started++;
         pending = new Job(key, plan, captured, generation);
         pending.tile = tile;
         pending.submit(WORKER, prior, target.sun(), quality);

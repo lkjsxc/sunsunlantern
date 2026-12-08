@@ -309,13 +309,8 @@ final class CoarseScene {
         Bounds next = new Bounds((camera.getX() >> shift) - radius, minY, (camera.getZ() >> shift) - radius,
             2 * radius + 1, maxY - minY, 2 * radius + 1, 0, radius + 1);
         if (!next.equals(bounds)) move(next, camera.getY() >> shift);
-        Hole nextHole = null;
-        if (inner != null && inner.sectionWidth() > 0 && inner.sectionDepth() > 0) {
-            int tile = (TILE * 16) << level;
-            int tx0 = Math.ceilDiv(inner.sectionX() << 4, tile), tx1 = Math.floorDiv(inner.sectionX() + inner.sectionWidth() << 4, tile) - 1;
-            int tz0 = Math.ceilDiv(inner.sectionZ() << 4, tile), tz1 = Math.floorDiv(inner.sectionZ() + inner.sectionDepth() << 4, tile) - 1;
-            if (tx1 >= tx0 && tz1 >= tz0) nextHole = new Hole(tx0 * TILE, tz0 * TILE, (tx1 + 1) * TILE - 1, (tz1 + 1) * TILE - 1);
-        }
+        Hole nextHole = levelHole(level, camera.getX(), camera.getZ(), DhLevelArchive.nearest(level),
+            inner == null ? null : new int[] {inner.sectionX(), inner.sectionZ(), inner.sectionWidth(), inner.sectionDepth()});
         if (!java.util.Objects.equals(nextHole, hole)) { hole = nextHole; changed = true; }
         levelArchive.request(client, bounds);
         long deadline = System.nanoTime() + CAPTURE_NS;
@@ -344,6 +339,25 @@ final class CoarseScene {
             loggedNs = deadline; loggedArchive = read; loggedSet = archiveSet; loggedSame = archiveSame;
         }
         return publish();
+    }
+
+    /**
+     * The tiles of a level that leave their receivers to the block-detail capture: those it covers
+     * whole and that lie wholly nearer than {@code nearest} blocks, along x and z, where Distant
+     * Horizons cannot yet draw this level's cells. Nearer than that every face is a block's. Past it
+     * a section may be merged cells whose faces the block-detail tiles do not hold, though the camera
+     * is still inside their reach.
+     *
+     * @param inner the block-detail receivers' section x, z, width and depth, or null
+     */
+    static Hole levelHole(int level, int cameraX, int cameraZ, int nearest, int[] inner) {
+        if (inner == null || inner[2] <= 0 || inner[3] <= 0) return null;
+        int tile = (TILE * 16) << level;
+        int tx0 = Math.max(Math.ceilDiv(inner[0] << 4, tile), Math.ceilDiv(cameraX - nearest, tile));
+        int tx1 = Math.min(Math.floorDiv(inner[0] + inner[2] << 4, tile), Math.floorDiv(cameraX + nearest, tile)) - 1;
+        int tz0 = Math.max(Math.ceilDiv(inner[1] << 4, tile), Math.ceilDiv(cameraZ - nearest, tile));
+        int tz1 = Math.min(Math.floorDiv(inner[1] + inner[3] << 4, tile), Math.floorDiv(cameraZ + nearest, tile)) - 1;
+        return tx1 >= tx0 && tz1 >= tz0 ? new Hole(tx0 * TILE, tz0 * TILE, (tx1 + 1) * TILE - 1, (tz1 + 1) * TILE - 1) : null;
     }
 
     Snapshot publish() {

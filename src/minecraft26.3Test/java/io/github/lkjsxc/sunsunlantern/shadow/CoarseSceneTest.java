@@ -169,6 +169,19 @@ class CoarseSceneTest {
         assertFalse(after.unchangedSince(before, 0, 0, 0, 1, 3, 0));
     }
 
+    @Test void aLevelTileNearEnoughToBeMergedKeepsItsReceivers() {
+        // Distant Horizons at MEDIUM merges a 128-block section whose centre is 384 blocks away, so its
+        // cells can begin 207 blocks from the camera along x or z, inside the block-detail tiles' reach.
+        int[] inner = {-44, -12, 88, 88}; // block-detail receivers: sections -44..43 by -12..75
+        var hole = CoarseScene.levelHole(1, -320, 389, 207, inner);
+        // Level tiles are 128 blocks: only those wholly within 207 blocks of the camera are left out.
+        assertEquals(new CoarseScene.Hole(-16, 8, -5, 15), hole);
+        assertFalse(hole.contains(0, 13)); // the tile at x 0..127, 320 blocks away
+        // With no merged cells nearer than the capture's edge, every covered tile is left out.
+        assertEquals(new CoarseScene.Hole(-20, -4, 19, 35), CoarseScene.levelHole(1, -320, 389, 4096, inner));
+        assertNull(CoarseScene.levelHole(1, -320, 389, 207, null));
+    }
+
     @Test void aRingAtLeastATileWideEndsOnWholeTiles() {
         var wide = new CoarseScene.Bounds(-17, -4, 3, 35, 24, 35, 0, 11);
         assertEquals(-16, wide.receiverX());
