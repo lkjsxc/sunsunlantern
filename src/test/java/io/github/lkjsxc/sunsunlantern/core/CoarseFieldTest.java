@@ -336,6 +336,37 @@ final class CoarseFieldTest {
         assertEquals(15, sample(field, 0, 0, 0, 1).mask());
     }
 
+    /** A roofed room open at its far end: floor at y 0, back wall at x -1, opening at x depth. */
+    private static World room(int depth, int height, int width) {
+        var world = new World();
+        for (int x = -1; x < depth + 8; x++) for (int z = -1; z <= width; z++) {
+            world.set(x, 0, z, WHITE);
+            if (x >= depth) continue;
+            world.set(x, height + 1, z, WHITE);
+            for (int y = 1; y <= height; y++) if (x < 0 || z < 0 || z == width) world.set(x, y, z, WHITE);
+        }
+        return world;
+    }
+
+    private static float backWallSky(World world, int level) {
+        var field = new CoarseField(world, new Bounds(-4, -4, -4, 36, 20, 20), SKY, Quality.FULL, level);
+        finish(field);
+        return sample(field, -1, 1, 0, 5).members().stream().filter(m -> m.x() == -1 && m.y() == 1 && m.z() == 0)
+            .findFirst().orElseThrow().primary().r();
+    }
+
+    @Test void mergedCellsEndTheirRaysAfterTheSameBlocks() {
+        // Twenty blocks deep: the 18-block gather ends under the roof, and the back wall has no sky.
+        assertEquals(0, backWallSky(room(20, 12, 12), 0));
+        // The same room in two-block cells. Read as blocks it is ten deep and the wall sees out.
+        World cells = room(10, 6, 6);
+        assertTrue(backWallSky(cells, 0) > 0);
+        assertEquals(0, backWallSky(cells, 1));
+        // A room six blocks deep is open to the sky at either detail.
+        assertTrue(backWallSky(room(6, 12, 12), 0) > 0);
+        assertTrue(backWallSky(room(3, 6, 6), 1) > 0);
+    }
+
     @Test void lowSunLeavingTheCaptureSidewaysNeedsACertifiedOpenEdge() {
         // 13 degrees above the horizon: the ray leaves the 64-block capture after 33 of its 56 blocks.
         var low = new Sun(0.9686, 0.2254, 0.1051, 1);

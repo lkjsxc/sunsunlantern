@@ -708,6 +708,8 @@ final class CoarseScene {
             this.owner = owner; this.generation = generation; this.sectionBounds = bounds;
             this.columns = columns; this.receivers = receivers; this.nearby = nearby; this.hole = hole;
         }
+        /** The capture's detail level: its cells are 2^level blocks on a side. */
+        int level() { return owner.level; }
         /** Columns whose receivers a finer capture holds, or null. */
         Hole hole() { return hole; }
         CoarseField.Bounds bounds() { return sectionBounds.blocks(); }

@@ -55,7 +55,8 @@ import net.minecraft.world.phys.Vec3;
  * (see {@link DhCoarseArchive}) and so do the tiles: its terrain reads the same
  * table. Past block detail Distant Horizons draws merged cells, two blocks on a
  * side at level one; a second set of tiles solves those cells with the same
- * transport, in cell units, and shares this set's textures (see {@link Store}).
+ * transport, its rays ending after the same blocks, and shares this set's
+ * textures (see {@link Store}).
  */
 final class CoarseTiles {
     // In sections. A solve covers the tile and a collar whose faces give the tile
@@ -165,7 +166,7 @@ final class CoarseTiles {
                     var prepared = scene.prepare(solve.minX, solve.minY, solve.minZ, solve.maxX, solve.maxY, solve.maxZ);
                     CoarseField field = prior;
                     if (field != null) field.restart(prepared, sun);
-                    else field = new CoarseField(prepared, plan.solve.blocks(), sun, quality);
+                    else field = new CoarseField(prepared, plan.solve.blocks(), sun, quality, scene.level());
                     while (!field.complete()) {
                         if (result.isCancelled()) return;
                         field.advance(SLICE_NS);
