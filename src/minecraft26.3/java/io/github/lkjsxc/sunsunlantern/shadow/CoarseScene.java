@@ -10,10 +10,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -23,6 +25,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * Published columns and sections are immutable. This never changes the near scene. */
 final class CoarseScene {
     private static final long CAPTURE_NS = 500_000;
+    private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final int RAY_ONLY_MARGIN = DistantHorizonsSupport.available() ? 0 : 1;
     private static final int[] AIR = new int[4096], OPEN_TOPS = new int[256];
     private static final ShadowVolume.TransportSection OPEN;
@@ -72,19 +75,70 @@ final class CoarseScene {
     private final DhCoarseArchive archive = DistantHorizonsSupport.available()
         && Boolean.parseBoolean(System.getProperty("sunsunlantern.dhArchive", "true")) ? new DhCoarseArchive() : null;
     private final Map<Integer, int[]> uniformCells = new HashMap<>();
+    // A state's transport material, read once for the world. No block's map colour
+    // depends on where it stands; the archive reads materials without a position too.
+    private final IdentityHashMap<BlockState, Integer> materials = new IdentityHashMap<>();
     private int[] order = new int[0];
     private int scan, receivers;
     private Capture capture;
     private long generation;
     private boolean changed;
     private Snapshot snapshot;
+    private long loggedNs;
+    private int loggedDirty;
+    // Sections a block edit touched: not yet in a snapshot, and in one but not yet taken.
+    private final ArrayList<int[]> edited = new ArrayList<>(), publishedEdits = new ArrayList<>();
+    private static final int EDITS = 256, CHANGES = 64;
+    // Sections whose content changed, the same way; past CHANGES, everything is taken to have.
+    private final ArrayList<int[]> changedSections = new ArrayList<>(), publishedChanges = new ArrayList<>();
+    private boolean changedEverything = true, publishedEverything = true;
 
     Snapshot snapshot() { return snapshot; }
+
+    /** The sections block edits have touched since the last call, each {x, y, z}, all
+     * of them in the published snapshot. Past {@link #EDITS} the oldest are forgotten:
+     * the order of solving is all they decide. */
+    List<int[]> takeEdited() {
+        if (publishedEdits.isEmpty()) return List.of();
+        var taken = List.copyOf(publishedEdits);
+        publishedEdits.clear();
+        return taken;
+    }
+
+    /** The sections whose content has changed since the last call, each {x, y, z}, all of
+     * them in the published snapshot; {@code null} when any section may have. */
+    List<int[]> takeChanged() {
+        if (publishedEverything) {
+            publishedEverything = false; publishedChanges.clear();
+            return null;
+        }
+        if (publishedChanges.isEmpty()) return List.of();
+        var taken = List.copyOf(publishedChanges);
+        publishedChanges.clear();
+        return taken;
+    }
+
+    private void noteChange(int column, int sy) {
+        if (changedEverything) return;
+        if (changedSections.size() == CHANGES) { changedEverything = true; changedSections.clear(); return; }
+        changedSections.add(new int[] {bounds.x + column % bounds.width, sy, bounds.z + column / bounds.width});
+    }
+
+    private void noteEdit(int sx, int sy, int sz) {
+        if (!edited.isEmpty()) {
+            int[] last = edited.getLast();
+            if (last[0] == sx && last[1] == sy && last[2] == sz) return;
+        }
+        if (edited.size() == EDITS) edited.removeFirst();
+        edited.add(new int[] {sx, sy, sz});
+    }
 
     void clear() {
         if (archive != null) archive.clear();
         world = null; bounds = null; columns = null; chunks = null; unloadedAt = null;
-        dirty.clear(); uniformCells.clear(); capture = null; snapshot = null;
+        dirty.clear(); uniformCells.clear(); materials.clear(); capture = null; snapshot = null;
+        edited.clear(); publishedEdits.clear();
+        changedSections.clear(); publishedChanges.clear(); changedEverything = publishedEverything = true;
         order = new int[0]; scan = receivers = 0;
         generation++; changed = true;
     }
@@ -161,7 +215,13 @@ final class CoarseScene {
             }
             var section = chunk.getSection(sy - level.getMinSectionY());
             if (section.hasOnlyAir()) set(column, sy, airSection(sy, tops));
-            else capture = new Capture(column, sx, sy, sz, section, tops);
+            else capture = new Capture(column, sx, sy, sz, section, tops, materials);
+        }
+        if (TIMING && deadline - loggedNs > 1_000_000_000L) {
+            int waiting = dirty.cardinality();
+            if (waiting != loggedDirty) io.github.lkjsxc.sunsunlantern.LanternClient.LOGGER.info(
+                "GI capture ns={} waiting={} sections={}", deadline, waiting, bounds.sections());
+            loggedNs = deadline; loggedDirty = waiting;
         }
         return publish();
     }
@@ -170,6 +230,13 @@ final class CoarseScene {
         if (snapshot == null || changed) {
             snapshot = new Snapshot(this, generation, bounds, columns.clone(), receivers, null);
             changed = false;
+            publishedEverything |= changedEverything || publishedChanges.size() + changedSections.size() > CHANGES;
+            if (!publishedEverything) publishedChanges.addAll(changedSections);
+            changedSections.clear(); changedEverything = false;
+        }
+        if (!edited.isEmpty()) {
+            publishedEdits.addAll(edited); edited.clear();
+            if (publishedEdits.size() > EDITS) publishedEdits.subList(0, publishedEdits.size() - EDITS).clear();
         }
         return snapshot;
     }
@@ -188,6 +255,9 @@ final class CoarseScene {
             }
         return true;
     }
+
+    /** Nothing resident is left to read. */
+    boolean quiet() { return capture == null && dirty.isEmpty(); }
 
     void chunkChanged(ClientLevel level, int sx, int sz, boolean unloaded) {
         if (level != world || bounds == null) return;
@@ -226,6 +296,7 @@ final class CoarseScene {
         int column = column(pos.getX() >> 4, pos.getZ() >> 4);
         if (column < 0) return;
         int editedY = pos.getY() >> 4;
+        noteEdit(pos.getX() >> 4, editedY, pos.getZ() >> 4);
         if (capture != null && capture.column == column && (edit.height() || capture.sy == editedY)) {
             dirty.set(index(column, capture.sy)); capture = null; scan = 0;
         }
@@ -326,7 +397,7 @@ final class CoarseScene {
         for (int i = 0; i < counts.length; i++) { int n = counts[i]; counts[i] = sum; sum += n; }
         order = new int[bounds.sections()];
         for (int i = 0; i < order.length; i++) order[counts[distance(i, cameraY)]++] = i;
-        scan = 0; changed = true;
+        scan = 0; changed = true; changedEverything = true;
     }
     private int distance(int slot, int cameraY) {
         int x = slot % bounds.width, z = slot / bounds.width % bounds.depth;
@@ -385,7 +456,7 @@ final class CoarseScene {
         }
         var images = columns[column].images.clone(); images[y] = next;
         columns[column] = new Column(images, columns[column].tops);
-        changed = true;
+        changed = true; noteChange(column, sy);
     }
 
     private static boolean sameTransportGeometry(ShadowVolume.TransportSection first, ShadowVolume.TransportSection second) {
@@ -419,23 +490,34 @@ final class CoarseScene {
         final int[] tops, cells = new int[4096];
         final ArrayList<Source> sources = new ArrayList<>();
         final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        int cursor, first;
+        final IdentityHashMap<BlockState, Integer> materials;
+        BlockState last;
+        int cursor, first, lastCell;
         boolean uniform = true, receivers;
-        Capture(int column, int sx, int sy, int sz, LevelChunkSection section, int[] tops) {
+        Capture(int column, int sx, int sy, int sz, LevelChunkSection section, int[] tops,
+                IdentityHashMap<BlockState, Integer> materials) {
             this.column = column; this.sx = sx; this.sy = sy; this.sz = sz; this.section = section; this.tops = tops;
+            this.materials = materials;
         }
         boolean advance(ClientLevel level, long deadline) {
             while (cursor < 4096) {
                 if ((cursor & 63) == 0 && System.nanoTime() >= deadline) return false;
                 int y = cursor & 15, x = cursor >> 4 & 15, z = cursor >> 8;
                 var state = section.getBlockState(x, y, z);
-                pos.set((sx << 4) + x, (sy << 4) + y, (sz << 4) + z);
-                int cell = ShadowVolume.transportMaterial(state, level, pos);
+                if (state != last) {
+                    Integer known = materials.get(state);
+                    if (known == null) {
+                        pos.set((sx << 4) + x, (sy << 4) + y, (sz << 4) + z);
+                        materials.put(state, known = ShadowVolume.transportMaterial(state, level, pos));
+                    }
+                    last = state; lastCell = known;
+                }
+                int cell = lastCell;
                 cells[x + 16 * (z + 16 * y)] = cell;
                 if (cursor == 0) first = cell; else if (cell != first) uniform = false;
                 receivers |= receiver(cell);
                 int emission = state.getLightEmission();
-                if (emission > 0) sources.add(TorchSources.from(state, pos.getX(), pos.getY(), pos.getZ(), emission));
+                if (emission > 0) sources.add(TorchSources.from(state, (sx << 4) + x, (sy << 4) + y, (sz << 4) + z, emission));
                 cursor++;
             }
             return true;

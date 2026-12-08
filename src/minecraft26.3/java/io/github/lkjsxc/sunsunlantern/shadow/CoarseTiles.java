@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -27,8 +28,8 @@ import java.util.function.LongFunction;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * The far field as world-anchored tiles. A tile is solved alone, nearest
- * first, and stays until something its own rays read has changed: crossing a
+ * The far field as world-anchored tiles. A tile is solved alone and stays
+ * until something its own rays read has changed: crossing a
  * chunk border disturbs only the tiles at the edge of the captured domain, and
  * an edit only the tiles whose rays reach it. Until its new table is whole on
  * the GPU a tile shows the last one, so a change arrives as a short fade and
@@ -42,6 +43,11 @@ import net.minecraft.world.phys.Vec3;
  * and they fade to the staged table on the near field's own release, so near
  * and far change together. Farther tiles follow the shown Sun, nearest first,
  * each fading from its old table as its new one arrives.
+ *
+ * <p>The worker takes the tiles a coming Sun waits for, then a tile that holds a
+ * block edit, then the others in a walk outward from the camera; see
+ * {@link #schedule}. A block edited around the camera stops another tile's solve
+ * and has the tables that follow it uploaded in a frame; see {@link #hurry}.
  */
 final class CoarseTiles {
     // In sections. A solve covers the tile and a collar whose faces give the tile
@@ -49,7 +55,13 @@ final class CoarseTiles {
     // past the solve; the 56-block Sun ray reads SUN sideways and up.
     static final int COLLAR = 1, LINK = 2, SUN = 4;
     static final int UPLOAD_ROWS = 8;
-    private static final int CHECKS = 6;
+    // A frame's share of the walk outward, spent on tiles that have to be looked at again.
+    private static final long WALK_NS = 250_000;
+    private static final long EDIT_LEAD_NS = 2_000_000_000L;
+    private static final int NEAR_LEAD = 3;
+    // After an edit around the camera, tables are uploaded whole in a frame for this long:
+    // the edited tile and the tiles around it that its light reaches.
+    private static final long HURRY_NS = 2_000_000_000L;
     private static final long SLICE_NS = 500_000;
     /** Tiles this many tiles from the camera's lead a Sun change. */
     private static final int LEAD = 1;
@@ -118,6 +130,10 @@ final class CoarseTiles {
         final CompletableFuture<Result> result = new CompletableFuture<>();
         // The tile that asked. One that left the domain and came back is another tile.
         Tile tile;
+        // Started ahead of the walk outward, for an edit.
+        boolean edit;
+        // When the worker took it, or zero.
+        volatile long started;
 
         Job(Key key, Plan plan, CoarseScene.Snapshot scene, long generation) {
             this.key = key; this.plan = plan; this.scene = scene; this.generation = generation;
@@ -129,6 +145,7 @@ final class CoarseTiles {
                 if (result.isCancelled()) return;
                 try {
                     long start = System.nanoTime();
+                    started = start;
                     Box solve = plan.solve;
                     // Held lights stay with the near field: their reach ends inside it, and a
                     // moving hand would restart every nearby tile on each frame.
@@ -162,8 +179,10 @@ final class CoarseTiles {
         final Key key;
         // The plan, capture and Sun of the solve whose result this tile shows.
         Plan solved;
-        CoarseScene.Snapshot scene, checked;
+        CoarseScene.Snapshot scene;
         long generation, checkedGeneration;
+        // Needs nothing for checkedGeneration, and no section its rays read has changed since that was found.
+        boolean checked;
         CoarseField field;
         long fieldBytes;
         // Shown rows, the rows they are fading in from, and uploaded rows not yet shown.
@@ -193,7 +212,21 @@ final class CoarseTiles {
     private final Map<Key, Tile> tiles = new HashMap<>();
     private List<Key> order = List.of();
     private Box orderReceivers;
-    private int orderX, orderY, orderZ, cursor;
+    // The walk outward goes on from the tile it last started and comes back to the camera
+    // at the end, so a tile that keeps changing has one turn a lap and the far ones theirs.
+    // It starts over when the shown Sun changes, the camera crosses a section, or a block
+    // is edited beside the camera; and it goes back to the nearest tile that was waiting for
+    // its capture once that is read.
+    private int orderX, orderY, orderZ, cursor, lapStarts, retry = Integer.MAX_VALUE;
+    private long walkShown;
+    // Tiles that hold a block edit not yet solved for, oldest first. They are solved before
+    // the walk outward, those around the camera first, until they have had EDIT_LEAD_NS of
+    // the worker while other tiles waited; around the camera, three times that. Water that
+    // never stops flowing must hold up neither the Sun, the tiles still to come, another
+    // tile's edit, nor a block the player sets.
+    private final LinkedHashSet<Key> edited = new LinkedHashSet<>();
+    private long editNs, hurryStart;
+    private boolean hurried;
     private double clockBase = Double.NaN;
     private CoarseTileDirectory directory;
     private GpuTexture keys, light;
@@ -228,14 +261,19 @@ final class CoarseTiles {
             resources(renderDistance, staging);
             if (Double.isNaN(clockBase)) clockBase = clock;
             reorder(captured, eye);
-            if (pending != null && pending.result.isDone()) accept(now);
+            changed(capture.takeChanged());
+            boolean near = false;
+            for (int[] section : capture.takeEdited()) near |= edited(section[0], section[1], section[2], now);
+            if (near) hurry(shown, leading, now);
+            if (pending != null && uploading == null && pending.result.isDone()) accept(now);
             if (uploading != null) upload(staging, now);
             show(shown, leading, releases, clock, now);
             for (int row = directory.takeDirtyRow(); row >= 0; row = directory.takeDirtyRow()) {
                 staging.clear(); directory.row(staging, row);
                 TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), keys, staging, 0, row, CoarseAtlas.WIDTH, 1);
             }
-            if (pending == null && uploading == null) schedule(capture, captured, shown, leading, now);
+            // The worker solves the next tile while this one's table is uploaded.
+            if (pending == null) schedule(capture, captured, shown, leading, now);
             return true;
         } catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Tile diffuse transport failed; using native renderer routing", failure);
@@ -275,6 +313,7 @@ final class CoarseTiles {
         var job = pending;
         pending = null;
         Result done = job.result.join();
+        editNs = job.edit ? editNs + done.workerNs() : Math.max(0, editNs - done.workerNs());
         Tile tile = tiles.get(job.key);
         if (tile == null || tile != job.tile) return;
         tile.field = done.field();
@@ -295,8 +334,7 @@ final class CoarseTiles {
 
     private void settle(Tile tile, Job job) {
         tile.solved = job.plan; tile.scene = job.scene; tile.generation = job.generation;
-        tile.checked = null;
-        cursor = 0;
+        tile.checked = false;
     }
 
     private int allocate(int rows, Tile target) {
@@ -324,14 +362,16 @@ final class CoarseTiles {
 
     private void upload(ByteBuffer staging, long now) {
         var atlas = uploading.done.atlas();
-        int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
         var encoder = RenderSystem.getDevice().createCommandEncoder();
-        staging.clear(); atlas.keys(staging, uploadedRows, count);
-        TextureUpload.write(encoder, keys, staging, 0, uploading.row + uploadedRows, CoarseAtlas.WIDTH, count);
-        staging.clear(); atlas.light(staging, uploadedRows, count);
-        TextureUpload.write(encoder, light, staging, 0, uploading.row + uploadedRows,
-            CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
-        uploadedRows += count;
+        do {
+            int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
+            staging.clear(); atlas.keys(staging, uploadedRows, count);
+            TextureUpload.write(encoder, keys, staging, 0, uploading.row + uploadedRows, CoarseAtlas.WIDTH, count);
+            staging.clear(); atlas.light(staging, uploadedRows, count);
+            TextureUpload.write(encoder, light, staging, 0, uploading.row + uploadedRows,
+                CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
+            uploadedRows += count;
+        } while (uploadedRows < atlas.height() && hurried && now - hurryStart < HURRY_NS);
         if (uploadedRows < atlas.height()) return;
         // Whole and not yet shown: show() moves the directory, so a draw never reads a half-written table.
         Tile tile = uploading.tile;
@@ -365,8 +405,7 @@ final class CoarseTiles {
                 if (generation != leading.generation()) {
                     // Solved for a Sun that was never shown and no longer will be.
                     directory.free(tile.stagedRow, tile.stagedRows);
-                    tile.stagedRow = -1; tile.generation = 0; tile.checked = null;
-                    cursor = 0;
+                    tile.stagedRow = -1; tile.generation = 0; tile.checked = false;
                     continue;
                 }
                 // Ahead of the near field: wait for its release unless nothing is shown here yet.
@@ -439,9 +478,12 @@ final class CoarseTiles {
         Box receivers = Box.receivers(captured);
         int x = (int) Math.floor(eye.x) >> 4, y = (int) Math.floor(eye.y) >> 4, z = (int) Math.floor(eye.z) >> 4;
         if (receivers.equals(orderReceivers) && x == orderX && y == orderY && z == orderZ) return;
+        // A tile's boxes end at the domain's edge.
+        if (!receivers.equals(orderReceivers)) changed(null);
         orderReceivers = receivers; orderX = x; orderY = y; orderZ = z;
         order = order(receivers, x, y, z);
         var live = new HashSet<>(order);
+        edited.retainAll(live);
         tiles.values().removeIf(tile -> {
             if (live.contains(tile.key)) return false;
             release(tile);
@@ -451,48 +493,145 @@ final class CoarseTiles {
             }
             return true;
         });
-        cursor = 0;
+        cursor = 0; retry = Integer.MAX_VALUE;
     }
 
-    private void schedule(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading, long now) {
-        Box receivers = orderReceivers;
-        for (int checks = 0; checks < CHECKS && cursor < order.size(); cursor++) {
-            Key key = order.get(cursor);
-            Tile tile = tiles.computeIfAbsent(key, Tile::new);
-            // A tile that already holds the coming Sun keeps it when the camera moves away.
-            Source target = leads(key) || tile.solved != null && tile.generation == leading.generation()
-                ? leading : shown;
-            long generation = target.generation();
-            if (tile.checked == captured && tile.checkedGeneration == generation) continue;
-            checks++;
-            Plan plan = Plan.of(key, receivers);
-            Box core = plan.core;
-            if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) {
-                release(tile);
-                tile.solved = null; tile.field = null; tile.fieldBytes = 0;
-                tile.checked = captured; tile.checkedGeneration = generation;
-                continue;
-            }
-            Need need = tile.need(plan, captured, generation);
-            if (need == Need.NONE) {
-                tile.checked = captured; tile.checkedGeneration = generation;
-                continue;
-            }
-            // A partly read neighbourhood would stop rays early and publish shade that is not there.
-            Box sunBox = plan.sun;
-            if (!capture.capturedAround(sunBox.minX, sunBox.minY, sunBox.minZ, sunBox.maxX, sunBox.maxY, sunBox.maxZ))
-                continue;
-            CoarseField prior = need == Need.RELIGHT ? tile.field : null;
-            if (need == Need.RELIGHT) plan = tile.solved;
-            tile.field = null; tile.fieldBytes = 0;
-            if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} tile={} need={} generation={} solve={}",
-                now, key, need, generation, plan.solve);
-            pending = new Job(key, plan, captured, generation);
-            pending.tile = tile;
-            pending.submit(WORKER, prior, target.sun(), quality);
+    /** Has the tiles whose rays read a changed section looked at again; {@code null} is every tile.
+     * The others keep what the last look found, so a change costs its neighbourhood and not the domain. */
+    private void changed(List<int[]> sections) {
+        if (sections == null) {
+            for (Tile tile : tiles.values()) tile.checked = false;
             return;
         }
-        if (cursor >= order.size()) cursor = 0;
+        int n = CoarseTileDirectory.SECTIONS, side = COLLAR + SUN, below = COLLAR + LINK;
+        for (int[] at : sections)
+            // Plan.sun, the widest box a tile reads: SUN sideways and up from its solve, LINK down.
+            for (int y = Math.floorDiv(at[1] - side, n); y <= Math.floorDiv(at[1] + below, n); y++)
+                for (int z = Math.floorDiv(at[2] - side, n); z <= Math.floorDiv(at[2] + side, n); z++)
+                    for (int x = Math.floorDiv(at[0] - side, n); x <= Math.floorDiv(at[0] + side, n); x++) {
+                        Tile tile = tiles.get(new Key(x, y, z));
+                        if (tile != null) tile.checked = false;
+                    }
+    }
+
+    /** @return whether the edit is around the camera and may lead */
+    private boolean edited(int sx, int sy, int sz, long now) {
+        int n = CoarseTileDirectory.SECTIONS;
+        var key = new Key(Math.floorDiv(sx, n), Math.floorDiv(sy, n), Math.floorDiv(sz, n));
+        if (!edited.add(key)) return false;
+        if (TIMING) LanternClient.LOGGER.info("GI tile edit ns={} tile={}", now, key);
+        if (!leads(key) || editNs >= NEAR_LEAD * EDIT_LEAD_NS) return false;
+        // The tiles its light reaches are the ones around the camera too.
+        cursor = 0;
+        return true;
+    }
+
+    /**
+     * A block was edited around the camera: a lamp taken away must not go on
+     * lighting the floor while a cave far below is solved. The running solve of
+     * another tile is stopped and its time counted against the edits' lead, so
+     * water flowing beside the camera stops only so much. A solve for another
+     * edit around the camera is left to finish, and so is one a coming Sun waits
+     * for; a stopped solve for an edit farther away keeps its turn. Until
+     * HURRY_NS has passed, a finished table is uploaded in one frame.
+     */
+    private void hurry(Source shown, Source leading, long now) {
+        hurried = true; hurryStart = now;
+        if (pending == null || pending.result.isDone() || leads(pending.key)
+            && (pending.edit || leading.generation() != shown.generation())) return;
+        if (pending.edit) edited.add(pending.key);
+        long started = pending.started;
+        if (started != 0) editNs += Math.max(0, System.nanoTime() - started);
+        if (TIMING) LanternClient.LOGGER.info("GI tile stop ns={} tile={}", now, pending.key);
+        pending.result.cancel(false);
+        pending = null;
+    }
+
+    private enum Step { STARTED, WAITING, SETTLED, CHECKED }
+
+    private void schedule(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading, long now) {
+        // A coming Sun waits for the tiles around the camera and for nothing else.
+        if (leading.generation() != shown.generation())
+            for (Key key : order)
+                if (leads(key) && consider(key, capture, captured, shown, leading, now) == Step.STARTED) return;
+        if (startEdited(capture, captured, shown, leading, now)) return;
+        if (walkShown != shown.generation()) { walkShown = shown.generation(); cursor = 0; }
+        if (retry < cursor && capture.quiet()) { cursor = retry; retry = Integer.MAX_VALUE; }
+        long deadline = System.nanoTime() + WALK_NS;
+        while (cursor < order.size()) {
+            Key key = order.get(cursor++);
+            // Its turn is above.
+            if (edited.contains(key)) continue;
+            Step step = consider(key, capture, captured, shown, leading, now);
+            if (step == Step.STARTED) { lapStarts++; return; }
+            if (step == Step.WAITING) retry = Math.min(retry, cursor - 1);
+            if (step != Step.CHECKED && System.nanoTime() >= deadline) break;
+        }
+        if (cursor < order.size()) return;
+        // Nothing else was waiting.
+        if (lapStarts == 0) editNs = 0;
+        cursor = lapStarts = 0;
+    }
+
+    /** Starts the tile whose edit has waited longest and may lead. One that cannot start yet
+     * goes back to the walk outward. */
+    private boolean startEdited(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading,
+                                long now) {
+        if (edited.isEmpty()) return false;
+        for (int pass = 0; pass < 2; pass++) {
+            boolean near = pass == 0;
+            if (editNs >= (near ? NEAR_LEAD : 1) * EDIT_LEAD_NS) continue;
+            for (var keys = edited.iterator(); keys.hasNext(); ) {
+                Key key = keys.next();
+                if (leads(key) != near) continue;
+                keys.remove();
+                Step step = consider(key, capture, captured, shown, leading, now);
+                if (step == Step.WAITING) retry = 0;
+                if (step != Step.STARTED) continue;
+                pending.edit = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Starts the tile's solve if it needs one and everything its rays read has been captured. */
+    private Step consider(Key key, CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading,
+                          long now) {
+        Plan plan = Plan.of(key, orderReceivers);
+        if (plan == null) return Step.CHECKED;
+        Tile tile = tiles.computeIfAbsent(key, Tile::new);
+        // A tile that already holds the coming Sun keeps it when the camera moves away.
+        Source target = leads(key) || tile.solved != null && tile.generation == leading.generation()
+            ? leading : shown;
+        long generation = target.generation();
+        if (tile.checked && tile.checkedGeneration == generation) return Step.CHECKED;
+        if (uploading != null && uploading.tile == tile) return Step.WAITING;
+        Box core = plan.core;
+        if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) {
+            release(tile);
+            tile.solved = null; tile.field = null; tile.fieldBytes = 0;
+            tile.checked = true; tile.checkedGeneration = generation;
+            return Step.SETTLED;
+        }
+        Need need = tile.need(plan, captured, generation);
+        if (need == Need.NONE) {
+            tile.checked = true; tile.checkedGeneration = generation;
+            return Step.SETTLED;
+        }
+        // A partly read neighbourhood would stop rays early and publish shade that is not there.
+        Box sunBox = plan.sun;
+        if (!capture.capturedAround(sunBox.minX, sunBox.minY, sunBox.minZ, sunBox.maxX, sunBox.maxY, sunBox.maxZ))
+            return Step.WAITING;
+        CoarseField prior = need == Need.RELIGHT ? tile.field : null;
+        if (need == Need.RELIGHT) plan = tile.solved;
+        tile.field = null; tile.fieldBytes = 0;
+        if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} tile={} need={} generation={} solve={}",
+            now, key, need, generation, plan.solve);
+        pending = new Job(key, plan, captured, generation);
+        pending.tile = tile;
+        pending.submit(WORKER, prior, target.sun(), quality);
+        return Step.STARTED;
     }
 
     /** Every tile that holds receiver sections, nearest first. Height counts double:
@@ -517,8 +656,8 @@ final class CoarseTiles {
     void reset() {
         if (pending != null) { pending.result.cancel(false); pending = null; }
         uploading = null;
-        tiles.clear();
-        order = List.of(); orderReceivers = null; cursor = 0;
+        tiles.clear(); edited.clear(); editNs = 0; hurried = false;
+        order = List.of(); orderReceivers = null; cursor = lapStarts = 0; walkShown = 0; retry = Integer.MAX_VALUE;
         clockBase = Double.NaN;
         if (directory != null) directory = new CoarseTileDirectory(directory.rows());
         failed = false;

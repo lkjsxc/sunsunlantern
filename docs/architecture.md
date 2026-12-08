@@ -584,7 +584,7 @@ radiance bytes and fully covered pixels are unchanged. Pixels already partly
 using the former coarse estimate intentionally inherit the new transport.
 
 CoarseTiles solves the far field in world-anchored tiles of four by four chunks
-and four sections of height, nearest first on its own low-priority worker. A
+and four sections of height, one at a time on its own low-priority worker. A
 single solve over render distance 8 has about 230,000 faces, needs about 20 s
 and would start again whenever its bounds moved, a section was captured or a
 block changed, so a walking player left it behind; it was removed for that
@@ -618,13 +618,41 @@ After an edit within a tile's reach the tile shows its last table until a solve
 of the changed capture is whole on the GPU, then fades to it over half a second.
 Nothing is drawn black or handed to mesh light while it waits, so far light
 follows an edit late, by the length of one tile solve, and never flashes. A
-face that did not exist before the edit takes mesh light until then. No tile
-solve is cancelled: lava or water creeping through a cave changes a section
-every second or two, and a solve stopped on each step would never end. Changes
+face that did not exist before the edit takes mesh light until then. A tile's
+own solve is never stopped for a later edit: lava or water creeping through a
+cave changes a section every second or two, and a solve stopped on each step
+would never end. A block edited around the camera does stop the solve of
+another tile, unless that tile is around the camera too and its solve is for
+an edit or for a coming Sun, and for two seconds finished tables are uploaded whole in a frame instead of eight rows a
+frame: a lamp taken away should not go on lighting its floor while a cave is
+solved. The stopped time counts against the lead below. Changes
 outside the reach, such as that cave far below the surface, do not disturb a
 tile. Tiles carry no held light, whose reach ends inside the near field's
 taper. Light bounced more than once from beyond the collar is slightly low at
 a tile's edge.
+
+The worker takes tiles in this order. First the tiles within one tile of the
+camera that do not yet hold a proposed Sun. Then a tile that holds a block
+edit, the oldest edit first and those around the camera before the rest, so the
+edit is seen where it was made before the tiles its light merely reaches. Such
+tiles lead the others by at most two seconds of worker time, six around the
+camera, and what the others then solve is paid back first: fluids settling in
+new chunks edit a dozen deep tiles every second or two, and without the bound
+they held up a Sun change for 42 s. Last a walk outward from the camera, which
+goes on from the tile it started and returns to the camera at its end, so a
+tile that keeps changing has one turn a lap and the farthest tile has its own.
+The walk starts over when the shown Sun changes, the camera crosses a section
+or a block beside the camera is edited, and goes back to a tile that was
+waiting for its capture once that is read. The next solve runs while a finished
+table is uploaded.
+
+A change costs its neighbourhood, not the domain. CoarseScene hands over the
+sections whose content changed with the snapshot that holds them, and only the
+tiles whose rays can read one are compared against their solve again; past 64
+sections in a frame, or when the domain moves, every tile is. Capture reads a
+block state's transport material once for the world, as the archive already
+reads it without a position, which brought the capture of render distance 8
+from over 150 s to between 14 and 52 s in the software runs.
 
 DH uses the shared fragment helper with its own material color and face
 orientation. Its geometry can remain coarser than the voxel receiver positions;
