@@ -10,7 +10,11 @@ import com.seibel.distanthorizons.api.methods.events.DhApiEventRegister;
 import com.seibel.distanthorizons.api.methods.events.abstractEvents.DhApiChunkModifiedEvent;
 import com.seibel.distanthorizons.api.methods.events.sharedParameterObjects.DhApiEventParam;
 import com.seibel.distanthorizons.api.objects.data.DhApiTerrainDataPoint;
+import com.seibel.distanthorizons.core.api.internal.SharedApi;
 import com.seibel.distanthorizons.core.config.Config;
+import com.seibel.distanthorizons.core.pos.DhSectionPos;
+import com.seibel.distanthorizons.core.util.DhApiTerrainDataPointUtil;
+import com.seibel.distanthorizons.core.wrapperInterfaces.world.ILevelWrapper;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
@@ -23,6 +27,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
@@ -48,9 +53,9 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * read: the column is asked for again until one is answered.
  */
 final class DhCoarseArchive {
-    private record Position(int x, int z) {}
+    record Position(int x, int z) {}
     private record Edit(long observed, long due, boolean retry) {}
-    private record Decoded(int first, List<CoarseScene.Image> sections) {}
+    record Decoded(int first, List<CoarseScene.Image> sections) {}
     /** Sections from {@code firstSection} to before {@code lastSection}; none when the column has no usable data. */
     record Chunk(long ticket, int x, int z, int firstSection, int lastSection, long editTime,
                  List<CoarseScene.Image> sections) {}
@@ -75,6 +80,7 @@ final class DhCoarseArchive {
     /** The widest ring by default. On a Radeon 780M a frame took the same time at 1, 8 and 16 chunks
      * (about 2 ms over the measured ocean), and 16 settled as fast as 8. Wider is not measured. */
     private static final int MAX_RINGS = 16;
+    private static final boolean LEVEL_PROBE = Boolean.getBoolean("sunsunlantern.dhLevelProbe");
     private static final ScheduledExecutorService WORKER = Executors.newSingleThreadScheduledExecutor(task -> {
         var thread = new Thread(task, "Sunsun Lantern DH snapshots");
         thread.setDaemon(true);
@@ -158,6 +164,12 @@ final class DhCoarseArchive {
                     }
                 }
             }).success;
+        }
+        if (LEVEL_PROBE) {
+            var probed = world;
+            int cellMin = Math.floorDiv(bounds.y(), 2), cellMax = Math.ceilDiv(bounds.y() + bounds.height(), 2);
+            int centerX = (bounds.x() + bounds.width() / 2) >> 3, centerZ = (bounds.z() + bounds.depth() / 2) >> 3;
+            WORKER.schedule(() -> probeLevel(probed, centerX, centerZ, cellMin, cellMax), 20, TimeUnit.SECONDS);
         }
         var read = new Read(ticket, client, repo, world, server == null ? null : server.getLevel(client.dimension()), window);
         active = read;
@@ -347,10 +359,86 @@ final class DhCoarseArchive {
         if (TRACE && pos.x == 1 && pos.z == 10) System.out.printf("DH ARCHIVE %s%n", detail);
     }
 
+    /**
+     * The merged columns Distant Horizons draws at a detail level past block detail, one stored section of
+     * 64 by 64 cells at a time: the public terrain calls only return blocks. The 16 chunks of cells come
+     * back row by row (index x + 4 z), each NONE when the section holds nothing; null when Distant Horizons
+     * has no level open yet. Blocks the calling thread on Distant Horizons' file executor.
+     *
+     * @param sectionX section index in 64-cell units, @param worldMin and worldMax in sections of cells
+     */
+    static Decoded[] readLevel(IDhApiLevelWrapper apiLevel, int level, int sectionX, int sectionZ, int worldMin,
+                               int worldMax) throws InterruptedException, ExecutionException {
+        var world = SharedApi.getAbstractDhWorld();
+        if (world == null || !(apiLevel instanceof ILevelWrapper wrapper)) return null;
+        var dhLevel = world.getLevel(wrapper);
+        if (dhLevel == null) return null;
+        long position = DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ);
+        var source = dhLevel.getFullDataProvider().getAsync(position).get();
+        var chunks = new Decoded[16];
+        Arrays.fill(chunks, NONE);
+        if (source == null) return chunks;
+        try {
+            if (source.isEmpty) return chunks;
+            int minY = apiLevel.getMinHeight();
+            for (int chunk = 0; chunk < 16; chunk++) {
+                int baseX = (chunk & 3) * 16, baseZ = (chunk >> 2) * 16;
+                var data = new DhApiTerrainDataPoint[16][16][];
+                boolean any = false;
+                for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) {
+                    var column = source.tryGetColumnAtRelPos(baseX + x, baseZ + z);
+                    int size = column == null ? 0 : column.size();
+                    var spans = new DhApiTerrainDataPoint[size];
+                    for (int i = 0; i < size; i++)
+                        spans[i] = DhApiTerrainDataPointUtil.createApiDatapoint(minY, source.mapping, (byte) level, column.getLong(i));
+                    data[x][z] = spans;
+                    any |= size > 0;
+                }
+                var pos = new Position(sectionX * 4 + (chunk & 3), sectionZ * 4 + (chunk >> 2));
+                if (any) chunks[chunk] = decode(data, pos, worldMin, worldMax, level);
+            }
+            return chunks;
+        } finally {
+            source.close();
+        }
+    }
+
+    /** Development check of readLevel: level 1 sections around a section of 128 blocks, counted to the log. */
+    private static void probeLevel(IDhApiLevelWrapper world, int centerX, int centerZ, int cellMin, int cellMax) {
+        for (int dz = -3; dz <= 3; dz++) for (int dx = -3; dx <= 3; dx++) {
+            long start = System.nanoTime();
+            try {
+                var chunks = readLevel(world, 1, centerX + dx, centerZ + dz, cellMin, cellMax);
+                int full = 0, sections = 0, solid = 0;
+                if (chunks != null) for (var chunk : chunks) {
+                    if (!chunk.sections.isEmpty()) full++;
+                    for (var image : chunk.sections) {
+                        sections++;
+                        if (image.receivers()) solid++;
+                    }
+                }
+                LanternClient.LOGGER.info("GI level probe L1 section {} {} chunks={} sections={} receiving={} ms={}",
+                    centerX + dx, centerZ + dz, chunks == null ? "refused" : full, sections, solid,
+                    (System.nanoTime() - start) / 1_000_000);
+            } catch (Exception failure) {
+                LanternClient.LOGGER.warn("GI level probe L1 section {} {} failed", centerX + dx, centerZ + dz, failure);
+            }
+        }
+    }
+
     /** @param worldMin the world's lowest section, @param worldMax the section past its highest */
     private static Decoded decode(DhApiTerrainDataPoint[][][] data, Position pos, int worldMin, int worldMax) {
+        return decode(data, pos, worldMin, worldMax, 0);
+    }
+
+    /**
+     * Distant Horizons merges 2^level by 2^level columns into one and keeps block heights. Here a cell is
+     * 2^level blocks on every side, solid when any block in it is; pos, worldMin and worldMax are in cells.
+     * Emitters are left out past block detail.
+     */
+    static Decoded decode(DhApiTerrainDataPoint[][][] data, Position pos, int worldMin, int worldMax, int level) {
         if (data.length != 16) return NONE;
-        int ceiling = worldMax * 16;
+        int ceiling = (worldMax * 16) << level;
         var blocksHeight = Heightmap.Types.MOTION_BLOCKING.isOpaque();
         int[] tops = new int[256];
         Arrays.fill(tops, Integer.MIN_VALUE);
@@ -366,13 +454,13 @@ final class DhCoarseArchive {
                 var wrapper = span.blockStateWrapper;
                 if (wrapper == null || wrapper.isAir() || span.bottomYBlockPos >= Math.min(ceiling, span.topYBlockPos)) continue;
                 if (wrapper.getWrappedMcObject() instanceof BlockState state && blocksHeight.test(state))
-                    tops[column] = Math.max(tops[column], Math.min(ceiling, span.topYBlockPos) - 1);
+                    tops[column] = Math.max(tops[column], (Math.min(ceiling, span.topYBlockPos) - 1) >> level);
             }
             if (tops[column] != Integer.MIN_VALUE) lowest = Math.min(lowest, tops[column]);
         }
         // A column with nothing under the sky is open from the bottom of the world.
         int first = lowest == Integer.MAX_VALUE ? worldMin : Math.clamp((lowest >> 4) - DEPTH, worldMin, worldMax - 1);
-        int sections = worldMax - first, minY = first * 16;
+        int sections = worldMax - first, minY = (first * 16) << level;
         int[][] cells = new int[sections][];
         boolean[] receivers = new boolean[sections];
         var sources = new ArrayList<ArrayList<Source>>(sections);
@@ -387,7 +475,7 @@ final class DhCoarseArchive {
                 int bottom = Math.max(minY, span.bottomYBlockPos);
                 int top = Math.min(ceiling, span.topYBlockPos);
                 if (bottom >= top) continue;
-                if (span.detailLevel != 0 || span.blockStateWrapper == null) {
+                if (span.detailLevel != level || span.blockStateWrapper == null) {
                     trace(pos, "non-native span y=" + bottom + " to " + top);
                     return NONE;
                 }
@@ -407,9 +495,9 @@ final class DhCoarseArchive {
                     return NONE;
                 }
                 int material = materials.computeIfAbsent(state, key -> ShadowVolume.archivedTransportMaterial(key, insets));
-                int emission = state.getLightEmission();
+                int emission = level == 0 ? state.getLightEmission() : 0;
                 if (material == VoxelTransport.AIR && emission == 0) continue;
-                for (int y = bottom; y < top; y++) {
+                for (int y = bottom >> level; y <= (top - 1) >> level; y++) {
                     int section = (y >> 4) - first;
                     if (material != VoxelTransport.AIR) {
                         if (cells[section] == null) cells[section] = new int[4096];
