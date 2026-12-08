@@ -202,6 +202,9 @@ public final class VoxelTransport {
 
     /** Resumable primary injection: one directional ray, then at most one point
      * source per step. Reference and runtime use identical arithmetic and ordering. */
+    /** Blocks the Sun's ray is followed before the sky above its end decides. */
+    static final int SUN_REACH = 56;
+
     static final class Primary {
         private double px, py, pz;
         private int nx, ny, nz;
@@ -213,6 +216,12 @@ public final class VoxelTransport {
 
         void begin(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
                    int normal, float skyVisibility, List<HeldLight> held) {
+            begin(scene, sun, ray, px, py, pz, normal, skyVisibility, held, SUN_REACH);
+        }
+
+        /** @param sunReach how far the Sun's ray is followed, in cells */
+        void begin(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
+                   int normal, float skyVisibility, List<HeldLight> held, double sunReach) {
             this.px = px;
             this.py = py;
             this.pz = pz;
@@ -221,7 +230,7 @@ public final class VoxelTransport {
             nz = DZ[normal];
             double cosine = nx * sun.x + ny * sun.y + nz * sun.z;
             sunlit = sun.power > 0 && cosine > 0
-                && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, 56, true) == SKY;
+                && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, sunReach, true) == SKY;
             float solar = sunlit ? (float) cosine * sun.power : 0;
             float sky = sun.skyPower * skyVisibility;
             red = solar * sun.red + sky * sun.skyRed;
