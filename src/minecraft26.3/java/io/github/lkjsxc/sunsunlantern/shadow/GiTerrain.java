@@ -16,6 +16,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.api.vertex.VertexFormat;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.InspectionLayer;
+import io.github.lkjsxc.sunsunlantern.atmosphere.CameraSkylight;
 import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
 import io.github.lkjsxc.sunsunlantern.core.CelestialGiKey;
 import io.github.lkjsxc.sunsunlantern.core.CelestialUniforms;
@@ -328,7 +329,7 @@ public final class GiTerrain extends RenderPipeline {
 
         var camera = state.cameraRenderState;
         var pos = camera.blockPos;
-        skylitCamera = level.getBrightness(LightLayer.SKY, pos) > 0;
+        skylitCamera = CameraSkylight.at(level, pos) > 0;
         Domain next = domain;
         if (level != world || next == null || pos.getX() < next.x() + 6 || pos.getX() >= next.x() + SIZE - 6
             || pos.getY() < next.y() + 6 || pos.getY() >= next.y() + SIZE - 6

@@ -130,7 +130,7 @@ public final class AtmosphereRenderer {
             sunY = (float) Math.cos(angle);
             sunPower = Sun.samplePower(sunY, state.skyRenderState.rainBrightness);
         }
-        int skyLight = mc.level.getBrightness(LightLayer.SKY, camera.blockPos);
+        int skyLight = CameraSkylight.at(mc.level, camera.blockPos);
         renderAtmosphere = skyEnabled && (shared || sunY > 0.0f) && skyLight > 6
             && RenderSystem.getCompiledPipelineNullable(SKY) != null
             && RenderSystem.getCompiledPipelineNullable(HAZE) != null;

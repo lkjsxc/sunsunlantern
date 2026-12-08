@@ -1,3 +1,10 @@
+// The camera's own open-air reading stands in for air nobody has captured yet: chunks still loading around a
+// fast traveller, or a volume the eye has left. Captured air replaces it without a step outdoors, and a cave
+// camera keeps its dark haze.
+float lanternUncapturedAir() {
+    return lanternSharedCelestial() ? AtmosphereZenith.w : float(AtmosphereSun.w > 0.0);
+}
+
 float lanternAirLight(vec3 position, float previous) {
     if (position.y >= AtmosphereCameraInVolume.w) {
         return 1.0;
@@ -10,7 +17,7 @@ float lanternAirLight(vec3 position, float previous) {
 float lanternHazeLight(vec3 fromCamera, float rayLength) {
     vec3 eye = AtmosphereCameraInVolume.xyz;
     if (!inVolume(ivec3(floor(eye)))) {
-        return 0.0;
+        return lanternUncapturedAir();
     }
     vec3 ray = fromCamera / rayLength;
     vec3 boundary = mix(vec3(0.0), vec3(16 * SECTION_COUNTS), greaterThan(ray, vec3(0.0)));
@@ -21,7 +28,7 @@ float lanternHazeLight(vec3 fromCamera, float rayLength) {
     }
     // Integrate daylight over the part of the ray that contributes haze. Keep the
     // far probe in the air before the depth hit and within the captured volume.
-    float start = lanternAirLight(eye + ray * min(24.0, limit), 0.0);
+    float start = lanternAirLight(eye + ray * min(24.0, limit), lanternUncapturedAir());
     float middle = lanternAirLight(eye + ray * min((24.0 + rayLength) * 0.5, limit), start);
     float end = lanternAirLight(eye + ray * limit, middle);
     return (start + 4.0 * middle + end) / 6.0;
