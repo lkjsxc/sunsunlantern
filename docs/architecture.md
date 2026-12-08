@@ -618,9 +618,14 @@ After an edit within a tile's reach the tile shows its last table until a solve
 of the changed capture is whole on the GPU, then fades to it over half a second.
 Nothing is drawn black or handed to mesh light while it waits, so far light
 follows an edit late, by the length of one tile solve, and never flashes. A
-face that did not exist before the edit takes mesh light until then. No tile
-solve is cancelled: lava or water creeping through a cave changes a section
-every second or two, and a solve stopped on each step would never end. Changes
+face that did not exist before the edit takes mesh light until then. A tile's
+own solve is never stopped for a later edit: lava or water creeping through a
+cave changes a section every second or two, and a solve stopped on each step
+would never end. A block edited around the camera does stop the solve of
+another tile, unless that tile is around the camera too and its solve is for
+an edit or for a coming Sun, and for two seconds finished tables are uploaded whole in a frame instead of eight rows a
+frame: a lamp taken away should not go on lighting its floor while a cave is
+solved. The stopped time counts against the lead below. Changes
 outside the reach, such as that cave far below the surface, do not disturb a
 tile. Tiles carry no held light, whose reach ends inside the near field's
 taper. Light bounced more than once from beyond the collar is slightly low at

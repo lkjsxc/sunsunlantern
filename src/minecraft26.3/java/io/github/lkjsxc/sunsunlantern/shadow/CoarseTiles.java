@@ -46,7 +46,8 @@ import net.minecraft.world.phys.Vec3;
  *
  * <p>The worker takes the tiles a coming Sun waits for, then a tile that holds a
  * block edit, then the others in a walk outward from the camera; see
- * {@link #schedule}.
+ * {@link #schedule}. A block edited around the camera stops another tile's solve
+ * and has the tables that follow it uploaded in a frame; see {@link #hurry}.
  */
 final class CoarseTiles {
     // In sections. A solve covers the tile and a collar whose faces give the tile
@@ -58,6 +59,9 @@ final class CoarseTiles {
     private static final long WALK_NS = 250_000;
     private static final long EDIT_LEAD_NS = 2_000_000_000L;
     private static final int NEAR_LEAD = 3;
+    // After an edit around the camera, tables are uploaded whole in a frame for this long:
+    // the edited tile and the tiles around it that its light reaches.
+    private static final long HURRY_NS = 2_000_000_000L;
     private static final long SLICE_NS = 500_000;
     /** Tiles this many tiles from the camera's lead a Sun change. */
     private static final int LEAD = 1;
@@ -128,6 +132,8 @@ final class CoarseTiles {
         Tile tile;
         // Started ahead of the walk outward, for an edit.
         boolean edit;
+        // When the worker took it, or zero.
+        volatile long started;
 
         Job(Key key, Plan plan, CoarseScene.Snapshot scene, long generation) {
             this.key = key; this.plan = plan; this.scene = scene; this.generation = generation;
@@ -139,6 +145,7 @@ final class CoarseTiles {
                 if (result.isCancelled()) return;
                 try {
                     long start = System.nanoTime();
+                    started = start;
                     Box solve = plan.solve;
                     // Held lights stay with the near field: their reach ends inside it, and a
                     // moving hand would restart every nearby tile on each frame.
@@ -218,7 +225,8 @@ final class CoarseTiles {
     // never stops flowing must hold up neither the Sun, the tiles still to come, another
     // tile's edit, nor a block the player sets.
     private final LinkedHashSet<Key> edited = new LinkedHashSet<>();
-    private long editNs;
+    private long editNs, hurryStart;
+    private boolean hurried;
     private double clockBase = Double.NaN;
     private CoarseTileDirectory directory;
     private GpuTexture keys, light;
@@ -254,7 +262,9 @@ final class CoarseTiles {
             if (Double.isNaN(clockBase)) clockBase = clock;
             reorder(captured, eye);
             changed(capture.takeChanged());
-            for (int[] section : capture.takeEdited()) edited(section[0], section[1], section[2], now);
+            boolean near = false;
+            for (int[] section : capture.takeEdited()) near |= edited(section[0], section[1], section[2], now);
+            if (near) hurry(shown, leading, now);
             if (pending != null && uploading == null && pending.result.isDone()) accept(now);
             if (uploading != null) upload(staging, now);
             show(shown, leading, releases, clock, now);
@@ -352,14 +362,16 @@ final class CoarseTiles {
 
     private void upload(ByteBuffer staging, long now) {
         var atlas = uploading.done.atlas();
-        int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
         var encoder = RenderSystem.getDevice().createCommandEncoder();
-        staging.clear(); atlas.keys(staging, uploadedRows, count);
-        TextureUpload.write(encoder, keys, staging, 0, uploading.row + uploadedRows, CoarseAtlas.WIDTH, count);
-        staging.clear(); atlas.light(staging, uploadedRows, count);
-        TextureUpload.write(encoder, light, staging, 0, uploading.row + uploadedRows,
-            CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
-        uploadedRows += count;
+        do {
+            int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
+            staging.clear(); atlas.keys(staging, uploadedRows, count);
+            TextureUpload.write(encoder, keys, staging, 0, uploading.row + uploadedRows, CoarseAtlas.WIDTH, count);
+            staging.clear(); atlas.light(staging, uploadedRows, count);
+            TextureUpload.write(encoder, light, staging, 0, uploading.row + uploadedRows,
+                CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
+            uploadedRows += count;
+        } while (uploadedRows < atlas.height() && hurried && now - hurryStart < HURRY_NS);
         if (uploadedRows < atlas.height()) return;
         // Whole and not yet shown: show() moves the directory, so a draw never reads a half-written table.
         Tile tile = uploading.tile;
@@ -502,13 +514,37 @@ final class CoarseTiles {
                     }
     }
 
-    private void edited(int sx, int sy, int sz, long now) {
+    /** @return whether the edit is around the camera and may lead */
+    private boolean edited(int sx, int sy, int sz, long now) {
         int n = CoarseTileDirectory.SECTIONS;
         var key = new Key(Math.floorDiv(sx, n), Math.floorDiv(sy, n), Math.floorDiv(sz, n));
-        if (!edited.add(key)) return;
-        // The tiles its light reaches are the ones around the camera too.
-        if (leads(key) && editNs < NEAR_LEAD * EDIT_LEAD_NS) cursor = 0;
+        if (!edited.add(key)) return false;
         if (TIMING) LanternClient.LOGGER.info("GI tile edit ns={} tile={}", now, key);
+        if (!leads(key) || editNs >= NEAR_LEAD * EDIT_LEAD_NS) return false;
+        // The tiles its light reaches are the ones around the camera too.
+        cursor = 0;
+        return true;
+    }
+
+    /**
+     * A block was edited around the camera: a lamp taken away must not go on
+     * lighting the floor while a cave far below is solved. The running solve of
+     * another tile is stopped and its time counted against the edits' lead, so
+     * water flowing beside the camera stops only so much. A solve for another
+     * edit around the camera is left to finish, and so is one a coming Sun waits
+     * for; a stopped solve for an edit farther away keeps its turn. Until
+     * HURRY_NS has passed, a finished table is uploaded in one frame.
+     */
+    private void hurry(Source shown, Source leading, long now) {
+        hurried = true; hurryStart = now;
+        if (pending == null || pending.result.isDone() || leads(pending.key)
+            && (pending.edit || leading.generation() != shown.generation())) return;
+        if (pending.edit) edited.add(pending.key);
+        long started = pending.started;
+        if (started != 0) editNs += Math.max(0, System.nanoTime() - started);
+        if (TIMING) LanternClient.LOGGER.info("GI tile stop ns={} tile={}", now, pending.key);
+        pending.result.cancel(false);
+        pending = null;
     }
 
     private enum Step { STARTED, WAITING, SETTLED, CHECKED }
@@ -620,7 +656,7 @@ final class CoarseTiles {
     void reset() {
         if (pending != null) { pending.result.cancel(false); pending = null; }
         uploading = null;
-        tiles.clear(); edited.clear(); editNs = 0;
+        tiles.clear(); edited.clear(); editNs = 0; hurried = false;
         order = List.of(); orderReceivers = null; cursor = lapStarts = 0; walkShown = 0; retry = Integer.MAX_VALUE;
         clockBase = Double.NaN;
         if (directory != null) directory = new CoarseTileDirectory(directory.rows());
