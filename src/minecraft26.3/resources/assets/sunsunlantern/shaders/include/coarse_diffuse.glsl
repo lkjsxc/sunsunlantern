@@ -15,11 +15,14 @@ layout(std140) uniform LanternCoarse {
     vec4 CoarseBeam;
     vec4 CoarseSkyLight;
     vec4 CoarseMesh; // twilight weight for the coarse mesh fallback; blocks the tiles reach past render distance; fade width
+    ivec4 CoarseLevelGrid; // merged-cell tiles: captured cell-section width, height, depth; 1 tints their faces
+    ivec4 CoarseLevelOrigin; // their cell-section origin; their detail level, zero when there are none
 };
-// One table for every world-anchored tile. Its first 64 rows are a directory in
-// two blocks of 32: a tile's first row, its hash mask plus one and the start and
-// length of its first fade in; then the table it is fading in from, with that
-// fade's start and length in milliseconds.
+// One table for every world-anchored tile. Its first 128 rows are a directory in
+// blocks of 32, two for each detail level: a tile's first row, its hash mask plus
+// one and the start and length of its first fade in; then the table it is fading
+// in from, with that fade's start and length in milliseconds. A level's tiles are
+// cubes of 64 of its cells, and its keys are cell positions.
 uniform isampler2D LanternCoarseKeys;
 uniform sampler2D LanternCoarseLight;
 
@@ -66,12 +69,21 @@ vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albed
 
 // The face's own tile, inside the captured sections. A tile that has just been
 // solved again fades in from the table it showed before.
-vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode) {
-    ivec3 section = (cell >> 4) - CoarseOrigin.xyz;
-    if (any(lessThan(section, ivec3(0))) || any(greaterThanEqual(section, CoarseGrid.xyz))) return vec4(0.0);
+bool lanternCoarseInside(int level, ivec3 cell) {
+    ivec3 section = (cell >> 4) - (level == 0 ? CoarseOrigin.xyz : CoarseLevelOrigin.xyz);
+    return all(greaterThanEqual(section, ivec3(0)))
+        && all(lessThan(section, level == 0 ? CoarseGrid.xyz : CoarseLevelGrid.xyz));
+}
+
+ivec2 lanternCoarseEntry(int level, ivec3 cell) {
     ivec3 tile = cell >> 6;
     int index = (tile.x & 31) + 32 * ((tile.z & 31) + 32 * (tile.y & 15));
-    ivec2 at = ivec2(index & 511, index >> 9);
+    return ivec2(index & 511, (index >> 9) + 64 * min(level, 1));
+}
+
+vec4 lanternCoarseCompleted(int level, ivec3 cell, int face, vec3 albedo, int mode) {
+    if (!lanternCoarseInside(level, cell)) return vec4(0.0);
+    ivec2 at = lanternCoarseEntry(level, cell);
     ivec4 entry = texelFetch(LanternCoarseKeys, at, 0);
     if (entry.y == 0) return vec4(0.0);
     vec4 solved = lanternCoarseTable(entry.y - 1, entry.x, cell, face, albedo, mode);
@@ -85,8 +97,8 @@ vec4 lanternCoarseCompleted(ivec3 cell, int face, vec3 albedo, int mode) {
     return vec4(mix(before.rgb, solved.rgb, weight), solved.a == before.a ? solved.a : 1.0);
 }
 
-vec4 lanternCoarseNeighbor(ivec3 cell, int face, vec3 albedo, float filterClass) {
-    vec4 sampleValue = lanternCoarseCompleted(cell, face, albedo, 0);
+vec4 lanternCoarseNeighbor(int level, ivec3 cell, int face, vec3 albedo, float filterClass) {
+    vec4 sampleValue = lanternCoarseCompleted(level, cell, face, albedo, 0);
     // Patches count sky hits over ray sets of different sizes, so one open
     // wall reports 31/60 beside 12/24. Requiring equal classes left a hard
     // edge between such rows. Blend fully up to two rays in 24 apart and not
@@ -95,7 +107,7 @@ vec4 lanternCoarseNeighbor(ivec3 cell, int face, vec3 albedo, float filterClass)
     return vec4(sampleValue.rgb, sampleValue.a > 1.0 ? alike : 0.0);
 }
 
-vec3 lanternCoarseInterpolate(vec4 incident, vec3 local, vec3 axis, ivec3 cell, int face, vec3 albedo) {
+vec3 lanternCoarseInterpolate(int level, vec4 incident, vec3 local, vec3 axis, ivec3 cell, int face, vec3 albedo) {
     // Shaded, stable coplanar faces exchange light in proportion to how
     // alike their sky classes are. Keep direct sun sharp.
     ivec3 u = axis.x > 0.5 ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
@@ -105,12 +117,12 @@ vec3 lanternCoarseInterpolate(vec4 incident, vec3 local, vec3 axis, ivec3 cell, 
     u *= delta.x < 0.0 ? -1 : 1;
     v *= delta.y < 0.0 ? -1 : 1;
     vec2 weight = abs(delta);
-    vec4 sideU = lanternCoarseNeighbor(cell + u, face, albedo, incident.a);
-    vec4 sideV = lanternCoarseNeighbor(cell + v, face, albedo, incident.a);
+    vec4 sideU = lanternCoarseNeighbor(level, cell + u, face, albedo, incident.a);
+    vec4 sideV = lanternCoarseNeighbor(level, cell + v, face, albedo, incident.a);
     vec3 left = mix(incident.rgb, sideV.rgb, weight.y * sideV.a);
     vec3 right = sideU.rgb;
     if (sideU.a * sideV.a > 0.0) {
-        vec4 diagonal = lanternCoarseNeighbor(cell + u + v, face, albedo, incident.a);
+        vec4 diagonal = lanternCoarseNeighbor(level, cell + u + v, face, albedo, incident.a);
         right = mix(right, diagonal.rgb, weight.y * diagonal.a);
     }
     return mix(left, right, weight.x * sideU.a);
@@ -135,7 +147,25 @@ vec3 lanternMeshNight(vec3 albedo, vec3 normal, float meshSky) {
     return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
 }
 
-// Normal terrain and DH both sample the same world-space completed faces.
+// One level's face for the block cell, or alpha zero. local is camera relative in blocks.
+vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed,
+                        vec3 albedo, int mode) {
+    ivec3 at = cell >> level;
+    // The camera's low bits keep the fraction that of the world position in cells.
+    vec3 scaled = (local + vec3(CoarseCamera.xyz & ((1 << level) - 1))) / float(1 << level);
+    for (int depth = 0; depth < 2; depth++) {
+        vec4 completed = lanternCoarseCompleted(level, at, face, albedo, mode);
+        if (completed.a > 0.0) return vec4(fullFace && completed.a > 1.0
+            ? lanternCoarseInterpolate(level, completed, scaled, axis, at, face, albedo) : completed.rgb, 1.0);
+        if (!crossed) break;
+        at.y--;
+    }
+    return vec4(0.0);
+}
+
+// Normal terrain and DH both sample the same world-space completed faces. Past
+// the block-detail tiles, Distant Horizons' merged cells are found in the
+// tiles of their level.
 // Position is camera relative; integer eye coordinates are added after floor.
 vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out bool useMesh) {
     useMesh = false;
@@ -155,16 +185,13 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
         normal = vec3(0.0, 1.0, 0.0);
         if (crossed) cell.y--;
     }
-    for (int depth = 0; depth < 2; depth++) {
-        vec4 completed = lanternCoarseCompleted(cell, face, albedo, mode);
-        if (completed.a > 0.0) return fullFace && completed.a > 1.0
-            ? lanternCoarseInterpolate(completed, local, axis, cell, face, albedo) : completed.rgb;
-        if (!crossed || depth == 1) {
-            useMesh = mode == 0;
-            return vec3(0.0);
-        }
-        cell.y--;
+    vec4 found = lanternCoarseLevel(0, cell, local, axis, face, fullFace, crossed, albedo, mode);
+    if (found.a > 0.0) return found.rgb;
+    if (CoarseLevelOrigin.w > 0) {
+        found = lanternCoarseLevel(CoarseLevelOrigin.w, cell, local, axis, face, fullFace, crossed, albedo, mode);
+        if (found.a > 0.0) return (CoarseLevelGrid.w & 1) != 0 ? found.rgb * vec3(1.0, 0.35, 1.0) : found.rgb;
     }
+    useMesh = mode == 0;
     return vec3(0.0);
 }
 
@@ -178,9 +205,9 @@ float lanternCoarseShown(vec3 normal, vec3 position) {
         float away = max(abs(position.x), abs(position.z));
         shown = 1.0 - smoothstep(CoarseMesh.y - CoarseMesh.z, CoarseMesh.y, away);
     }
-    ivec3 tile = (CoarseCamera.xyz + ivec3(floor(position + CoarseFraction.xyz - 0.025 * normal))) >> 6;
-    int index = (tile.x & 31) + 32 * ((tile.z & 31) + 32 * (tile.y & 15));
-    ivec4 entry = texelFetch(LanternCoarseKeys, ivec2(index & 511, index >> 9), 0);
+    ivec3 cell = CoarseCamera.xyz + ivec3(floor(position + CoarseFraction.xyz - 0.025 * normal));
+    int level = CoarseLevelOrigin.w > 0 && !lanternCoarseInside(0, cell) ? CoarseLevelOrigin.w : 0;
+    ivec4 entry = texelFetch(LanternCoarseKeys, lanternCoarseEntry(level, cell >> level), 0);
     if (entry.w > 0) shown *= clamp(float(CoarseOrigin.w - entry.z) / float(entry.w), 0.0, 1.0);
     return shown;
 }

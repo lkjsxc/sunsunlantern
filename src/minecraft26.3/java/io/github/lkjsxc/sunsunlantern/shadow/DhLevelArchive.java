@@ -1,0 +1,183 @@
+package io.github.lkjsxc.sunsunlantern.shadow;
+
+import com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper;
+import com.seibel.distanthorizons.core.config.Config;
+import io.github.lkjsxc.sunsunlantern.LanternClient;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import net.minecraft.client.multiplayer.ClientLevel;
+
+/**
+ * Reads the merged cells Distant Horizons draws at one detail level past block detail, for a
+ * {@link CoarseScene} in cell units. One read is a stored section of 64 by 64 cells, sixteen chunks
+ * of cells (see {@link DhCoarseArchive#readLevel}); every chunk of a read is reported, empty when
+ * Distant Horizons holds nothing there, so a tile can wait for the cells around it. When the window
+ * moves only the sections holding columns that entered it are read. Once every section has been read
+ * one is read again each second, nearest first, for terrain Distant Horizons has generated or changed
+ * since; the scene keeps a section whose cells come back the same.
+ */
+final class DhLevelArchive {
+    private record Section(int x, int z) {}
+    private static final long STEP_NS = TimeUnit.MILLISECONDS.toNanos(8);
+    private static final long BACKGROUND_INTERVAL = TimeUnit.SECONDS.toNanos(1);
+    private static final ScheduledExecutorService WORKER = Executors.newSingleThreadScheduledExecutor(task -> {
+        var thread = new Thread(task, "Sunsun Lantern DH cells");
+        thread.setDaemon(true);
+        thread.setPriority(Thread.MIN_PRIORITY);
+        return thread;
+    });
+
+    private final int level;
+    private final ConcurrentLinkedQueue<DhCoarseArchive.Chunk> ready = new ConcurrentLinkedQueue<>();
+    private volatile Read active;
+    private Future<?> pending;
+    private long ticket;
+
+    DhLevelArchive(int level) { this.level = level; }
+
+    /**
+     * Blocks from the camera out to which Distant Horizons draws cells of this level: past
+     * {@code 16 * unit * base^level} it draws this level, past {@code base} times that the next
+     * (LodQuadTree.calcDetailLevelFromDistance), and nothing past its own render distance. Zero
+     * when it draws none.
+     */
+    static int reach(int level) {
+        var quality = Config.Client.Advanced.Graphics.Quality.horizontalQuality.get();
+        if (Config.Client.Advanced.Graphics.Quality.maxHorizontalResolution.get().detailLevel != 0) return 0;
+        double unit = 16.0 * quality.distanceUnitInBlocks, base = quality.quadraticBase;
+        int inner = (int) (unit * Math.pow(base, level)), outer = (int) (unit * Math.pow(base, level + 1));
+        int drawn = Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get() * 16;
+        return drawn > inner ? Math.min(outer, drawn) : 0;
+    }
+
+    void clear() {
+        if (active == null) return;
+        active = null;
+        ticket++;
+        pending.cancel(false);
+        pending = null;
+        ready.clear();
+    }
+
+    /** Reads the cells of {@code bounds}, in cell sections, from here on. */
+    void request(ClientLevel client, CoarseScene.Bounds bounds) {
+        var before = active;
+        if (before != null && before.client == client && before.worldMin == bounds.y()
+            && before.worldMax == bounds.y() + bounds.height()) {
+            before.window = bounds;
+            return;
+        }
+        var world = DhCoarseArchive.findLevel(client);
+        if (world == null) { clear(); return; }
+        clear();
+        var read = new Read(ticket, client, world, bounds);
+        active = read;
+        pending = WORKER.scheduleWithFixedDelay(read::step, 0, 40, TimeUnit.MILLISECONDS);
+    }
+
+    DhCoarseArchive.Chunk poll() {
+        DhCoarseArchive.Chunk chunk;
+        while ((chunk = ready.poll()) != null && chunk.ticket() != ticket) { }
+        return chunk;
+    }
+
+    private final class Read {
+        final long ticket;
+        final ClientLevel client;
+        final IDhApiLevelWrapper world;
+        final int worldMin, worldMax;
+        volatile CoarseScene.Bounds window;
+        // Worker only: the window the order was made for, sections still to read nearest first, and read ones.
+        CoarseScene.Bounds applied;
+        List<Section> order = List.of();
+        final HashSet<Section> read = new HashSet<>();
+        int nextBackground;
+        long backgroundDue;
+        boolean reportedFailure;
+        int refused;
+
+        Read(long ticket, ClientLevel client, IDhApiLevelWrapper world, CoarseScene.Bounds window) {
+            this.ticket = ticket; this.client = client; this.world = world; this.window = window;
+            worldMin = window.y(); worldMax = window.y() + window.height();
+        }
+
+        private static boolean covers(CoarseScene.Bounds bounds, int x, int z) {
+            return bounds != null && x >= bounds.x() && x < bounds.x() + bounds.width()
+                && z >= bounds.z() && z < bounds.z() + bounds.depth();
+        }
+
+        /** Sections holding a column that entered the window are read again; the ones that left are forgotten. */
+        private void move(CoarseScene.Bounds next) {
+            var sections = new ArrayList<Section>();
+            for (int sz = Math.floorDiv(next.z(), 4); sz <= Math.floorDiv(next.z() + next.depth() - 1, 4); sz++)
+                for (int sx = Math.floorDiv(next.x(), 4); sx <= Math.floorDiv(next.x() + next.width() - 1, 4); sx++) {
+                    var section = new Section(sx, sz);
+                    boolean entered = false;
+                    for (int c = 0; c < 16 && !entered; c++) {
+                        int x = sx * 4 + (c & 3), z = sz * 4 + (c >> 2);
+                        entered = covers(next, x, z) && !covers(applied, x, z);
+                    }
+                    if (entered) read.remove(section);
+                    sections.add(section);
+                }
+            int centerX = next.x() * 2 + next.width(), centerZ = next.z() * 2 + next.depth();
+            sections.sort(Comparator.comparingInt(at -> Math.max(Math.abs(at.x * 8 + 4 - centerX), Math.abs(at.z * 8 + 4 - centerZ))));
+            read.retainAll(sections);
+            order = List.copyOf(sections);
+            applied = next;
+            nextBackground = 0;
+        }
+
+        void step() {
+            if (active != this) return;
+            try {
+                var next = window;
+                if (next != applied) move(next);
+                long start = System.nanoTime();
+                for (var section : order) {
+                    if (read.contains(section)) continue;
+                    if (!readSection(section)) return;
+                    if (System.nanoTime() - start > STEP_NS) return;
+                }
+                if (order.isEmpty() || start - backgroundDue < 0) return;
+                backgroundDue = start + BACKGROUND_INTERVAL;
+                readSection(order.get(nextBackground));
+                nextBackground = (nextBackground + 1) % order.size();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (Exception failure) {
+                if (!reportedFailure) {
+                    LanternClient.LOGGER.warn("Distant Horizons cell read failed at level {}; keeping its own light there",
+                        level, failure);
+                    reportedFailure = true;
+                }
+            }
+        }
+
+        /** @return false when Distant Horizons refused: the section is asked for again at the next step */
+        private boolean readSection(Section section) throws Exception {
+            var chunks = DhCoarseArchive.readLevel(world, level, section.x, section.z, worldMin, worldMax);
+            if (active != this) return false;
+            if (chunks == null) { refused++; return false; }
+            read.add(section);
+            var bounds = applied;
+            for (int c = 0; c < 16; c++) {
+                int x = section.x * 4 + (c & 3), z = section.z * 4 + (c >> 2);
+                if (!covers(bounds, x, z)) continue;
+                var decoded = chunks[c];
+                // An empty read clears what the column held.
+                int first = decoded.sections().isEmpty() ? worldMin : decoded.first();
+                int last = decoded.sections().isEmpty() ? worldMax : first + decoded.sections().size();
+                ready.add(new DhCoarseArchive.Chunk(ticket, x, z, first, last, 0, decoded.sections()));
+            }
+            return true;
+        }
+    }
+}

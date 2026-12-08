@@ -53,7 +53,17 @@ public final class CoarseTerrain {
     private static Quality requestedQuality;
     private static CoarseScene.Snapshot captured;
     private static ByteBuffer staging;
-    private static final CoarseTiles TILES = new CoarseTiles();
+    private static final CoarseTiles.Store STORE = new CoarseTiles.Store();
+    private static final CoarseTiles TILES = new CoarseTiles(0, STORE);
+    // Distant Horizons' merged cells past block detail: level one, two blocks on a side.
+    private static final boolean LEVELS = Boolean.parseBoolean(System.getProperty("sunsunlantern.dhLevels", "true"));
+    /** Debugging: faces lit from the level tiles are tinted magenta. */
+    private static final boolean LEVEL_TINT = Boolean.getBoolean("sunsunlantern.dhLevelTint");
+    private static final int LEVEL = 1, LEVEL_ROWS = 2048;
+    private static final CoarseScene LEVEL_CAPTURE = new CoarseScene(LEVEL);
+    private static final CoarseTiles LEVEL_TILES = new CoarseTiles(LEVEL, STORE);
+    private static CoarseScene.Snapshot levelCaptured;
+    private static boolean levelFailed, levelShown;
     // The Sun the near field displays: the admitted one once its release is accepted.
     private static Source tileShown;
 
@@ -69,6 +79,9 @@ public final class CoarseTerrain {
         requestedQuality = quality; displayClock = clock;
         if (!unavailable) captured = CAPTURE.update(level, volume, block,
             Minecraft.getInstance().options.getEffectiveRenderDistance());
+        if (!unavailable && LEVELS && !levelFailed && captured != null && captured.archiveReach() > 0)
+            levelCaptured = LEVEL_CAPTURE.updateLevel(level, block, captured);
+        else levelCaptured = null;
         Source before = SOURCES.admitted();
         var release = before == null ? null : RELEASES.get(before.generation());
         SOURCES.request(desired, release != null && release.weight(clock) >= 1);
@@ -129,11 +142,29 @@ public final class CoarseTerrain {
         if (staging == null) staging = MemoryUtil.memAlloc(UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
         Source admitted = SOURCES.admitted();
         if (tileShown == null || RELEASES.containsKey(admitted.generation())) tileShown = admitted;
-        if (!TILES.update(CAPTURE, captured, eye, tileShown, requestedSource, RELEASES::get, displayClock,
-            requestedQuality, staging, System.nanoTime())) {
-            TILES.close(); unavailable = true; end();
+        long now = System.nanoTime();
+        try {
+            STORE.resources(CoarseTiles.Store.tableRows(Math.max(captured.sectionWidth(), captured.sectionDepth()))
+                + (levelCaptured != null ? LEVEL_ROWS : 0));
+        } catch (RuntimeException failure) {
+            LanternClient.LOGGER.error("Tile textures could not be made; using native renderer routing", failure);
+            TILES.reset(); LEVEL_TILES.reset(); STORE.close(); unavailable = true; end();
             return;
         }
+        if (!TILES.update(CAPTURE, captured, eye, tileShown, requestedSource, RELEASES::get, displayClock,
+            requestedQuality, staging, now, true)) {
+            TILES.reset(); LEVEL_TILES.reset(); STORE.close(); unavailable = true; end();
+            return;
+        }
+        if (levelCaptured != null) {
+            // The block-detail tiles have the worker first; a level solve starts only while they wait for nothing.
+            if (!LEVEL_TILES.update(LEVEL_CAPTURE, levelCaptured, eye, tileShown, requestedSource, RELEASES::get,
+                displayClock, requestedQuality, staging, now, !TILES.busy())) {
+                LEVEL_TILES.reset(); levelFailed = true; levelCaptured = null;
+            }
+            levelShown = levelCaptured != null;
+        } else if (levelShown) { LEVEL_TILES.reset(); levelShown = false; }
+        STORE.flush(staging);
         RELEASES.keySet().removeIf(generation -> generation != SOURCES.admitted().generation()
             && generation != requestedSource.generation() && generation != tileShown.generation());
     }
@@ -145,11 +176,11 @@ public final class CoarseTerrain {
         var device = RenderSystem.getDevice();
         var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         if (frame == null) try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(144);
+            var bytes = stack.malloc(176);
             bytes.putInt(captured.sectionWidth()).putInt(captured.sectionHeight()).putInt(captured.sectionDepth())
                 .putInt(InspectionLayer.current().ordinal());
             bytes.putInt(captured.sectionX()).putInt(captured.sectionY()).putInt(captured.sectionZ())
-                .putInt(TILES.clockMs(displayClock));
+                .putInt(STORE.clockMs(displayClock));
             int x = (int) Math.floor(eye.x), y = (int) Math.floor(eye.y), z = (int) Math.floor(eye.z);
             bytes.putInt(x).putInt(y).putInt(z).putInt(0);
             bytes.putFloat((float) (eye.x - x)).putFloat((float) (eye.y - y)).putFloat((float) (eye.z - z)).putFloat(0);
@@ -157,26 +188,35 @@ public final class CoarseTerrain {
             // the mesh fallback takes the near owner's quantized key.
             CelestialUniforms.primary(bytes, viewSun, ViewCelestial.gain());
             bytes.putFloat(ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0);
-            bytes.putFloat(captured.archiveReach()).putFloat(REACH_FADE).putFloat(0);
+            // The reach fade ends the outermost tile set.
+            var level = levelShown ? levelCaptured : null;
+            bytes.putFloat(level != null ? level.archiveReach() << LEVEL : captured.archiveReach())
+                .putFloat(REACH_FADE).putFloat(0);
+            if (level != null) {
+                bytes.putInt(level.sectionWidth()).putInt(level.sectionHeight()).putInt(level.sectionDepth())
+                    .putInt(LEVEL_TINT ? 1 : 0);
+                bytes.putInt(level.sectionX()).putInt(level.sectionY()).putInt(level.sectionZ()).putInt(LEVEL);
+            } else bytes.putInt(0).putInt(0).putInt(0).putInt(0).putInt(0).putInt(0).putInt(0).putInt(0);
             bytes.flip();
             frame = device.createCommandEncoder().transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
         }
         pass.setUniform("LanternCoarse", frame);
-        pass.setUniform("LanternCoarseKeys", TILES.keysView(), nearest);
-        pass.setUniform("LanternCoarseLight", TILES.lightView(), nearest);
+        pass.setUniform("LanternCoarseKeys", STORE.keysView(), nearest);
+        pass.setUniform("LanternCoarseLight", STORE.lightView(), nearest);
     }
     static void end() { prepared = false; frame = null; }
     static void clear() {
         end();
-        TILES.reset();
+        TILES.reset(); LEVEL_TILES.reset(); STORE.clear();
+        LEVEL_CAPTURE.clear(); levelCaptured = null; levelFailed = levelShown = false;
         world = null; requestedQuality = null; viewSun = null; eye = null;
         captured = null; unavailable = false; requestedSource = null; tileShown = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
     }
     static void close() {
         clear();
-        TILES.close();
+        STORE.close();
         if (staging != null) { MemoryUtil.memFree(staging); staging = null; }
     }
 }
