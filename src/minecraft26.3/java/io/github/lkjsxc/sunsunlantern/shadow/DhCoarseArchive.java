@@ -41,7 +41,9 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * sections under its lowest sky-blocking top to the top of the world, so a far
  * hill is held whatever height the camera is at. The first read of a column is
  * always reported, with no sections when Distant Horizons has nothing for it,
- * so that a tile can wait for the ring around it and then be solved once.
+ * so that a tile can wait for the ring around it and then be solved once. A
+ * read Distant Horizons refuses because its world is not open yet is no first
+ * read: the column is asked for again until one is answered.
  */
 final class DhCoarseArchive {
     private record Position(int x, int z) {}
@@ -63,6 +65,8 @@ final class DhCoarseArchive {
     private static final long BACKGROUND_INTERVAL = TimeUnit.MILLISECONDS.toNanos(500);
     /** First reads in one 40 ms step of the worker. */
     private static final long STEP_NS = TimeUnit.MILLISECONDS.toNanos(8);
+    /** How long a ring waits for Distant Horizons to answer its first read. */
+    private static final long READY_NS = TimeUnit.SECONDS.toNanos(60);
     private static final boolean TRACE = Boolean.getBoolean("sunsunlantern.dhArchiveTrace");
     /** For measuring: a fixed ring width, or zero to follow Distant Horizons' settings. */
     private static final int RINGS = Integer.getInteger("sunsunlantern.dhArchiveRings", 0);
@@ -159,6 +163,14 @@ final class DhCoarseArchive {
         return true;
     }
 
+    /** For the timing log: reads Distant Horizons refused, first reads that found nothing and that found
+     * terrain, and the paced reads after them. */
+    String counts() {
+        var read = active;
+        return read == null ? "" : "refused=" + read.refused + " firstEmpty=" + read.firstEmpty + " firstFull="
+            + read.firstFull + " againTried=" + read.againTried + " againFound=" + read.againFound;
+    }
+
     Window window() {
         var read = active;
         return read == null ? null : read.window;
@@ -183,6 +195,12 @@ final class DhCoarseArchive {
         int nextWarm, nextBackgroundColumn;
         long nextBackground = System.nanoTime();
         boolean reportedFailure;
+        // Distant Horizons has answered a read. For some seconds after the world opens it refuses them all,
+        // and a column refused then is not one it has nothing for: it is asked for again, not reported.
+        boolean answered;
+        final long began = System.nanoTime();
+        // For the timing log.
+        volatile int refused, firstEmpty, firstFull, againTried, againFound;
 
         Read(long ticket, ClientLevel client, IDhApiTerrainDataRepo repo, IDhApiLevelWrapper level, Object serverLevel,
              Window window) {
@@ -229,6 +247,8 @@ final class DhCoarseArchive {
                             if (attempted.contains(pos)) continue;
                             if (warmCache == null) warmCache = repo.createSoftCache();
                             read(pos, warmCache, 0);
+                            // Refused: the same column again at the next step.
+                            if (!attempted.contains(pos)) { nextWarm--; break; }
                         }
                     } finally {
                         if (nextWarm >= ring.size()) closeWarmCache();
@@ -245,7 +265,9 @@ final class DhCoarseArchive {
                 for (int tried = 0; tried < ring.size() && System.nanoTime() - now < STEP_NS; tried++) {
                     var pos = ring.get(nextBackgroundColumn);
                     nextBackgroundColumn = (nextBackgroundColumn + 1) % ring.size();
-                    if (!edits.containsKey(pos) && readFresh(pos, 0)) nextBackground = now;
+                    if (edits.containsKey(pos)) continue;
+                    againTried++;
+                    if (readFresh(pos, 0)) { againFound++; nextBackground = now; }
                 }
             } catch (RuntimeException failure) {
                 if (!reportedFailure) {
@@ -270,16 +292,23 @@ final class DhCoarseArchive {
 
         private boolean read(Position pos, IDhApiTerrainDataCache cache, long editTime) {
             boolean first = attempted.add(pos);
-            boolean reported = false;
+            boolean reported = false, held = false;
             try {
                 var result = repo.getAllTerrainDataAtChunkPos(level, pos.x, pos.z, cache);
-                if (active != this || !result.success) return false;
+                if (active != this) return false;
+                if (!result.success) {
+                    refused++;
+                    if (first && !answered && System.nanoTime() - began < READY_NS) { attempted.remove(pos); held = true; }
+                    return false;
+                }
+                answered = true;
                 var newest = edits.get(pos);
                 if (newest != null && (editTime == 0 || newest.observed - editTime > 0)) return false;
                 var bounds = window.bounds;
                 var decoded = result.payload == null ? NONE
                     : decode(result.payload, pos, bounds.y(), bounds.y() + bounds.height());
                 trace(pos, "query sections=" + decoded.sections.size() + " edit=" + (editTime != 0));
+                if (first) { if (decoded.sections.isEmpty()) firstEmpty++; else firstFull++; }
                 var previous = published.get(pos);
                 if (previous == null ? decoded.sections.isEmpty() : editTime == 0 && same(decoded, previous)) return false;
                 published.put(pos, decoded);
@@ -291,7 +320,7 @@ final class DhCoarseArchive {
                 return true;
             } finally {
                 // Nothing to show for the column, yet whoever waits for the ring must hear of it.
-                if (first && !reported && active == this) ready.add(new Chunk(ticket, pos.x, pos.z, 0, 0, 0, List.of()));
+                if (first && !reported && !held && active == this) ready.add(new Chunk(ticket, pos.x, pos.z, 0, 0, 0, List.of()));
             }
         }
     }

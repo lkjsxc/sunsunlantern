@@ -258,7 +258,8 @@ final class CoarseScene {
             if (archiveWindow != null && read != loggedArchive) io.github.lkjsxc.sunsunlantern.LanternClient.LOGGER.info(
                 "GI archive ns={} read={} rings={} width={}", deadline, read, bounds.archiveMargin, bounds.width);
             if (archiveSet != loggedSet || archiveSame != loggedSame) io.github.lkjsxc.sunsunlantern.LanternClient.LOGGER.info(
-                "GI archive sections ns={} set={} same={}", deadline, archiveSet, archiveSame);
+                "GI archive sections ns={} set={} same={} {}", deadline, archiveSet, archiveSame,
+                archive == null ? "" : archive.counts());
             loggedNs = deadline; loggedDirty = waiting; loggedArchive = read; loggedSet = archiveSet; loggedSame = archiveSame;
         }
         return publish();
