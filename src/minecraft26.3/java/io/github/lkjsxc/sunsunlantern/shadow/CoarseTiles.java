@@ -60,7 +60,10 @@ final class CoarseTiles {
     // its bounce but are not published. An 18-block gather ray reads LINK sections
     // past the solve; the 56-block Sun ray reads SUN sideways and up.
     static final int COLLAR = 1, LINK = 2, SUN = 4;
-    static final int UPLOAD_ROWS = 8;
+    // Rows of a table written in one write, and in a frame at the least. A frame writes a row for each
+    // millisecond the last one took, up to FRAME_ROWS: at three frames a second eight rows a frame held
+    // every table for a second and more, longer than its solve, and the far tiles came a minute late.
+    static final int UPLOAD_ROWS = 8, FRAME_ROWS = 64;
     // A frame's share of the walk outward, spent on tiles that have to be looked at again.
     private static final long WALK_NS = 250_000;
     private static final long EDIT_LEAD_NS = 2_000_000_000L;
@@ -251,7 +254,8 @@ final class CoarseTiles {
     private Quality quality;
     private Job pending;
     private Upload uploading;
-    private int uploadedRows;
+    private int uploadedRows, frameRows = UPLOAD_ROWS;
+    private long lastUpdate;
     // giTiming only: the time all of a table's writes took, and its longest frame.
     private long uploadNs, uploadPeakNs;
     private boolean failed;
@@ -279,6 +283,8 @@ final class CoarseTiles {
             if (quality != requested) { reset(); quality = requested; }
             resources(Math.max(captured.sectionWidth(), captured.sectionDepth()), staging);
             if (Double.isNaN(clockBase)) clockBase = clock;
+            frameRows = (int) Math.clamp((now - lastUpdate) / 1_000_000, UPLOAD_ROWS, FRAME_ROWS);
+            lastUpdate = now;
             reorder(captured, eye);
             changed(capture.takeChanged());
             boolean near = false;
@@ -383,6 +389,7 @@ final class CoarseTiles {
         var atlas = uploading.done.atlas();
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         long began = TIMING ? System.nanoTime() : 0;
+        int budget = hurried && now - hurryStart < HURRY_NS ? Integer.MAX_VALUE : frameRows;
         do {
             int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
             staging.clear(); atlas.keys(staging, uploadedRows, count);
@@ -390,8 +397,8 @@ final class CoarseTiles {
             staging.clear(); atlas.light(staging, uploadedRows, count);
             TextureUpload.write(encoder, light, staging, 0, uploading.row + uploadedRows,
                 CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
-            uploadedRows += count;
-        } while (uploadedRows < atlas.height() && hurried && now - hurryStart < HURRY_NS);
+            uploadedRows += count; budget -= count;
+        } while (uploadedRows < atlas.height() && budget > 0);
         if (TIMING) {
             long spent = System.nanoTime() - began;
             uploadNs += spent; uploadPeakNs = Math.max(uploadPeakNs, spent);
