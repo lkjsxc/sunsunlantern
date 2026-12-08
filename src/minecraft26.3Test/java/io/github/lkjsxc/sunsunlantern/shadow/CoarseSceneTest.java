@@ -33,7 +33,7 @@ class CoarseSceneTest {
     private static CoarseField solve(CoarseScene.Snapshot capture, Sun sun) {
         var box = CoarseTiles.Box.receivers(capture);
         var prepared = capture.prepare(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ());
-        var field = new CoarseField(prepared, prepared.bounds(), sun, Quality.FAST);
+        var field = new CoarseField(prepared, prepared.bounds(), sun, Quality.FAST, capture.level());
         for (int n = 0; !field.complete(); n++) {
             assertTrue(n < 100_000); field.advance(1_000_000);
         }
@@ -180,6 +180,35 @@ class CoarseSceneTest {
         // With no merged cells nearer than the capture's edge, every covered tile is left out.
         assertEquals(new CoarseScene.Hole(-20, -4, 19, 35), CoarseScene.levelHole(1, -320, 389, 4096, inner));
         assertNull(CoarseScene.levelHole(1, -320, 389, 207, null));
+    }
+
+    /** Two-block cells: a floor and a wall across it at x 5, with one light. */
+    private static CoarseField mergedWall(Source light) {
+        int[] cells = new int[4096], tops = new int[256];
+        Arrays.fill(cells, 0, 256, WHITE);
+        for (int y = 1; y < 8; y++) for (int z = 0; z < 16; z++) cells[5 + 16 * (z + 16 * y)] = WHITE;
+        Arrays.fill(tops, 15);
+        var scene = new CoarseScene(1);
+        scene.move(new CoarseScene.Bounds(0, 0, 0, 1, 1, 1), 0);
+        scene.set(0, 0, new CoarseScene.Image(new ShadowVolume.TransportSection(cells, tops, List.of(light)), true));
+        return solve(scene.publish(), new Sun(0, 1, 0, 0));
+    }
+
+    @Test void aTorchInAMergedWallCellShinesOnItsOwnSideOfTheWall() {
+        // The torch's block is the western half of the wall's cell: the wall block is the eastern half.
+        var west = mergedWall(new Source(5, 2, 8, 64, 90, 128, 14, 0, true, Support.EAST, false, Spill.POINT));
+        assertTrue(west.incident(3, 0, 8, 1)[0] > 0);
+        assertEquals(0, west.incident(7, 0, 8, 1)[0]);
+        var east = mergedWall(new Source(5, 2, 8, 192, 90, 128, 14, 0, true, Support.WEST, false, Spill.POINT));
+        assertEquals(0, east.incident(3, 0, 8, 1)[0]);
+        assertTrue(east.incident(7, 0, 8, 1)[0] > 0);
+        // A torch in an open cell shines from where it stands, and no wall cell glows for it.
+        var open = mergedWall(new Source(2, 2, 8, 64, 90, 128, 14, 0, true, Support.DOWN, false, Spill.POINT));
+        assertTrue(open.incident(3, 0, 8, 1)[0] > 0);
+        assertEquals(0, open.incident(7, 0, 8, 1)[0]);
+        // Six blocks from the torch along the floor the light arrives; fourteen blocks away it has ended.
+        assertTrue(open.incident(5, 0, 8, 1)[0] == 0 && open.incident(4, 0, 8, 1)[0] > 0);
+        assertEquals(0, open.incident(2, 0, 15, 1)[0]);
     }
 
     @Test void aRingAtLeastATileWideEndsOnWholeTiles() {

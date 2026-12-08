@@ -162,6 +162,7 @@ public final class CoarseField {
     private final Quality quality;
     // In cells.
     private final double gatherReach, sunReach;
+    private final int cellBlocks;
     private final List<Bounds> regions;
     private Scene scene;
     private Sun sun;
@@ -191,9 +192,11 @@ public final class CoarseField {
      * @param level the scene's cells are 2^level blocks on a side. Rays end after the same blocks at
      *     every level: a ray that ends in the air is lit by the sky above its end, so one twice as
      *     long would find sky from deep inside a roofed room that the block-detail solve keeps dark.
+     *     Point lights, whose positions the scene gives in cells, fall off and end by blocks too.
      */
     public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality, int level) {
         if (level < 0 || level > 4) throw new IllegalArgumentException("detail level " + level);
+        cellBlocks = 1 << level;
         gatherReach = (double) quality.transportReach() / (1 << level);
         sunReach = (double) VoxelTransport.SUN_REACH / (1 << level);
         this.scene = Objects.requireNonNull(scene);
@@ -407,7 +410,7 @@ public final class CoarseField {
                 VoxelTransport.point(member.x, VoxelTransport.DX[member.normal]),
                 VoxelTransport.point(member.y, VoxelTransport.DY[member.normal]),
                 VoxelTransport.point(member.z, VoxelTransport.DZ[member.normal]),
-                member.normal, member.skyVisibility, held, sunReach);
+                member.normal, member.skyVisibility, held, sunReach, cellBlocks);
             ray.primary.write(member.primary, 3);
             primaryStarted = true;
         } else if (!ray.primary.complete()) ray.primary.step(scene, ray);

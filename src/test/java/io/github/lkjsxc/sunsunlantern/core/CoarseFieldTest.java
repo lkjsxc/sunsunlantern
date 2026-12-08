@@ -367,6 +367,34 @@ final class CoarseFieldTest {
         assertTrue(backWallSky(room(3, 6, 6), 1) > 0);
     }
 
+    private static float floorLight(World world, int level, int x) {
+        var field = new CoarseField(world, new Bounds(-8, -4, -8, 40, 24, 24), DARK, Quality.FULL, level);
+        finish(field);
+        return sample(field, x, 0, 0, 1).members().stream().filter(m -> m.x() == x && m.y() == 0 && m.z() == 0)
+            .findFirst().orElseThrow().primary().r();
+    }
+
+    @Test void aPointLightReachesTheSameBlocksInMergedCells() {
+        // A torch four blocks over a floor, and the same in two-block cells: two cells over it.
+        var blocks = new World();
+        for (int x = -2; x < 30; x++) for (int z = -2; z < 4; z++) blocks.set(x, 0, z, WHITE);
+        blocks.lights = List.of(new Emitter(1, 5, 1, 2, 1, 0.2f));
+        var cells = new World();
+        for (int x = -1; x < 15; x++) for (int z = -1; z < 2; z++) cells.set(x, 0, z, WHITE);
+        cells.lights = List.of(new Emitter(0.5, 3, 0.5, 2, 1, 0.2f));
+        // Under the torch the cell's face is lit as the block's is, not four times as much.
+        float block = floorLight(blocks, 0, 0), cell = floorLight(cells, 1, 0);
+        assertTrue(block > 0);
+        assertEquals(block, cell, 0.15f * block);
+        // Ten blocks along the floor the light still arrives; at fourteen it has ended, in cells as in blocks.
+        assertTrue(floorLight(blocks, 0, 10) > 0);
+        assertTrue(floorLight(cells, 1, 5) > 0);
+        assertEquals(0, floorLight(blocks, 0, 14));
+        assertEquals(0, floorLight(cells, 1, 7));
+        // Read as blocks, the cells' torch would be nearer and brighter.
+        assertTrue(floorLight(cells, 0, 0) > 2 * block);
+    }
+
     @Test void lowSunLeavingTheCaptureSidewaysNeedsACertifiedOpenEdge() {
         // 13 degrees above the horizon: the ray leaves the 64-block capture after 33 of its 56 blocks.
         var low = new Sun(0.9686, 0.2254, 0.1051, 1);

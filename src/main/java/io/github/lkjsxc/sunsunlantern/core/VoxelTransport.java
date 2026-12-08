@@ -213,15 +213,22 @@ public final class VoxelTransport {
         private List<Emitter> lights;
         private List<HeldLight> held;
         private int emitter, heldEmitter;
+        // Blocks to a side of one of the scene's cells.
+        private double cellBlocks = 1;
 
         void begin(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
                    int normal, float skyVisibility, List<HeldLight> held) {
-            begin(scene, sun, ray, px, py, pz, normal, skyVisibility, held, SUN_REACH);
+            begin(scene, sun, ray, px, py, pz, normal, skyVisibility, held, SUN_REACH, 1);
         }
 
-        /** @param sunReach how far the Sun's ray is followed, in cells */
+        /**
+         * @param sunReach how far the Sun's ray is followed, in cells
+         * @param cellBlocks blocks to a side of a cell: positions are in cells, and a point light falls
+         *     off and ends by blocks, so a face is lit the same whatever the size of the cells
+         */
         void begin(Scene scene, Sun sun, Ray ray, double px, double py, double pz,
-                   int normal, float skyVisibility, List<HeldLight> held, double sunReach) {
+                   int normal, float skyVisibility, List<HeldLight> held, double sunReach, double cellBlocks) {
+            this.cellBlocks = cellBlocks;
             this.px = px;
             this.py = py;
             this.pz = pz;
@@ -261,15 +268,16 @@ public final class VoxelTransport {
                             float r, float g, float b, double reachSquared) {
             double dx = x - px, dy = y - py, dz = z - pz;
             double lengthSquared = dx * dx + dy * dy + dz * dz;
-            if (lengthSquared <= 0.0001 || lengthSquared >= reachSquared) return;
+            double blocksSquared = lengthSquared * cellBlocks * cellBlocks;
+            if (lengthSquared <= 0.0001 || blocksSquared >= reachSquared) return;
             double length = Math.sqrt(lengthSquared);
             double cosine = (nx * dx + ny * dy + nz * dz) / length;
             if (cosine <= 0) return;
             if (ray.cast(scene, px, py, pz, dx / length, dy / length, dz / length, length - 0.0001, false) != AIR) {
                 return;
             }
-            double range = 1 - lengthSquared / reachSquared;
-            float contribution = (float) (cosine * range * range / (lengthSquared + 0.35));
+            double range = 1 - blocksSquared / reachSquared;
+            float contribution = (float) (cosine * range * range / (blocksSquared + 0.35));
             red += r * contribution;
             green += g * contribution;
             blue += b * contribution;

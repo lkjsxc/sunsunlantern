@@ -14,6 +14,8 @@ import com.seibel.distanthorizons.core.api.internal.SharedApi;
 import com.seibel.distanthorizons.core.config.Config;
 import com.seibel.distanthorizons.core.pos.DhSectionPos;
 import com.seibel.distanthorizons.core.util.DhApiTerrainDataPointUtil;
+import com.seibel.distanthorizons.core.util.FullDataPointUtil;
+import com.seibel.distanthorizons.core.level.IDhLevel;
 import com.seibel.distanthorizons.core.wrapperInterfaces.world.ILevelWrapper;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
@@ -388,6 +390,7 @@ final class DhCoarseArchive {
         try {
             if (source.isEmpty) return chunks;
             int minY = apiLevel.getMinHeight();
+            var lights = levelSources(dhLevel, level, sectionX, sectionZ, minY);
             for (int chunk = 0; chunk < 16; chunk++) {
                 int baseX = (chunk & 3) * 16, baseZ = (chunk >> 2) * 16;
                 var data = new DhApiTerrainDataPoint[16][16][];
@@ -402,12 +405,65 @@ final class DhCoarseArchive {
                     any |= size > 0;
                 }
                 var pos = new Position(sectionX * 4 + (chunk & 3), sectionZ * 4 + (chunk >> 2));
-                if (any) chunks[chunk] = decode(data, pos, worldMin, worldMax, level);
+                if (any) chunks[chunk] = decode(data, pos, worldMin, worldMax, level, lights.get(chunk));
             }
             return chunks;
         } finally {
             source.close();
         }
+    }
+
+    /**
+     * The light blocks under one section of merged cells, for each of its 16 chunks of cells. Distant
+     * Horizons keeps the most common block of a merged cell, so a torch is not in the cells it draws;
+     * it is in the block-detail data they were merged from, which is read here: 4^level sections. A
+     * light is given in cells, at the place in its cell where the block stands.
+     */
+    private static List<List<Source>> levelSources(IDhLevel dhLevel, int level, int sectionX, int sectionZ, int minY)
+            throws InterruptedException, ExecutionException {
+        var lights = new ArrayList<List<Source>>(16);
+        for (int chunk = 0; chunk < 16; chunk++) lights.add(new ArrayList<>());
+        int side = 1 << level, low = side - 1;
+        for (int child = 0; child < side * side; child++) {
+            int blockX = (sectionX * side + child % side) * 64, blockZ = (sectionZ * side + child / side) * 64;
+            var blocks = dhLevel.getFullDataProvider().getAsync(DhSectionPos.encode((byte) 6, blockX >> 6, blockZ >> 6)).get();
+            if (blocks == null) continue;
+            try {
+                if (blocks.isEmpty) continue;
+                var states = new BlockState[blocks.mapping.getMaxValidId() + 1];
+                boolean any = false;
+                for (int id = 0; id < states.length; id++) {
+                    var wrapper = blocks.mapping.getBlockStateWrapper(id);
+                    if (wrapper != null && !wrapper.isAir() && wrapper.getWrappedMcObject() instanceof BlockState state
+                        && state.getLightEmission() > 0) { states[id] = state; any = true; }
+                }
+                if (!any) continue;
+                for (int x = 0; x < 64; x++) for (int z = 0; z < 64; z++) {
+                    var column = blocks.tryGetColumnAtRelPos(x, z);
+                    if (column == null) continue;
+                    for (int i = 0; i < column.size(); i++) {
+                        long point = column.getLong(i);
+                        int id = FullDataPointUtil.getId(point);
+                        var state = id >= 0 && id < states.length ? states[id] : null;
+                        if (state == null) continue;
+                        int bottom = minY + FullDataPointUtil.getBottomY(point), top = bottom + FullDataPointUtil.getHeight(point);
+                        int cellX = (blockX + x) >> level, cellZ = (blockZ + z) >> level;
+                        var list = lights.get(((cellX >> 4) & 3) + 4 * ((cellZ >> 4) & 3));
+                        for (int y = bottom; y < top; y++) {
+                            var block = TorchSources.from(state, blockX + x, y, blockZ + z, state.getLightEmission());
+                            list.add(new Source(cellX, y >> level, cellZ,
+                                (((blockX + x) & low) * 256 + block.offsetX()) >> level,
+                                ((y & low) * 256 + block.offsetY()) >> level,
+                                (((blockZ + z) & low) * 256 + block.offsetZ()) >> level,
+                                block.emission(), block.palette(), block.flame(), block.support(), block.solid(), block.spill()));
+                        }
+                    }
+                }
+            } finally {
+                blocks.close();
+            }
+        }
+        return lights;
     }
 
     /** Development check of readLevel: level 1 sections around a section of 128 blocks, counted to the log. */
@@ -435,15 +491,17 @@ final class DhCoarseArchive {
 
     /** @param worldMin the world's lowest section, @param worldMax the section past its highest */
     private static Decoded decode(DhApiTerrainDataPoint[][][] data, Position pos, int worldMin, int worldMax) {
-        return decode(data, pos, worldMin, worldMax, 0);
+        return decode(data, pos, worldMin, worldMax, 0, List.of());
     }
 
     /**
      * Distant Horizons merges 2^level by 2^level columns into one and keeps block heights. Here a cell is
      * 2^level blocks on every side, solid when any block in it is; pos, worldMin and worldMax are in cells.
-     * Emitters are left out past block detail.
+     * A merged cell's own block gives no light there: {@code lights} are the light blocks of the block
+     * detail under the chunk, in cells (see {@link #levelSources}).
      */
-    static Decoded decode(DhApiTerrainDataPoint[][][] data, Position pos, int worldMin, int worldMax, int level) {
+    static Decoded decode(DhApiTerrainDataPoint[][][] data, Position pos, int worldMin, int worldMax, int level,
+                          List<Source> lights) {
         if (data.length != 16) return NONE;
         int ceiling = (worldMax * 16) << level;
         var blocksHeight = Heightmap.Types.MOTION_BLOCKING.isOpaque();
@@ -521,6 +579,10 @@ final class DhCoarseArchive {
                     + " positions, first missing y=" + (minY + firstMissing));
                 return NONE;
             }
+        }
+        for (var light : lights) {
+            int section = (light.y() >> 4) - first;
+            if (section >= 0 && section < sections) sources.get(section).add(light);
         }
         var images = new ArrayList<CoarseScene.Image>(sections);
         for (int section = 0; section < sections; section++) {

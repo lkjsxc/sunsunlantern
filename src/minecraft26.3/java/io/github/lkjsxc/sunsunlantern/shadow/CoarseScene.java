@@ -831,10 +831,21 @@ final class CoarseScene {
         }
         @Override public int emission(int x, int y, int z) {
             var image = section(x >> 4, y >> 4, z >> 4);
-            if (image != null) for (var source : image.data.sources()) {
-                if (source.x() == x && source.y() == y && source.z() == z) return source.emission() | source.palette() << 4;
+            if (image == null) return 0;
+            int level = owner.level;
+            if (level == 0) {
+                for (var source : image.data.sources())
+                    if (source.x() == x && source.y() == y && source.z() == z) return source.emission() | source.palette() << 4;
+                return 0;
             }
-            return 0;
+            // A merged cell is drawn as its most common block: it glows when half its blocks or more do.
+            int glowing = 0, emission = 0;
+            for (var source : image.data.sources())
+                if (source.solid() && source.x() == x && source.y() == y && source.z() == z) {
+                    glowing++;
+                    emission = source.emission() | source.palette() << 4;
+                }
+            return 2 * glowing >= 1 << 3 * level ? emission : 0;
         }
         @Override public List<Emitter> emitters(int x, int y, int z) {
             if (nearby == null) throw new IllegalStateException("prepare coarse snapshot before solving");
@@ -849,6 +860,10 @@ final class CoarseScene {
             float power = 2.2f * source.emission() / 15.0f;
             float red = power * VoxelTransport.emitterTint(source.palette(), 0);
             float green = power * VoxelTransport.emitterTint(source.palette(), 1), blue = power * VoxelTransport.emitterTint(source.palette(), 2);
+            if (owner.level > 0) {
+                addMerged(emitters, source, x, y, z, red, green, blue);
+                return;
+            }
             if (!source.solid()) {
                 emitters.add(new Emitter(x, y, z, red, green, blue, source.x(), source.y(), source.z()));
                 return;
@@ -860,6 +875,44 @@ final class CoarseScene {
                         source.x(), source.y(), source.z()));
                 }
             }
+        }
+        /**
+         * A light in merged cells. Its cell is solid when any block in it is, the wall a torch hangs on
+         * or the floor it stands on, and a ray to a point inside a solid cell is stopped. Such a torch
+         * shines from just past the open side of its cell that it stands nearest to, which is its own
+         * side of the wall; a glowing block shines from every open side of its cell, as from every open
+         * face of the block. With no open side the light is shut in and gives none.
+         */
+        private void addMerged(List<Emitter> emitters, Source source, double x, double y, double z,
+                               float red, float green, float blue) {
+            int cx = source.x(), cy = source.y(), cz = source.z();
+            if (!source.solid() && cell(cx, cy, cz) == VoxelTransport.AIR) {
+                emitters.add(new Emitter(x, y, z, red, green, blue, cx, cy, cz));
+                return;
+            }
+            int nearest = -1;
+            double distance = Double.MAX_VALUE;
+            for (int face = 0; face < 6; face++) {
+                int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
+                if (cell(cx + dx, cy + dy, cz + dz) != VoxelTransport.AIR) continue;
+                if (source.solid()) {
+                    emitters.add(past(face, x, y, z, cx, cy, cz, red / 6, green / 6, blue / 6));
+                    continue;
+                }
+                double away = dx != 0 ? (dx > 0 ? cx + 1 - x : x - cx) : dy != 0 ? (dy > 0 ? cy + 1 - y : y - cy)
+                    : dz > 0 ? cz + 1 - z : z - cz;
+                if (away < distance) { distance = away; nearest = face; }
+            }
+            if (nearest >= 0) emitters.add(past(nearest, x, y, z, cx, cy, cz, red, green, blue));
+        }
+        /** The point moved just past a face of its cell. */
+        private static Emitter past(int face, double x, double y, double z, int cx, int cy, int cz,
+                                    float red, float green, float blue) {
+            int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
+            if (dx != 0) x = dx > 0 ? cx + 1.01 : cx - 0.01;
+            if (dy != 0) y = dy > 0 ? cy + 1.01 : cy - 0.01;
+            if (dz != 0) z = dz > 0 ? cz + 1.01 : cz - 0.01;
+            return new Emitter(x, y, z, red, green, blue);
         }
     }
 }
