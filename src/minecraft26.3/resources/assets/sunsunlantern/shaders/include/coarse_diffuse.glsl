@@ -147,6 +147,9 @@ vec3 lanternMeshNight(vec3 albedo, vec3 normal, float meshSky) {
     return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
 }
 
+// The detail level whose tiles lanternCoarseValue last found a face in, or -1.
+int lanternCoarseFoundLevel = -1;
+
 // One level's face for the block cell, or alpha zero. local is camera relative in blocks.
 vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed,
                         vec3 albedo, int mode) {
@@ -185,10 +188,12 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
         normal = vec3(0.0, 1.0, 0.0);
         if (crossed) cell.y--;
     }
+    lanternCoarseFoundLevel = -1;
     vec4 found = lanternCoarseLevel(0, cell, local, axis, face, fullFace, crossed, albedo, mode);
-    if (found.a > 0.0) return found.rgb;
+    if (found.a > 0.0) { lanternCoarseFoundLevel = 0; return found.rgb; }
     if (CoarseLevelOrigin.w > 0) {
         found = lanternCoarseLevel(CoarseLevelOrigin.w, cell, local, axis, face, fullFace, crossed, albedo, mode);
+        if (found.a > 0.0) lanternCoarseFoundLevel = CoarseLevelOrigin.w;
         if (found.a > 0.0) return (CoarseLevelGrid.w & 1) != 0 ? found.rgb * vec3(1.0, 0.35, 1.0) : found.rgb;
     }
     useMesh = mode == 0;
@@ -210,6 +215,14 @@ float lanternCoarseShown(vec3 normal, vec3 position) {
     ivec4 entry = texelFetch(LanternCoarseKeys, lanternCoarseEntry(level, cell >> level), 0);
     if (entry.w > 0) shown *= clamp(float(CoarseOrigin.w - entry.z) / float(entry.w), 0.0, 1.0);
     return shown;
+}
+
+// Merged cells hold no lights: Distant Horizons keeps the most common block of a cell, so a torch is
+// gone and only its block light, averaged into the mesh, is left. At night a merged-cell face keeps
+// the mesh's own light where that light reaches.
+float lanternCoarseLevelShown(float shown, vec2 blockSky) {
+    if (lanternCoarseFoundLevel <= 0) return shown;
+    return shown * (1.0 - CoarseMesh.x * smoothstep(0.0, 4.0 / 15.0, blockSky.x));
 }
 
 vec3 lanternCoarseInspect(vec3 albedo, vec3 normal, vec3 position, int mode) {

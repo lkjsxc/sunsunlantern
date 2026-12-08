@@ -46,6 +46,7 @@ abstract class DistantHorizonsTerrainShaderMixin {
                         // lanternSolved the tiles'. A tile fades in over the first and out at the end of its reach.
                         float lanternShown = lanternUseMesh ? 0.0 : CoarseGrid.w != 0 ? 1.0
                             : lanternCoarseShown(dhNormal(vNormalIndex), lanternCoarsePosition);
+                        lanternShown = lanternCoarseLevelShown(lanternShown, lanternCoarseBlockSky);
                         if (!any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) fragColor.rgb = vec3(0.0);
                         float lanternNightWeight = lanternShown < 1.0 ? lanternMeshNightWeight(lanternCoarseBlockSky) : 0.0;
                         vec3 lanternNightMesh = vec3(0.0);
