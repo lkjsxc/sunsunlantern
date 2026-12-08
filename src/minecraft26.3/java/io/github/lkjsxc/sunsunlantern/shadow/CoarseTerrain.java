@@ -128,7 +128,7 @@ public final class CoarseTerrain {
         Source admitted = SOURCES.admitted();
         if (tileShown == null || RELEASES.containsKey(admitted.generation())) tileShown = admitted;
         if (!TILES.update(CAPTURE, captured, eye, tileShown, requestedSource, RELEASES::get, displayClock,
-            requestedQuality, Minecraft.getInstance().options.getEffectiveRenderDistance(), staging, System.nanoTime())) {
+            requestedQuality, staging, System.nanoTime())) {
             TILES.close(); unavailable = true; end();
             return;
         }

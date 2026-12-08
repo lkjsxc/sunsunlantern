@@ -27,6 +27,7 @@ final class CoarseScene {
     private static final long CAPTURE_NS = 500_000;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final int RAY_ONLY_MARGIN = DistantHorizonsSupport.available() ? 0 : 1;
+    private static final int TILE = io.github.lkjsxc.sunsunlantern.core.CoarseTileDirectory.SECTIONS;
     private static final int[] AIR = new int[4096], OPEN_TOPS = new int[256];
     private static final ShadowVolume.TransportSection OPEN;
     static {
@@ -52,22 +53,32 @@ final class CoarseScene {
             this(x, y, z, width, height, depth, support, 0);
         }
         int sections() { return width * height * depth; }
-        int receiverWidth() { return width - 2 * support; }
-        int receiverDepth() { return depth - 2 * support; }
+        // A ring at least a tile wide ends on whole tiles, so the tiles at its edge change when
+        // the camera has crossed a tile and not at every chunk.
+        private boolean tiled() { return archiveMargin >= TILE; }
+        int receiverX() { return tiled() ? Math.floorDiv(x + TILE - 1, TILE) * TILE : x + support; }
+        int receiverZ() { return tiled() ? Math.floorDiv(z + TILE - 1, TILE) * TILE : z + support; }
+        int receiverWidth() { return (tiled() ? Math.floorDiv(x + width, TILE) * TILE : x + width - support) - receiverX(); }
+        int receiverDepth() { return (tiled() ? Math.floorDiv(z + depth, TILE) * TILE : z + depth - support) - receiverZ(); }
         boolean receiverColumn(int sx, int sz) {
-            return containsColumn(sx, sz, support);
+            int rx = receiverX(), rz = receiverZ();
+            return sx >= rx && sx < rx + receiverWidth() && sz >= rz && sz < rz + receiverDepth();
         }
         boolean containsColumn(int sx, int sz, int margin) {
             return sx >= x + margin && sx < x + width - margin
                 && sz >= z + margin && sz < z + depth - margin;
         }
         CoarseField.Bounds blocks() {
-            return new CoarseField.Bounds((x + support) << 4, y << 4, (z + support) << 4,
+            return new CoarseField.Bounds(receiverX() << 4, y << 4, receiverZ() << 4,
                 receiverWidth() << 4, height << 4, receiverDepth() << 4);
         }
     }
     private ClientLevel world;
     private Bounds bounds;
+    // The ring read from Distant Horizons, and its columns whose first read has been applied.
+    private DhCoarseArchive.Window archiveWindow;
+    private BitSet archiveRead = new BitSet();
+    private int archiveColumns;
     private Column[] columns;
     private ChunkAccess[] chunks;
     private long[] unloadedAt;
@@ -85,10 +96,10 @@ final class CoarseScene {
     private boolean changed;
     private Snapshot snapshot;
     private long loggedNs;
-    private int loggedDirty;
+    private int loggedDirty, loggedArchive;
     // Sections a block edit touched: not yet in a snapshot, and in one but not yet taken.
     private final ArrayList<int[]> edited = new ArrayList<>(), publishedEdits = new ArrayList<>();
-    private static final int EDITS = 256, CHANGES = 64;
+    private static final int EDITS = 256, CHANGES = 512;
     // Sections whose content changed, the same way; past CHANGES, everything is taken to have.
     private final ArrayList<int[]> changedSections = new ArrayList<>(), publishedChanges = new ArrayList<>();
     private boolean changedEverything = true, publishedEverything = true;
@@ -136,6 +147,7 @@ final class CoarseScene {
     void clear() {
         if (archive != null) archive.clear();
         world = null; bounds = null; columns = null; chunks = null; unloadedAt = null;
+        archiveWindow = null; archiveRead = new BitSet();
         dirty.clear(); uniformCells.clear(); materials.clear(); capture = null; snapshot = null;
         edited.clear(); publishedEdits.clear();
         changedSections.clear(); publishedChanges.clear(); changedEverything = publishedEverything = true;
@@ -149,7 +161,10 @@ final class CoarseScene {
         // resident margin for them as well as for rays, with no extra chunk loads.
         boolean readArchive = archive != null && DhCoarseArchive.renderingEnabled();
         if (!readArchive && archive != null && archive.clear()) discardArchivedOutside(null);
-        int archiveMargin = readArchive ? 1 : 0;
+        if (!readArchive) archiveWindow = null;
+        int archiveMargin = readArchive ? DhCoarseArchive.rings(renderDistance) : 0;
+        // The ring ends on whole tiles: read far enough that it is never narrower than asked.
+        if (archiveMargin >= TILE) archiveMargin += TILE - 1;
         int radius = Math.max(1, renderDistance) + 1 + archiveMargin, minY = level.getMinSectionY();
         Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
             2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, RAY_ONLY_MARGIN, archiveMargin);
@@ -169,12 +184,21 @@ final class CoarseScene {
         // copying yields every 64 voxels.
         long deadline = System.nanoTime() + CAPTURE_NS;
         if (readArchive) {
-            if (archive.request(level, bounds, camera.getY())) discardArchivedOutside(archive.window());
+            if (archive.request(level, bounds)) discardArchivedOutside(archive.window());
+            var window = archive.window();
+            if (window != archiveWindow) {
+                archiveWindow = window; archiveColumns = 0;
+                if (window != null) for (int i = 0; i < columns.length; i++)
+                    if (window.coversColumn(bounds.x + i % bounds.width, bounds.z + i / bounds.width)) archiveColumns++;
+            }
             while (System.nanoTime() < deadline) {
                 var distant = archive.poll();
                 if (distant == null) break;
                 int column = column(distant.x(), distant.z());
-                if (column < 0 || chunks[column] != null) continue;
+                // One read before the ring moved may be for a column that has left it.
+                if (column < 0 || archiveWindow == null || !archiveWindow.coversColumn(distant.x(), distant.z())) continue;
+                archiveRead.set(column);
+                if (chunks[column] != null) continue;
                 var sections = distant.sections();
                 for (int sy = distant.firstSection(); sy < distant.lastSection(); sy++) {
                     var prior = columns[column].images[sy - bounds.y];
@@ -221,7 +245,10 @@ final class CoarseScene {
             int waiting = dirty.cardinality();
             if (waiting != loggedDirty) io.github.lkjsxc.sunsunlantern.LanternClient.LOGGER.info(
                 "GI capture ns={} waiting={} sections={}", deadline, waiting, bounds.sections());
-            loggedNs = deadline; loggedDirty = waiting;
+            int read = archiveRead.cardinality();
+            if (archiveWindow != null && read != loggedArchive) io.github.lkjsxc.sunsunlantern.LanternClient.LOGGER.info(
+                "GI archive ns={} read={} rings={} width={}", deadline, read, bounds.archiveMargin, bounds.width);
+            loggedNs = deadline; loggedDirty = waiting; loggedArchive = read;
         }
         return publish();
     }
@@ -249,15 +276,21 @@ final class CoarseScene {
         for (int sz = Math.max(minZ, bounds.z); sz <= Math.min(maxZ, bounds.z + bounds.depth - 1); sz++)
             for (int sx = Math.max(minX, bounds.x); sx <= Math.min(maxX, bounds.x + bounds.width - 1); sx++) {
                 int column = column(sx, sz);
-                if (chunks[column] == null) continue;
+                if (chunks[column] == null) {
+                    // A tile solved before the ring around it was read would be solved again for each column.
+                    if (archiveWindow != null && archiveWindow.coversColumn(sx, sz) && !archiveRead.get(column)) return false;
+                    continue;
+                }
                 if (capture != null && capture.column == column && capture.sy >= y0 && capture.sy <= y1) return false;
                 for (int y = y0; y <= y1; y++) if (dirty.get(index(column, y))) return false;
             }
         return true;
     }
 
-    /** Nothing resident is left to read. */
-    boolean quiet() { return capture == null && dirty.isEmpty(); }
+    /** Nothing resident is left to read, and the ring has had its first read. */
+    boolean quiet() {
+        return capture == null && dirty.isEmpty() && (archiveWindow == null || archiveRead.cardinality() >= archiveColumns);
+    }
 
     void chunkChanged(ClientLevel level, int sx, int sz, boolean unloaded) {
         if (level != world || bounds == null) return;
@@ -370,6 +403,7 @@ final class CoarseScene {
         var nextColumns = new Column[next.width * next.depth];
         var nextChunks = new ChunkAccess[nextColumns.length];
         var nextUnloadedAt = new long[nextColumns.length];
+        var nextArchiveRead = new BitSet(nextColumns.length);
         dirty.clear();
         for (int i = 0; i < nextColumns.length; i++) {
             int x = next.x + i % next.width, z = next.z + i / next.width;
@@ -377,11 +411,14 @@ final class CoarseScene {
             if (from >= 0 && prior.y == next.y && prior.height == next.height) {
                 nextColumns[i] = old[from]; nextChunks[i] = oldChunks[from];
                 nextUnloadedAt[i] = oldUnloadedAt[from];
+                // discardArchivedOutside clears the columns that left the ring.
+                if (archiveRead.get(from)) nextArchiveRead.set(i);
                 for (int y = 0; y < next.height; y++)
                     if (pending.get(from + old.length * y)) dirty.set(i + nextColumns.length * y);
             } else nextColumns[i] = new Column(new Image[next.height], null);
         }
         bounds = next; columns = nextColumns; chunks = nextChunks; unloadedAt = nextUnloadedAt; capture = null;
+        archiveRead = nextArchiveRead;
         receivers = 0;
         for (int i = 0; i < columns.length; i++) for (int y = 0; y < bounds.height; y++) {
             var image = columns[i].images[y];
@@ -397,7 +434,11 @@ final class CoarseScene {
         for (int i = 0; i < counts.length; i++) { int n = counts[i]; counts[i] = sum; sum += n; }
         order = new int[bounds.sections()];
         for (int i = 0; i < order.length; i++) order[counts[distance(i, cameraY)]++] = i;
-        scan = 0; changed = true; changedEverything = true;
+        scan = 0; changed = true;
+        // A domain that only slid keeps its sections: the ones that come in are noted as they are
+        // read, and one that has left changes nothing a tile still reads. The tiles look at
+        // everything again by themselves when their own box moves.
+        if (prior == null || prior.y != next.y || prior.height != next.height) changedEverything = true;
     }
     private int distance(int slot, int cameraY) {
         int x = slot % bounds.width, z = slot / bounds.width % bounds.depth;
@@ -425,10 +466,11 @@ final class CoarseScene {
     void discardArchivedOutside(DhCoarseArchive.Window window) {
         for (int column = 0; column < columns.length; column++) {
             int x = bounds.x + column % bounds.width, z = bounds.z + column / bounds.width;
+            if (window != null && window.coversColumn(x, z)) continue;
+            archiveRead.clear(column);
             for (int sy = bounds.y; sy < bounds.y + bounds.height; sy++) {
                 var image = columns[column].images[sy - bounds.y];
-                if (image != null && image.archived && (window == null || !window.covers(x, sy, z)))
-                    set(column, sy, null);
+                if (image != null && image.archived) set(column, sy, null);
             }
         }
     }
@@ -547,9 +589,9 @@ final class CoarseScene {
             this.columns = columns; this.receivers = receivers; this.nearby = nearby;
         }
         CoarseField.Bounds bounds() { return sectionBounds.blocks(); }
-        int sectionX() { return sectionBounds.x + sectionBounds.support; }
+        int sectionX() { return sectionBounds.receiverX(); }
         int sectionY() { return sectionBounds.y; }
-        int sectionZ() { return sectionBounds.z + sectionBounds.support; }
+        int sectionZ() { return sectionBounds.receiverZ(); }
         int sectionWidth() { return sectionBounds.receiverWidth(); }
         int sectionHeight() { return sectionBounds.height; }
         int sectionDepth() { return sectionBounds.receiverDepth(); }
@@ -623,8 +665,9 @@ final class CoarseScene {
             if (result == null) {
                 var b = sectionBounds;
                 var found = new ArrayList<CoarseField.Bounds>(receivers);
-                for (int y = 0; y < b.height; y++) for (int z = b.support; z < b.depth - b.support; z++)
-                    for (int x = b.support; x < b.width - b.support; x++) {
+                int x0 = b.receiverX() - b.x, z0 = b.receiverZ() - b.z;
+                for (int y = 0; y < b.height; y++) for (int z = z0; z < z0 + b.receiverDepth(); z++)
+                    for (int x = x0; x < x0 + b.receiverWidth(); x++) {
                     var image = columns[x + b.width * z].images[y];
                     if (image != null && image.receivers) found.add(new CoarseField.Bounds(
                         (b.x + x) << 4, (b.y + y) << 4, (b.z + z) << 4, 16, 16, 16));
@@ -649,11 +692,15 @@ final class CoarseScene {
             if (image == null || image.data != OPEN) return false;
             var b = sectionBounds;
             int tx = nextX >> 4, tz = nextZ >> 4;
-            if (!b.containsColumn(tx, tz, 0)) return true;
+            if (!b.containsColumn(tx, tz, 0) || !b.receiverColumn(tx, tz) && b.tiled()) return true;
+            if (b.archiveMargin == 0 || b.containsColumn(tx, tz, b.archiveMargin)) return false;
             // The ray only calls this on missing voxels. An unfinished archive
             // ring must preserve the certified edge of the client capture.
-            return b.archiveMargin != 0 && !image.archived && section(tx, y >> 4, tz) == null
-                && b.containsColumn(sx, sz, b.archiveMargin) && !b.containsColumn(tx, tz, b.archiveMargin);
+            if (!image.archived && section(tx, y >> 4, tz) == null && b.containsColumn(sx, sz, b.archiveMargin)) return true;
+            // Distant Horizons has nothing for the column and draws nothing there: no wall stands at
+            // the end of what it holds. (A tile waits until the ring around it has been read.)
+            for (var other : columns[tx - b.x + b.width * (tz - b.z)].images) if (other != null) return false;
+            return true;
         }
         @Override public int emission(int x, int y, int z) {
             var image = section(x >> 4, y >> 4, z >> 4);

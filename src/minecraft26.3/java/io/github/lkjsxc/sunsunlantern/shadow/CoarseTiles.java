@@ -46,8 +46,14 @@ import net.minecraft.world.phys.Vec3;
  *
  * <p>The worker takes the tiles a coming Sun waits for, then a tile that holds a
  * block edit, then the others in a walk outward from the camera; see
- * {@link #schedule}. A block edited around the camera stops another tile's solve
- * and has the tables that follow it uploaded in a frame; see {@link #hurry}.
+ * {@link #schedule}. Away from the camera a tile that shows nothing yet goes
+ * before one that is only solved again. A block edited around the camera stops
+ * another tile's solve and has the tables that follow it uploaded in a frame;
+ * see {@link #hurry}.
+ *
+ * <p>With Distant Horizons the captured sections reach past render distance
+ * (see {@link DhCoarseArchive}) and so do the tiles: its terrain reads the same
+ * table.
  */
 final class CoarseTiles {
     // In sections. A solve covers the tile and a collar whose faces give the tile
@@ -218,6 +224,13 @@ final class CoarseTiles {
     // is edited beside the camera; and it goes back to the nearest tile that was waiting for
     // its capture once that is read.
     private int orderX, orderY, orderZ, cursor, lapStarts, retry = Integer.MAX_VALUE;
+    // A lap goes out twice. First it starts the tiles around the camera and, farther out, only
+    // tiles that show nothing: a far tile the camera is walking towards must not wait behind
+    // nearer ones that are solved again for a chunk that loaded under them. Then it goes back to
+    // the first shown tile that needs a solve. The tiles around the camera are never put off:
+    // a block set there changes their light too.
+    private boolean refresh;
+    private int shownWaiting = Integer.MAX_VALUE;
     private long walkShown;
     // Tiles that hold a block edit not yet solved for, oldest first. They are solved before
     // the walk outward, those around the camera first, until they have had EDIT_LEAD_NS of
@@ -256,11 +269,11 @@ final class CoarseTiles {
      */
     boolean update(CoarseScene capture, CoarseScene.Snapshot captured, Vec3 eye, Source shown, Source leading,
                    LongFunction<GiDisplayHistory.Release> releases, double clock,
-                   Quality requested, int renderDistance, ByteBuffer staging, long now) {
+                   Quality requested, ByteBuffer staging, long now) {
         if (failed) return false;
         try {
             if (quality != requested) { reset(); quality = requested; }
-            resources(renderDistance, staging);
+            resources(Math.max(captured.sectionWidth(), captured.sectionDepth()), staging);
             if (Double.isNaN(clockBase)) clockBase = clock;
             reorder(captured, eye);
             changed(capture.takeChanged());
@@ -284,8 +297,8 @@ final class CoarseTiles {
         }
     }
 
-    private void resources(int renderDistance, ByteBuffer staging) {
-        int span = 2 * renderDistance + 3;
+    /** @param span the captured domain's width in chunks */
+    private void resources(int span, ByteBuffer staging) {
         // Tables are at most half full and round up to a power of two: about 850
         // faces a chunk column in the measured world fill three slots each.
         int wanted = CoarseTileDirectory.ROWS + Math.clamp(Math.ceilDiv(6 * span * span, 64) * 64, 1024, 4032);
@@ -500,7 +513,11 @@ final class CoarseTiles {
             }
             return true;
         });
-        cursor = 0; retry = Integer.MAX_VALUE;
+        walkFrom(0); retry = Integer.MAX_VALUE;
+    }
+
+    private void walkFrom(int index) {
+        cursor = index; refresh = false; shownWaiting = Integer.MAX_VALUE;
     }
 
     /** Has the tiles whose rays read a changed section looked at again; {@code null} is every tile.
@@ -529,7 +546,7 @@ final class CoarseTiles {
         if (TIMING) LanternClient.LOGGER.info("GI tile edit ns={} tile={}", now, key);
         if (!leads(key) || editNs >= NEAR_LEAD * EDIT_LEAD_NS) return false;
         // The tiles its light reaches are the ones around the camera too.
-        cursor = 0;
+        walkFrom(0);
         return true;
     }
 
@@ -554,30 +571,36 @@ final class CoarseTiles {
         pending = null;
     }
 
-    private enum Step { STARTED, WAITING, SETTLED, CHECKED }
+    private enum Step { STARTED, WAITING, SHOWN, SETTLED, CHECKED }
 
     private void schedule(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading, long now) {
         // A coming Sun waits for the tiles around the camera and for nothing else.
         if (leading.generation() != shown.generation())
             for (Key key : order)
-                if (leads(key) && consider(key, capture, captured, shown, leading, now) == Step.STARTED) return;
+                if (leads(key) && consider(key, capture, captured, shown, leading, now, false) == Step.STARTED) return;
         if (startEdited(capture, captured, shown, leading, now)) return;
-        if (walkShown != shown.generation()) { walkShown = shown.generation(); cursor = 0; }
-        if (retry < cursor && capture.quiet()) { cursor = retry; retry = Integer.MAX_VALUE; }
+        if (walkShown != shown.generation()) { walkShown = shown.generation(); walkFrom(0); }
+        if (retry < cursor && capture.quiet()) { walkFrom(retry); retry = Integer.MAX_VALUE; }
         long deadline = System.nanoTime() + WALK_NS;
         while (cursor < order.size()) {
             Key key = order.get(cursor++);
             // Its turn is above.
             if (edited.contains(key)) continue;
-            Step step = consider(key, capture, captured, shown, leading, now);
+            Step step = consider(key, capture, captured, shown, leading, now, !refresh);
             if (step == Step.STARTED) { lapStarts++; return; }
             if (step == Step.WAITING) retry = Math.min(retry, cursor - 1);
+            if (step == Step.SHOWN) shownWaiting = Math.min(shownWaiting, cursor - 1);
             if (step != Step.CHECKED && System.nanoTime() >= deadline) break;
         }
         if (cursor < order.size()) return;
+        if (!refresh && shownWaiting != Integer.MAX_VALUE) {
+            cursor = shownWaiting; refresh = true; shownWaiting = Integer.MAX_VALUE;
+            return;
+        }
         // Nothing else was waiting.
         if (lapStarts == 0) editNs = 0;
-        cursor = lapStarts = 0;
+        lapStarts = 0;
+        walkFrom(0);
     }
 
     /** Starts the tile whose edit has waited longest and may lead. One that cannot start yet
@@ -592,7 +615,7 @@ final class CoarseTiles {
                 Key key = keys.next();
                 if (leads(key) != near) continue;
                 keys.remove();
-                Step step = consider(key, capture, captured, shown, leading, now);
+                Step step = consider(key, capture, captured, shown, leading, now, false);
                 if (step == Step.WAITING) retry = 0;
                 if (step != Step.STARTED) continue;
                 pending.edit = true;
@@ -602,9 +625,10 @@ final class CoarseTiles {
         return false;
     }
 
-    /** Starts the tile's solve if it needs one and everything its rays read has been captured. */
+    /** Starts the tile's solve if it needs one and everything its rays read has been captured.
+     * @param firstOnly leave a tile away from the camera that already shows a table for the lap's second time out */
     private Step consider(Key key, CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading,
-                          long now) {
+                          long now, boolean firstOnly) {
         Plan plan = Plan.of(key, orderReceivers);
         if (plan == null) return Step.CHECKED;
         Tile tile = tiles.computeIfAbsent(key, Tile::new);
@@ -630,6 +654,7 @@ final class CoarseTiles {
         Box sunBox = plan.sun;
         if (!capture.capturedAround(sunBox.minX, sunBox.minY, sunBox.minZ, sunBox.maxX, sunBox.maxY, sunBox.maxZ))
             return Step.WAITING;
+        if (firstOnly && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0)) return Step.SHOWN;
         CoarseField prior = need == Need.RELIGHT ? tile.field : null;
         if (need == Need.RELIGHT) plan = tile.solved;
         tile.field = null; tile.fieldBytes = 0;
@@ -664,7 +689,8 @@ final class CoarseTiles {
         if (pending != null) { pending.result.cancel(false); pending = null; }
         uploading = null;
         tiles.clear(); edited.clear(); editNs = 0; hurried = false;
-        order = List.of(); orderReceivers = null; cursor = lapStarts = 0; walkShown = 0; retry = Integer.MAX_VALUE;
+        order = List.of(); orderReceivers = null; lapStarts = 0; walkShown = 0; retry = Integer.MAX_VALUE;
+        walkFrom(0);
         clockBase = Double.NaN;
         if (directory != null) directory = new CoarseTileDirectory(directory.rows());
         failed = false;
