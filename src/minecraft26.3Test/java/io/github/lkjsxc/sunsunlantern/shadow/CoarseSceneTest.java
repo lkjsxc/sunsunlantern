@@ -169,11 +169,48 @@ class CoarseSceneTest {
         assertFalse(after.unchangedSince(before, 0, 0, 0, 1, 3, 0));
     }
 
+    @Test void aRingAtLeastATileWideEndsOnWholeTiles() {
+        var wide = new CoarseScene.Bounds(-17, -4, 3, 35, 24, 35, 0, 11);
+        assertEquals(-16, wide.receiverX());
+        assertEquals(4, wide.receiverZ());
+        assertEquals(32, wide.receiverWidth());
+        assertEquals(32, wide.receiverDepth());
+        assertTrue(wide.receiverColumn(-16, 4));
+        assertFalse(wide.receiverColumn(-17, 4));
+        assertFalse(wide.receiverColumn(16, 4));
+        var window = new DhCoarseArchive.Window(wide);
+        assertTrue(window.coversColumn(15, 35));
+        assertFalse(window.coversColumn(16, 35));
+        assertFalse(window.coversColumn(0, 20));
+
+        // The same domain a chunk on: the tiles' box has not moved.
+        var next = new CoarseScene.Bounds(-16, -4, 3, 35, 24, 35, 0, 11);
+        assertEquals(-16, next.receiverX());
+        assertEquals(32, next.receiverWidth());
+
+        var narrow = new CoarseScene.Bounds(-17, -4, 3, 35, 24, 35, 0, 1);
+        assertEquals(-17, narrow.receiverX());
+        assertEquals(35, narrow.receiverWidth());
+
+        // Wherever the camera stands in its chunk and tile, receivers lie at least reach() blocks to either side.
+        for (int chunk = -17; chunk < -13; chunk++) for (int margin : new int[] {1, 11}) {
+            var box = new CoarseScene.Bounds(chunk, -4, 3, 35, 24, 35, margin == 1 ? 2 : 0, margin);
+            int low = (chunk + 17 << 4) - (box.receiverX() << 4);
+            int high = (box.receiverX() + box.receiverWidth() << 4) - (chunk + 18 << 4);
+            assertTrue(Math.min(low, high) >= box.reach(), chunk + " " + margin);
+            assertEquals(margin == 1 ? 240 : 224, box.reach());
+        }
+    }
+
     @Test void movingArchiveWindowDropsItsSectionsWithoutChangingWhatWasSolved() {
         var archived = new CoarseScene.Image(floor(List.of()).data(), true, true);
         var scene = scene(archived);
         var before = scene.snapshot();
-        scene.discardArchivedOutside(new DhCoarseArchive.Window(new CoarseScene.Bounds(0, 0, 0, 10, 4, 1), 1, 4));
+        // The camera came closer and the columns are now the client's: they keep what was read until captured.
+        scene.discardArchivedOutside(new DhCoarseArchive.Window(new CoarseScene.Bounds(-5, 0, -5, 20, 4, 11, 0, 1)));
+        assertSame(before, scene.publish());
+        // A ring one column wide that no longer holds column 0.
+        scene.discardArchivedOutside(new DhCoarseArchive.Window(new CoarseScene.Bounds(1, 0, 0, 10, 4, 1, 0, 1)));
         var away = scene.publish();
         assertEquals(VoxelTransport.UNKNOWN, away.cell(0, 0, 0));
         assertEquals(WHITE, away.cell(128, 0, 0));
@@ -374,7 +411,7 @@ class CoarseSceneTest {
         scene.set(8, 1, image);
         scene.publish();
         assertTrue(scene.takeChanged().isEmpty(), "the same section is no change");
-        for (int n = 0; n < 70; n++) {
+        for (int n = 0; n < 600; n++) {
             var next = floor(List.of());
             next.data().cells()[300 + n] = WHITE;
             scene.set(n % 10, 2, next);

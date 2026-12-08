@@ -36,6 +36,8 @@ public final class CoarseTerrain {
     private static final CoarseScene CAPTURE = new CoarseScene();
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final int UPLOAD_ROWS = 8;
+    /** Blocks over which Distant Horizons terrain gives up the tiles' light for its own before the tiles end. */
+    private static final int REACH_FADE = 32;
     private static ClientLevel world;
     private static double displayClock;
     private static final GiCelestialAdmission SOURCES = new GiCelestialAdmission();
@@ -128,7 +130,7 @@ public final class CoarseTerrain {
         Source admitted = SOURCES.admitted();
         if (tileShown == null || RELEASES.containsKey(admitted.generation())) tileShown = admitted;
         if (!TILES.update(CAPTURE, captured, eye, tileShown, requestedSource, RELEASES::get, displayClock,
-            requestedQuality, Minecraft.getInstance().options.getEffectiveRenderDistance(), staging, System.nanoTime())) {
+            requestedQuality, staging, System.nanoTime())) {
             TILES.close(); unavailable = true; end();
             return;
         }
@@ -154,8 +156,11 @@ public final class CoarseTerrain {
             // A tile's table already contains evaluated light from its own Sun;
             // the mesh fallback takes the near owner's quantized key.
             CelestialUniforms.primary(bytes, viewSun, ViewCelestial.gain());
-            bytes.putFloat(ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0);
-            bytes.putFloat(0).putFloat(0).putFloat(0);
+            float night = ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0;
+            bytes.putFloat(night);
+            // Distant Horizons' mesh past the tiles takes the same open-sky model by day.
+            bytes.putFloat(captured.archiveReach()).putFloat(REACH_FADE)
+                .putFloat(ViewCelestial.active() ? 1 - night : 0);
             bytes.flip();
             frame = device.createCommandEncoder().transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);

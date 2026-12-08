@@ -14,11 +14,13 @@ layout(std140) uniform LanternCoarse {
     vec4 CoarsePrimary;
     vec4 CoarseBeam;
     vec4 CoarseSkyLight;
-    vec4 CoarseMesh; // twilight weight for the coarse mesh fallback
+    vec4 CoarseMesh; // twilight weight for the coarse mesh fallback; blocks the tiles reach past render distance; fade width;
+                     // daylight weight for Distant Horizons' mesh past the tiles
 };
 // One table for every world-anchored tile. Its first 64 rows are a directory in
-// two blocks of 32: a tile's first row and its hash mask plus one; then the
-// table it is fading in from, with the fade's start and length in milliseconds.
+// two blocks of 32: a tile's first row, its hash mask plus one and the start and
+// length of its first fade in; then the table it is fading in from, with that
+// fade's start and length in milliseconds.
 uniform isampler2D LanternCoarseKeys;
 uniform sampler2D LanternCoarseLight;
 
@@ -134,6 +136,24 @@ vec3 lanternMeshNight(vec3 albedo, vec3 normal, float meshSky) {
     return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
 }
 
+// Past the tiles' reach Distant Horizons bakes one shade per normal and no Sun
+// direction, so a wall facing a low Sun showed far darker there than in the
+// tiles. Its mesh takes the same open-sky model by day as by night, with the
+// Sun's cosine on any face fully open to the sky. No occlusion is invented.
+float lanternMeshFarWeight(vec2 blockSky) {
+    return max(CoarseMesh.x, CoarseMesh.w) * (1.0 - smoothstep(0.0, 4.0 / 15.0, blockSky.x));
+}
+
+vec3 lanternMeshFar(vec3 albedo, vec3 normal, float meshSky) {
+    float sky = clamp(meshSky, 0.0, 1.0);
+    // The night's high-Moon approximation, turning into the Sun's cosine through dawn.
+    float moon = max(0.0, CoarsePrimary.y) * smoothstep(0.5, 0.8, CoarsePrimary.y) * max(0.0, normal.y);
+    float sun = max(0.0, dot(normal, CoarsePrimary.xyz));
+    float beam = CoarsePrimary.w * mix(moon, sun, CoarseMesh.w) * smoothstep(13.0 / 15.0, 1.0, sky);
+    vec3 reflectance = giToLinear(albedo);
+    return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
+}
+
 // Normal terrain and DH both sample the same world-space completed faces.
 // Position is camera relative; integer eye coordinates are added after floor.
 vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out bool useMesh) {
@@ -165,6 +185,23 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
         cell.y--;
     }
     return vec3(0.0);
+}
+
+// The share of the tiles' light a far mesh shows where lanternCoarseValue found a
+// face; the rest is the light the mesh brought itself. A tile's first table fades
+// in, and toward the end of the tiles' reach, which the camera carries along,
+// their light fades out: neither arrives as a step or ends on a line.
+float lanternCoarseShown(vec3 normal, vec3 position) {
+    float shown = 1.0;
+    if (CoarseMesh.y > 0.0) {
+        float away = max(abs(position.x), abs(position.z));
+        shown = 1.0 - smoothstep(CoarseMesh.y - CoarseMesh.z, CoarseMesh.y, away);
+    }
+    ivec3 tile = (CoarseCamera.xyz + ivec3(floor(position + CoarseFraction.xyz - 0.025 * normal))) >> 6;
+    int index = (tile.x & 31) + 32 * ((tile.z & 31) + 32 * (tile.y & 15));
+    ivec4 entry = texelFetch(LanternCoarseKeys, ivec2(index & 511, index >> 9), 0);
+    if (entry.w > 0) shown *= clamp(float(CoarseOrigin.w - entry.z) / float(entry.w), 0.0, 1.0);
+    return shown;
 }
 
 vec3 lanternCoarseInspect(vec3 albedo, vec3 normal, vec3 position, int mode) {

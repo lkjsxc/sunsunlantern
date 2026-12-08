@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,38 +32,75 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 
-/** Reads fine-detail DH terrain without borrowing either lighting thread. */
+/**
+ * Reads block-detail Distant Horizons terrain for the chunk columns past the
+ * resident margin, without borrowing either lighting thread.
+ *
+ * <p>One read lasts as long as the world does. When the camera crosses a chunk
+ * only the columns that entered the ring are read; a column is read from two
+ * sections under its lowest sky-blocking top to the top of the world, so a far
+ * hill is held whatever height the camera is at. The first read of a column is
+ * always reported, with no sections when Distant Horizons has nothing for it,
+ * so that a tile can wait for the ring around it and then be solved once. A
+ * read Distant Horizons refuses because its world is not open yet is no first
+ * read: the column is asked for again until one is answered.
+ */
 final class DhCoarseArchive {
     private record Position(int x, int z) {}
     private record Edit(long observed, long due, boolean retry) {}
+    private record Decoded(int first, List<CoarseScene.Image> sections) {}
+    /** Sections from {@code firstSection} to before {@code lastSection}; none when the column has no usable data. */
     record Chunk(long ticket, int x, int z, int firstSection, int lastSection, long editTime,
                  List<CoarseScene.Image> sections) {}
-    record Window(CoarseScene.Bounds bounds, int first, int last) {
+    record Window(CoarseScene.Bounds bounds) {
         boolean coversColumn(int x, int z) {
-            return bounds.containsColumn(x, z, 0) && !bounds.containsColumn(x, z, 1);
-        }
-
-        boolean covers(int x, int y, int z) {
-            return y >= first && y < last && coversColumn(x, z);
+            return bounds.receiverColumn(x, z) && !bounds.containsColumn(x, z, bounds.archiveMargin());
         }
     }
-    private static final int VERTICAL_MARGIN = 2;
+    private static final Decoded NONE = new Decoded(0, List.of());
+    /** Sections kept under a column's lowest top: the walls of a drop that deep are lit. */
+    private static final int DEPTH = 2;
     private static final long EDIT_DELAY = TimeUnit.MILLISECONDS.toNanos(200);
     private static final long EDIT_RETRY = TimeUnit.MILLISECONDS.toNanos(800);
     private static final long BACKGROUND_INTERVAL = TimeUnit.MILLISECONDS.toNanos(500);
+    /** First reads in one 40 ms step of the worker. */
+    private static final long STEP_NS = TimeUnit.MILLISECONDS.toNanos(8);
+    /** How long a ring waits for Distant Horizons to answer its first read. */
+    private static final long READY_NS = TimeUnit.SECONDS.toNanos(60);
     private static final boolean TRACE = Boolean.getBoolean("sunsunlantern.dhArchiveTrace");
+    /** For measuring: a fixed ring width, or zero to follow Distant Horizons' settings. */
+    private static final int RINGS = Integer.getInteger("sunsunlantern.dhArchiveRings", 0);
+    /** The widest ring by default. On a Radeon 780M a frame took the same time at 1, 8 and 16 chunks
+     * (about 2 ms over the measured ocean), and 16 settled as fast as 8. Wider is not measured. */
+    private static final int MAX_RINGS = 16;
     private static final ScheduledExecutorService WORKER = Executors.newSingleThreadScheduledExecutor(task -> {
         var thread = new Thread(task, "Sunsun Lantern DH snapshots");
         thread.setDaemon(true);
         thread.setPriority(Thread.MIN_PRIORITY);
         return thread;
     });
+    // Worker only. Sections of one material share their cells.
+    private static final HashMap<Integer, int[]> UNIFORM = new HashMap<>();
 
     private final ConcurrentLinkedQueue<Chunk> ready = new ConcurrentLinkedQueue<>();
     private volatile Read active;
     private Future<?> pending;
     private long ticket;
     private boolean registered;
+
+    /**
+     * How many chunk columns past the resident margin to read. Distant Horizons draws whole blocks out
+     * to a distance set by its horizontal quality and merged cells beyond, whose faces are not the
+     * block faces the tiles hold; and it draws nothing past its own render distance.
+     */
+    static int rings(int renderDistance) {
+        if (RINGS > 0) return Math.min(RINGS, 24);
+        var quality = Config.Client.Advanced.Graphics.Quality.horizontalQuality.get();
+        if (Config.Client.Advanced.Graphics.Quality.maxHorizontalResolution.get().detailLevel != 0) return 1;
+        int blocks = (int) (quality.distanceUnitInBlocks * quality.quadraticBase);
+        int drawn = Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get();
+        return Math.clamp(Math.min(blocks, drawn) - (Math.max(1, renderDistance) + 1), 1, MAX_RINGS);
+    }
 
     static boolean renderingEnabled() {
         return Config.Client.Advanced.Debugging.rendererMode.get() != EDhApiRendererMode.DISABLED
@@ -81,15 +119,20 @@ final class DhCoarseArchive {
         return true;
     }
 
-    boolean request(ClientLevel client, CoarseScene.Bounds bounds, int cameraY) {
-        int first = Math.max(bounds.y(), (cameraY >> 4) - VERTICAL_MARGIN);
-        int last = Math.min(bounds.y() + bounds.height(), (cameraY >> 4) + VERTICAL_MARGIN + 1);
-        var window = new Window(bounds, first, last);
+    /** @return whether the ring changed: archived sections outside it are then stale */
+    boolean request(ClientLevel client, CoarseScene.Bounds bounds) {
+        var window = new Window(bounds);
         var before = active;
         if (before != null && window.equals(before.window)) return false;
         var proxy = DhApi.Delayed.worldProxy;
         var repo = DhApi.Delayed.terrainRepo;
         if (proxy == null || repo == null || !proxy.worldLoaded()) return clear();
+        if (before != null && before.client == client && before.repo == repo
+            && before.window.bounds.y() == bounds.y() && before.window.bounds.height() == bounds.height()) {
+            before.window = window;
+            before.moves.add(window);
+            return true;
+        }
         var server = Minecraft.getInstance().getSingleplayerServer();
         IDhApiLevelWrapper world = null;
         if (server != null) {
@@ -114,10 +157,18 @@ final class DhCoarseArchive {
                 }
             }).success;
         }
-        var read = new Read(ticket, repo, world, server == null ? null : server.getLevel(client.dimension()), window);
+        var read = new Read(ticket, client, repo, world, server == null ? null : server.getLevel(client.dimension()), window);
         active = read;
         pending = WORKER.scheduleWithFixedDelay(read::step, 0, 40, TimeUnit.MILLISECONDS);
         return true;
+    }
+
+    /** For the timing log: reads Distant Horizons refused, first reads that found nothing and that found
+     * terrain, and the paced reads after them. */
+    String counts() {
+        var read = active;
+        return read == null ? "" : "refused=" + read.refused + " firstEmpty=" + read.firstEmpty + " firstFull="
+            + read.firstFull + " againTried=" + read.againTried + " againFound=" + read.againFound;
     }
 
     Window window() {
@@ -127,42 +178,57 @@ final class DhCoarseArchive {
 
     private final class Read {
         final long ticket;
+        final ClientLevel client;
         final IDhApiTerrainDataRepo repo;
         final IDhApiLevelWrapper level;
         final Object serverLevel;
-        final Window window;
-        final List<Position> ring;
+        // The ring the client thread last asked for, and every ring it asked for in order:
+        // a column that left and came back between two steps must be read again.
+        volatile Window window;
+        final ConcurrentLinkedQueue<Window> moves = new ConcurrentLinkedQueue<>();
         final ConcurrentHashMap<Position, Edit> edits = new ConcurrentHashMap<>();
-        final HashMap<Position, List<CoarseScene.Image>> published = new HashMap<>();
+        // Worker only.
+        final HashMap<Position, Decoded> published = new HashMap<>();
+        final HashSet<Position> attempted = new HashSet<>();
+        List<Position> ring = List.of();
         IDhApiTerrainDataCache warmCache;
         int nextWarm, nextBackgroundColumn;
         long nextBackground = System.nanoTime();
         boolean reportedFailure;
+        // Distant Horizons has answered a read. For some seconds after the world opens it refuses them all,
+        // and a column refused then is not one it has nothing for: it is asked for again, not reported.
+        boolean answered;
+        final long began = System.nanoTime();
+        // For the timing log.
+        volatile int refused, firstEmpty, firstFull, againTried, againFound;
 
-        Read(long ticket, IDhApiTerrainDataRepo repo, IDhApiLevelWrapper level, Object serverLevel,
+        Read(long ticket, ClientLevel client, IDhApiTerrainDataRepo repo, IDhApiLevelWrapper level, Object serverLevel,
              Window window) {
-            this.ticket = ticket; this.repo = repo; this.level = level; this.serverLevel = serverLevel;
-            this.window = window;
-            var bounds = window.bounds;
-            int x0 = bounds.x(), z0 = bounds.z();
-            int x1 = x0 + bounds.width() - 1, z1 = z0 + bounds.depth() - 1;
+            this.ticket = ticket; this.client = client; this.repo = repo; this.level = level;
+            this.serverLevel = serverLevel; this.window = window;
+            moves.add(window);
+        }
+
+        /** Nearest first, as tiles are solved. Columns already read keep what was published for them. */
+        private void move(Window next) {
+            var bounds = next.bounds;
             var positions = new ArrayList<Position>();
-            for (int x = x0; x <= x1; x++) {
-                positions.add(new Position(x, z0));
-                positions.add(new Position(x, z1));
-            }
-            for (int z = z0 + 1; z < z1; z++) {
-                positions.add(new Position(x0, z));
-                positions.add(new Position(x1, z));
-            }
-            int centerX = (x0 + x1) >> 1, centerZ = (z0 + z1) >> 1;
-            positions.sort(Comparator.comparingInt(pos -> Math.abs(pos.x - centerX) + Math.abs(pos.z - centerZ)));
+            for (int z = bounds.z(); z < bounds.z() + bounds.depth(); z++)
+                for (int x = bounds.x(); x < bounds.x() + bounds.width(); x++)
+                    if (next.coversColumn(x, z)) positions.add(new Position(x, z));
+            int centerX = bounds.x() + bounds.width() / 2, centerZ = bounds.z() + bounds.depth() / 2;
+            positions.sort(Comparator.comparingInt(pos -> Math.max(Math.abs(pos.x - centerX), Math.abs(pos.z - centerZ))));
             ring = List.copyOf(positions);
+            published.keySet().removeIf(pos -> !next.coversColumn(pos.x, pos.z));
+            attempted.removeIf(pos -> !next.coversColumn(pos.x, pos.z));
+            nextWarm = nextBackgroundColumn = 0;
         }
 
         void step() {
             if (active != this) return;
             try {
+                for (Window next = moves.poll(); next != null; next = moves.poll()) move(next);
+                if (ring.isEmpty()) return;
                 long now = System.nanoTime();
                 for (var entry : edits.entrySet()) {
                     var pos = entry.getKey();
@@ -175,12 +241,17 @@ final class DhCoarseArchive {
                     return;
                 }
                 if (nextWarm < ring.size()) {
-                    if (warmCache == null) warmCache = repo.createSoftCache();
-                    var pos = ring.get(nextWarm++);
                     try {
-                        if (!edits.containsKey(pos) && !published.containsKey(pos)) read(pos, warmCache, 0);
+                        while (nextWarm < ring.size() && System.nanoTime() - now < STEP_NS) {
+                            var pos = ring.get(nextWarm++);
+                            if (attempted.contains(pos)) continue;
+                            if (warmCache == null) warmCache = repo.createSoftCache();
+                            read(pos, warmCache, 0);
+                            // Refused: the same column again at the next step.
+                            if (!attempted.contains(pos)) { nextWarm--; break; }
+                        }
                     } finally {
-                        if (nextWarm == ring.size()) closeWarmCache();
+                        if (nextWarm >= ring.size()) closeWarmCache();
                     }
                     return;
                 }
@@ -188,9 +259,16 @@ final class DhCoarseArchive {
                 // Pace discovery of generated columns and retry data missing
                 // during warm-up without repeating whole-ring refreshes.
                 nextBackground = now + BACKGROUND_INTERVAL;
-                var pos = ring.get(nextBackgroundColumn);
-                nextBackgroundColumn = (nextBackgroundColumn + 1) % ring.size();
-                if (!edits.containsKey(pos)) readFresh(pos, 0);
+                // Distant Horizons may still be loading its data when the ring is first read. Columns it then
+                // had nothing for come one after another, and at one each interval the tiles around them
+                // were solved again for minutes: a step that finds new data is followed by the next at once.
+                for (int tried = 0; tried < ring.size() && System.nanoTime() - now < STEP_NS; tried++) {
+                    var pos = ring.get(nextBackgroundColumn);
+                    nextBackgroundColumn = (nextBackgroundColumn + 1) % ring.size();
+                    if (edits.containsKey(pos)) continue;
+                    againTried++;
+                    if (readFresh(pos, 0)) { againFound++; nextBackground = now; }
+                }
             } catch (RuntimeException failure) {
                 if (!reportedFailure) {
                     LanternClient.LOGGER.warn("Distant Horizons terrain read failed; retaining mesh lighting for missing data", failure);
@@ -205,33 +283,54 @@ final class DhCoarseArchive {
             finally { warmCache = null; }
         }
 
-        private void readFresh(Position pos, long editTime) {
+        /** @return whether the column's sections changed */
+        private boolean readFresh(Position pos, long editTime) {
             try (var cache = repo.createSoftCache()) {
-                read(pos, cache, editTime);
+                return read(pos, cache, editTime);
             }
         }
 
-        private void read(Position pos, IDhApiTerrainDataCache cache, long editTime) {
-            var result = repo.getAllTerrainDataAtChunkPos(level, pos.x, pos.z, cache);
-            if (active != this || !result.success) return;
-            var newest = edits.get(pos);
-            if (newest != null && (editTime == 0 || newest.observed - editTime > 0)) return;
-            var sections = result.payload == null ? List.<CoarseScene.Image>of()
-                : decode(result.payload, pos, window.bounds.y() + window.bounds.height(), window.first, window.last);
-            trace(pos, "query sections=" + sections.size() + " edit=" + (editTime != 0));
-            var previous = published.get(pos);
-            if (previous == null ? sections.isEmpty() : editTime == 0 && sameSections(sections, previous)) return;
-            published.put(pos, sections);
-            ready.add(new Chunk(ticket, pos.x, pos.z, window.first, window.last, editTime, sections));
+        private boolean read(Position pos, IDhApiTerrainDataCache cache, long editTime) {
+            boolean first = attempted.add(pos);
+            boolean reported = false, held = false;
+            try {
+                var result = repo.getAllTerrainDataAtChunkPos(level, pos.x, pos.z, cache);
+                if (active != this) return false;
+                if (!result.success) {
+                    refused++;
+                    if (first && !answered && System.nanoTime() - began < READY_NS) { attempted.remove(pos); held = true; }
+                    return false;
+                }
+                answered = true;
+                var newest = edits.get(pos);
+                if (newest != null && (editTime == 0 || newest.observed - editTime > 0)) return false;
+                var bounds = window.bounds;
+                var decoded = result.payload == null ? NONE
+                    : decode(result.payload, pos, bounds.y(), bounds.y() + bounds.height());
+                trace(pos, "query sections=" + decoded.sections.size() + " edit=" + (editTime != 0));
+                if (first) { if (decoded.sections.isEmpty()) firstEmpty++; else firstFull++; }
+                var previous = published.get(pos);
+                if (previous == null ? decoded.sections.isEmpty() : editTime == 0 && same(decoded, previous)) return false;
+                published.put(pos, decoded);
+                // Data that can no longer be used takes the sections it gave before with it.
+                var range = decoded.sections.isEmpty() && previous != null ? previous : decoded;
+                ready.add(new Chunk(ticket, pos.x, pos.z, range.first, range.first + range.sections.size(),
+                    editTime, decoded.sections));
+                reported = true;
+                return true;
+            } finally {
+                // Nothing to show for the column, yet whoever waits for the ring must hear of it.
+                if (first && !reported && !held && active == this) ready.add(new Chunk(ticket, pos.x, pos.z, 0, 0, 0, List.of()));
+            }
         }
     }
 
-    private static boolean sameSections(List<CoarseScene.Image> sections, List<CoarseScene.Image> previous) {
-        if (sections.size() != previous.size()) return false;
-        for (int i = 0; i < sections.size(); i++) {
-            var next = sections.get(i);
-            var old = previous.get(i);
-            if (next.receivers() != old.receivers() || next.data().reuseGeometry(old.data()) != old.data()) return false;
+    private static boolean same(Decoded next, Decoded previous) {
+        if (next.first != previous.first || next.sections.size() != previous.sections.size()) return false;
+        for (int i = 0; i < next.sections.size(); i++) {
+            var section = next.sections.get(i);
+            var old = previous.sections.get(i);
+            if (section.receivers() != old.receivers() || section.data().reuseGeometry(old.data()) != old.data()) return false;
         }
         return true;
     }
@@ -246,40 +345,55 @@ final class DhCoarseArchive {
         if (TRACE && pos.x == 1 && pos.z == 10) System.out.printf("DH ARCHIVE %s%n", detail);
     }
 
-    private static List<CoarseScene.Image> decode(DhApiTerrainDataPoint[][][] data, Position pos,
-                                                 int worldMax, int first, int last) {
-        if (data.length != 16) return List.of();
-        int sections = last - first, minY = first * 16, maxY = last * 16;
-        int[][] cells = new int[sections][4096];
-        boolean[] solid = new boolean[sections], receivers = new boolean[sections];
+    /** @param worldMin the world's lowest section, @param worldMax the section past its highest */
+    private static Decoded decode(DhApiTerrainDataPoint[][][] data, Position pos, int worldMin, int worldMax) {
+        if (data.length != 16) return NONE;
+        int ceiling = worldMax * 16;
+        var blocksHeight = Heightmap.Types.MOTION_BLOCKING.isOpaque();
+        int[] tops = new int[256];
+        Arrays.fill(tops, Integer.MIN_VALUE);
+        int lowest = Integer.MAX_VALUE;
+        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+            if (data[x] == null || data[x].length != 16 || data[x][z] == null) {
+                trace(pos, "missing column x=" + x + " z=" + z);
+                return NONE;
+            }
+            int column = x + 16 * z;
+            for (var span : data[x][z]) {
+                if (span == null) return NONE;
+                var wrapper = span.blockStateWrapper;
+                if (wrapper == null || wrapper.isAir() || span.bottomYBlockPos >= Math.min(ceiling, span.topYBlockPos)) continue;
+                if (wrapper.getWrappedMcObject() instanceof BlockState state && blocksHeight.test(state))
+                    tops[column] = Math.max(tops[column], Math.min(ceiling, span.topYBlockPos) - 1);
+            }
+            if (tops[column] != Integer.MIN_VALUE) lowest = Math.min(lowest, tops[column]);
+        }
+        // A column with nothing under the sky is open from the bottom of the world.
+        int first = lowest == Integer.MAX_VALUE ? worldMin : Math.clamp((lowest >> 4) - DEPTH, worldMin, worldMax - 1);
+        int sections = worldMax - first, minY = first * 16;
+        int[][] cells = new int[sections][];
+        boolean[] receivers = new boolean[sections];
         var sources = new ArrayList<ArrayList<Source>>(sections);
         for (int sy = 0; sy < sections; sy++) sources.add(new ArrayList<>());
         var materials = new IdentityHashMap<BlockState, Integer>();
         var insets = new IdentityHashMap<BlockState, Boolean>();
-        var blocksHeight = Heightmap.Types.MOTION_BLOCKING.isOpaque();
-        int[] tops = new int[256], seen = new int[worldMax * 16 - minY];
-        Arrays.fill(tops, Integer.MIN_VALUE);
+        int[] seen = new int[ceiling - minY];
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-            if (data[x] == null || data[x].length != 16 || data[x][z] == null) {
-                trace(pos, "missing column x=" + x + " z=" + z);
-                return List.of();
-            }
             int column = x + 16 * z;
             int count = 0, stamp = column + 1;
             for (var span : data[x][z]) {
-                if (span == null) return List.of();
                 int bottom = Math.max(minY, span.bottomYBlockPos);
-                int top = Math.min(worldMax * 16, span.topYBlockPos);
+                int top = Math.min(ceiling, span.topYBlockPos);
                 if (bottom >= top) continue;
                 if (span.detailLevel != 0 || span.blockStateWrapper == null) {
                     trace(pos, "non-native span y=" + bottom + " to " + top);
-                    return List.of();
+                    return NONE;
                 }
                 for (int y = bottom; y < top; y++) {
                     int at = y - minY;
                     if (seen[at] == stamp) {
                         trace(pos, "overlapping span y=" + y);
-                        return List.of();
+                        return NONE;
                     }
                     seen[at] = stamp;
                 }
@@ -288,16 +402,18 @@ final class DhCoarseArchive {
                 if (wrapper.isAir()) continue;
                 if (!(wrapper.getWrappedMcObject() instanceof BlockState state)) {
                     trace(pos, "unavailable native block state y=" + bottom);
-                    return List.of();
+                    return NONE;
                 }
-                if (blocksHeight.test(state)) tops[column] = Math.max(tops[column], top - 1);
                 int material = materials.computeIfAbsent(state, key -> ShadowVolume.archivedTransportMaterial(key, insets));
-                for (int y = Math.max(minY, bottom); y < Math.min(maxY, top); y++) {
+                int emission = state.getLightEmission();
+                if (material == VoxelTransport.AIR && emission == 0) continue;
+                for (int y = bottom; y < top; y++) {
                     int section = (y >> 4) - first;
-                    cells[section][column + (y & 15) * 256] = material;
-                    solid[section] |= material != VoxelTransport.AIR;
-                    receivers[section] |= CoarseScene.receiver(material);
-                    int emission = state.getLightEmission();
+                    if (material != VoxelTransport.AIR) {
+                        if (cells[section] == null) cells[section] = new int[4096];
+                        cells[section][column + (y & 15) * 256] = material;
+                        receivers[section] |= CoarseScene.receiver(material);
+                    }
                     if (emission != 0) sources.get(section).add(TorchSources.from(state, (pos.x << 4) + x, y, (pos.z << 4) + z, emission));
                 }
             }
@@ -306,20 +422,27 @@ final class DhCoarseArchive {
                 while (seen[firstMissing] == stamp) firstMissing++;
                 trace(pos, "incomplete column x=" + x + " z=" + z + " has " + count + "/" + seen.length
                     + " positions, first missing y=" + (minY + firstMissing));
-                return List.of();
+                return NONE;
             }
         }
         var images = new ArrayList<CoarseScene.Image>(sections);
         for (int section = 0; section < sections; section++) {
-            if (!solid[section] && sources.get(section).isEmpty()) {
+            var list = sources.get(section);
+            if (cells[section] == null && list.isEmpty()) {
                 images.add(CoarseScene.airSection(first + section, tops));
-            } else {
-                var list = sources.get(section);
-                list.sort(Comparator.comparingInt(source -> (source.z() & 15) * 256 + (source.x() & 15) * 16 + (source.y() & 15)));
-                var transport = new ShadowVolume.TransportSection(cells[section], tops, List.copyOf(list));
-                images.add(new CoarseScene.Image(transport, receivers[section]));
+                continue;
             }
+            list.sort(Comparator.comparingInt(source -> (source.z() & 15) * 256 + (source.x() & 15) * 16 + (source.y() & 15)));
+            int[] own = cells[section] == null ? new int[4096] : cells[section];
+            boolean uniform = true;
+            for (int i = 1; uniform && i < 4096; i++) uniform = own[i] == own[0];
+            if (uniform) {
+                int[] shared = UNIFORM.get(own[0]);
+                if (shared != null) own = shared;
+                else if (UNIFORM.size() < 64) UNIFORM.put(own[0], own);
+            }
+            images.add(new CoarseScene.Image(new ShadowVolume.TransportSection(own, tops, List.copyOf(list)), receivers[section]));
         }
-        return List.copyOf(images);
+        return new Decoded(first, List.copyOf(images));
     }
 }

@@ -19,8 +19,9 @@ public final class CoarseTileDirectory {
     /** Rows of one directory block. The second block starts this far below the first. */
     public static final int BLOCK_ROWS = TILES / CoarseAtlas.WIDTH;
     /** Directory rows at the top of the key texture, two RGBA32I texels per tile.
-     * First block: first row and hash mask plus one (zero when absent). Second block, the table this one is fading in from:
-     * first row, hash mask plus one, fade start and fade length in milliseconds. */
+     * First block: first row, hash mask plus one (zero when absent), and the start and length in milliseconds of the
+     * fade in which the tile first replaced the mesh's own light (length zero: none). Second block, the table this
+     * one is fading in from: first row, hash mask plus one, fade start and fade length in milliseconds. */
     public static final int ROWS = 2 * BLOCK_ROWS;
 
     private final int[] entries = new int[ROWS * CoarseAtlas.WIDTH * 4];
@@ -62,8 +63,10 @@ public final class CoarseTileDirectory {
     public int usedRows() { return used.cardinality() - ROWS; }
     public int rows() { return rows; }
 
-    public void set(int tx, int ty, int tz, int row, int mask) {
-        write(index(tx, ty, tz), row, mask + 1, 0, 0);
+    /** @param appearMs length of the fade from the mesh's own light that began at {@code appearStartMs}, or zero */
+    public void set(int tx, int ty, int tz, int row, int mask, int appearStartMs, int appearMs) {
+        if (appearMs < 0) throw new IllegalArgumentException("fade length");
+        write(index(tx, ty, tz), row, mask + 1, appearStartMs, appearMs);
     }
     /** The table shown before, which the shader blends out over the fade. */
     public void prior(int tx, int ty, int tz, int row, int mask, int startMs, int durationMs) {
