@@ -2,17 +2,14 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
-import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
 import io.github.lkjsxc.sunsunlantern.core.OpenAirSections;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
-import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.far.DistantHorizonsSupport;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -66,10 +63,6 @@ final class CoarseScene {
                 receiverWidth() << 4, height << 4, receiverDepth() << 4);
         }
     }
-    record Stats(long captureNs, int capturedSections, int sharedSections, int knownSections,
-                 int receiverSections, int requestedSections, long geometryRevision, long sourceRevision,
-                 long revocationRevision) {}
-
     private ClientLevel world;
     private Bounds bounds;
     private Column[] columns;
@@ -80,33 +73,23 @@ final class CoarseScene {
         && Boolean.parseBoolean(System.getProperty("sunsunlantern.dhArchive", "true")) ? new DhCoarseArchive() : null;
     private final Map<Integer, int[]> uniformCells = new HashMap<>();
     private int[] order = new int[0];
-    private int scan, known, receivers;
+    private int scan, receivers;
     private Capture capture;
-    private long generation, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision, revision;
+    private long generation;
     private boolean changed;
-    private DirtyRegions revocations = DirtyRegions.empty();
     private Snapshot snapshot;
-    private Stats stats = new Stats(0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     Snapshot snapshot() { return snapshot; }
-    Stats stats() { return stats; }
-    boolean hasRevocations() { return !revocations.isEmpty(); }
-    DirtyRegions takeRevocations() {
-        var result = revocations; revocations = DirtyRegions.empty(); return result;
-    }
 
     void clear() {
         if (archive != null) archive.clear();
         world = null; bounds = null; columns = null; chunks = null; unloadedAt = null;
         dirty.clear(); uniformCells.clear(); capture = null; snapshot = null;
-        revocations = DirtyRegions.empty();
-        order = new int[0]; scan = known = receivers = 0;
-        generation++; geometryRevision++; sourceRevision++; revocationRevision++; revision++; changed = true;
+        order = new int[0]; scan = receivers = 0;
+        generation++; changed = true;
     }
 
-    Snapshot update(ClientLevel level, ShadowVolume near, BlockPos camera, int renderDistance,
-                    List<HeldLight> held, Snapshot... retained) {
-        long start = System.nanoTime();
+    Snapshot update(ClientLevel level, ShadowVolume near, BlockPos camera, int renderDistance) {
         if (world != level) { clear(); world = level; }
         // DH can draw receiver faces outside normal render distance. Reuse the
         // resident margin for them as well as for rays, with no extra chunk loads.
@@ -128,9 +111,8 @@ final class CoarseScene {
                 chunks[i] = chunk;
             }
         }
-        int copied = 0, shared = 0;
-        // Mandatory metadata checks cannot starve capture progress. Stats include
-        // both costs, and block copying yields every 64 voxels.
+        // Mandatory metadata checks cannot starve capture progress, and block
+        // copying yields every 64 voxels.
         long deadline = System.nanoTime() + CAPTURE_NS;
         if (readArchive) {
             if (archive.request(level, bounds, camera.getY())) discardArchivedOutside(archive.window());
@@ -147,16 +129,15 @@ final class CoarseScene {
                     // archive can supply a native result from a later DH edit.
                     if (prior != null && !prior.archived && (section == null || unloadedAt[column] == 0
                         || distant.editTime() - unloadedAt[column] <= 0)) continue;
-                    set(column, sy, section == null ? null : new Image(section.data, section.receivers, true), retained);
-                    copied++;
+                    set(column, sy, section == null ? null : new Image(section.data, section.receivers, true));
                 }
             }
         }
         while (System.nanoTime() < deadline) {
             if (capture != null) {
                 if (!capture.advance(level, deadline)) break;
-                set(capture.column, capture.sy, capture.finish(uniformCells), retained);
-                capture = null; copied++;
+                set(capture.column, capture.sy, capture.finish(uniformCells));
+                capture = null;
                 continue;
             }
             int slot = nextDirty();
@@ -170,8 +151,7 @@ final class CoarseScene {
             if (borrowed != null) {
                 boolean hasReceiver = false;
                 for (int cell : borrowed.cells()) if (receiver(cell)) { hasReceiver = true; break; }
-                set(column, sy, new Image(borrowed, hasReceiver), retained);
-                shared++;
+                set(column, sy, new Image(borrowed, hasReceiver));
                 continue;
             }
             int[] tops = columns[column].tops;
@@ -180,35 +160,15 @@ final class CoarseScene {
                 columns[column] = new Column(columns[column].images, tops);
             }
             var section = chunk.getSection(sy - level.getMinSectionY());
-            if (section.hasOnlyAir()) {
-                set(column, sy, airSection(sy, tops), retained);
-                copied++;
-            } else capture = new Capture(column, sx, sy, sz, section, tops);
+            if (section.hasOnlyAir()) set(column, sy, airSection(sy, tops));
+            else capture = new Capture(column, sx, sy, sz, section, tops);
         }
-        publish();
-        List<HeldLight> validHeld = held;
-        if (!held.isEmpty()) {
-            var valid = new ArrayList<HeldLight>(held.size());
-            for (var light : held) if (snapshot.cell((int) Math.floor(light.x()), (int) Math.floor(light.y()),
-                (int) Math.floor(light.z())) == VoxelTransport.AIR) valid.add(light);
-            validHeld = List.copyOf(valid);
-        }
-        if (!snapshot.held.equals(validHeld)) {
-            sourceRevision++;
-            snapshot = new Snapshot(this, generation, ++revision, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision,
-                bounds, snapshot.columns, List.copyOf(validHeld), known, receivers,
-                snapshot.nearby != null ? snapshot.nearby : snapshot.prepared == null ? null : snapshot.prepared.nearby);
-        }
-        stats = new Stats(System.nanoTime() - start, copied, shared, known, receivers, bounds.sections(),
-            geometryRevision, sourceRevision, revocationRevision);
-        return snapshot;
+        return publish();
     }
 
     Snapshot publish() {
         if (snapshot == null || changed) {
-            var oldHeld = snapshot == null ? List.<HeldLight>of() : snapshot.held;
-            snapshot = new Snapshot(this, generation, ++revision, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision,
-                bounds, columns.clone(), oldHeld, known, receivers, null);
+            snapshot = new Snapshot(this, generation, bounds, columns.clone(), receivers, null);
             changed = false;
         }
         return snapshot;
@@ -253,12 +213,7 @@ final class CoarseScene {
     void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
         if (level != world || bounds == null) return;
         int column = column(pos.getX() >> 4, pos.getZ() >> 4);
-        if (column < 0) {
-            if (edit.geometry()) revocations.voxel(pos.getX(), pos.getY(), pos.getZ());
-            if (edit.removedSource()) revocations.sourceVoxel(pos.getX(), pos.getY(), pos.getZ());
-            if (edit.height()) revocations.blockColumn(pos.getX(), pos.getZ());
-            return;
-        }
+        if (column < 0) return;
         var chunk = level.getChunkSource().getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, false);
         if (chunk == null) { invalidateColumn(column); return; }
         int top = edit.height() ? chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, pos.getX() & 15, pos.getZ() & 15) : 0;
@@ -271,22 +226,12 @@ final class CoarseScene {
         int column = column(pos.getX() >> 4, pos.getZ() >> 4);
         if (column < 0) return;
         int editedY = pos.getY() >> 4;
-        var editedVoxel = DirtyRegions.empty();
-        if (edit.geometry()) editedVoxel.voxel(pos.getX(), pos.getY(), pos.getZ());
-        if (edit.removedSource()) editedVoxel.sourceVoxel(pos.getX(), pos.getY(), pos.getZ());
-        // An older atlas can still have read this block after its capture
-        // shifted out of the local sampled sections.
-        revocations.addAll(editedVoxel);
         if (capture != null && capture.column == column && (edit.height() || capture.sy == editedY)) {
             dirty.set(index(column, capture.sy)); capture = null; scan = 0;
         }
         int at = (pos.getX() & 15) + 16 * (pos.getZ() & 15);
         int cellIndex = at + 256 * (pos.getY() & 15);
         int[] updatedTops = columns[column].tops;
-        int editedLayer = editedY - bounds.y;
-        if (edit.height() && updatedTops == null
-            && (editedLayer < 0 || editedLayer >= bounds.height || columns[column].images[editedLayer] == null))
-            revocations.blockColumn(pos.getX(), pos.getZ());
         if (edit.height() && updatedTops != null) {
             updatedTops = updatedTops.clone(); updatedTops[at] = top;
             columns[column] = new Column(columns[column].images, updatedTops); changed = true;
@@ -314,21 +259,17 @@ final class CoarseScene {
                     if (!nextSources.equals(sources)) sources = List.copyOf(nextSources);
                 }
             }
-            var changes = DirtyRegions.empty();
-            if (sy == editedY) changes.addAll(editedVoxel);
             if (edit.height()) {
+                // Only a top that moves through this section changes its open sky.
                 int floor = (sy << 4) - 1;
-                int oldTop = Math.clamp(tops[at], floor, floor + 16), newTop = Math.clamp(top, floor, floor + 16);
-                if (oldTop != newTop) {
-                    for (int y = Math.min(oldTop, newTop) + 1; y <= Math.max(oldTop, newTop); y++)
-                        changes.skyVoxel(pos.getX(), y, pos.getZ());
+                if (Math.clamp(tops[at], floor, floor + 16) != Math.clamp(top, floor, floor + 16)) {
                     tops = updatedTops == null ? tops.clone() : updatedTops;
                     tops[at] = top;
                 }
             }
             if (cells != previous.cells() || tops != previous.tops() || sources != previous.sources()) {
                 set(column, sy, new Image(new ShadowVolume.TransportSection(cells, tops, sources),
-                    image.receivers || receiver(edit.after())), changes);
+                    image.receivers || receiver(edit.after())));
             }
         }
     }
@@ -370,14 +311,11 @@ final class CoarseScene {
             } else nextColumns[i] = new Column(new Image[next.height], null);
         }
         bounds = next; columns = nextColumns; chunks = nextChunks; unloadedAt = nextUnloadedAt; capture = null;
-        known = receivers = 0;
+        receivers = 0;
         for (int i = 0; i < columns.length; i++) for (int y = 0; y < bounds.height; y++) {
             var image = columns[i].images[y];
             if (image == null || image.data == REVOKED_IMAGE.data) dirty.set(i + columns.length * y);
-            if (image != null) {
-                known++;
-                if (image.receivers && receiverColumn(i)) receivers++;
-            }
+            if (image != null && image.receivers && receiverColumn(i)) receivers++;
         }
         // Counting sort avoids boxing section coordinates on each chunk crossing.
         int max = Math.max(bounds.width, Math.max(Math.abs(cameraY - bounds.y),
@@ -388,7 +326,7 @@ final class CoarseScene {
         for (int i = 0; i < counts.length; i++) { int n = counts[i]; counts[i] = sum; sum += n; }
         order = new int[bounds.sections()];
         for (int i = 0; i < order.length; i++) order[counts[distance(i, cameraY)]++] = i;
-        scan = 0; geometryRevision++; receiverMaskRevision++; revision++; changed = true;
+        scan = 0; changed = true;
     }
     private int distance(int slot, int cameraY) {
         int x = slot % bounds.width, z = slot / bounds.width % bounds.depth;
@@ -414,15 +352,12 @@ final class CoarseScene {
         return bounds.receiverColumn(bounds.x + column % bounds.width, bounds.z + column / bounds.width);
     }
     void discardArchivedOutside(DhCoarseArchive.Window window) {
-        // The active receiver mask will drop evicted sections. Their absence
-        // from a moved read window is not evidence that any blocks changed.
-        var edits = window == null ? null : DirtyRegions.empty();
         for (int column = 0; column < columns.length; column++) {
             int x = bounds.x + column % bounds.width, z = bounds.z + column / bounds.width;
             for (int sy = bounds.y; sy < bounds.y + bounds.height; sy++) {
                 var image = columns[column].images[sy - bounds.y];
                 if (image != null && image.archived && (window == null || !window.covers(x, sy, z)))
-                    set(column, sy, null, edits);
+                    set(column, sy, null);
             }
         }
     }
@@ -435,89 +370,22 @@ final class CoarseScene {
         if (columns[column].tops != null) { columns[column] = new Column(columns[column].images, null); changed = true; }
         scan = 0;
     }
-    void set(int column, int sy, Image next, Snapshot... retained) {
-        set(column, sy, next, null, retained);
-    }
-
-    private void set(int column, int sy, Image next, DirtyRegions precise, Snapshot... retained) {
+    void set(int column, int sy, Image next) {
         int y = sy - bounds.y;
         Image before = columns[column].images[y];
         if (before == next) return;
         if (before != null && next != null) {
-            var data = reuseGeometry(sy, next, before);
-            next = new Image(data, next.receivers, next.archived);
-            if (data == before.data && next.receivers == before.receivers) {
-                if (before.archived != next.archived) {
-                    var images = columns[column].images.clone(); images[y] = next;
-                    columns[column] = new Column(images, columns[column].tops);
-                    if (receiverColumn(column)) receiverMaskRevision++;
-                    changed = true;
-                }
-                return;
-            }
+            // Unchanged content keeps its identity: tiles compare sections by it.
+            next = new Image(reuseGeometry(sy, next, before), next.receivers, next.archived);
+            if (next.data == before.data && next.receivers == before.receivers && before.archived == next.archived) return;
         }
-        boolean visible = receiverColumn(column);
-        if (before != null) { known--; if (before.receivers && visible) receivers--; }
-        if (next != null) { known++; if (next.receivers && visible) receivers++; }
-        boolean geometry = before == null || next == null || before.data.cells() != next.data.cells()
-            || before.data.tops() != next.data.tops();
-        boolean sources = before == null ? next != null && !next.data.sources().isEmpty()
-            : next == null ? !before.data.sources().isEmpty() : !before.data.sources().equals(next.data.sources());
-        noteRevocation(bounds.x + column % bounds.width, sy, bounds.z + column / bounds.width,
-            before, next, precise, retained);
+        if (receiverColumn(column)) {
+            if (before != null && before.receivers) receivers--;
+            if (next != null && next.receivers) receivers++;
+        }
         var images = columns[column].images.clone(); images[y] = next;
         columns[column] = new Column(images, columns[column].tops);
-        if (geometry) geometryRevision++;
-        if (sources) sourceRevision++;
-        if (visible && (((before == null) != (next == null))
-            || (before != null && before.archived) || (next != null && next.archived))) receiverMaskRevision++;
-        revision++; changed = true;
-    }
-
-    private void noteRevocation(int sx, int sy, int sz, Image before, Image next,
-                                DirtyRegions precise, Snapshot[] retained) {
-        boolean revoked = false;
-        if (precise != null) {
-            if (before != null && !precise.isEmpty()) {
-                revocations.addAll(precise);
-                revoked = true;
-            }
-        } else if (before != null) {
-            revoked = revokeSectionChange(sx, sy, sz, before, next);
-        } else if (next != null) {
-            // Discovery extends the next solve without retiring the pinned one.
-            // A recenter can drop local capture while an older solve still knows
-            // this coordinate, so compare its evidence when the section returns.
-            for (var snapshot : retained) {
-                if (snapshot == null) continue;
-                var prior = snapshot.section(sx, sy, sz);
-                if (prior == null || prior.data == REVOKED_IMAGE.data) continue;
-                var compared = new Image(reuseGeometry(sy, next, prior), next.receivers, next.archived);
-                revoked |= revokeSectionChange(sx, sy, sz, prior, compared);
-                if (compared.data.tops() != prior.data.tops()) break;
-            }
-        }
-        if (revoked) revocationRevision++;
-    }
-
-    private boolean revokeSectionChange(int sx, int sy, int sz, Image before, Image next) {
-        if (next != null && before.receivers == next.receivers) {
-            if (before.data == next.data) return false;
-            if ((before.archived || next.archived) && sameTransportGeometry(before.data, next.data)) {
-                // The archive supplies whole sections even for source-only edits.
-                // Remove the captured emitters while retaining the old sky and terrain light.
-                boolean removed = false;
-                for (var source : before.data.sources()) {
-                    if (next.data.sources().contains(source)) continue;
-                    revocations.sourceVoxel(source.x(), source.y(), source.z());
-                    removed = true;
-                }
-                return removed;
-            }
-        }
-        revocations.section(sx, sy, sz);
-        if (next == null || before.data.tops() != next.data.tops()) revocations.column(sx, sz);
-        return true;
+        changed = true;
     }
 
     private static boolean sameTransportGeometry(ShadowVolume.TransportSection first, ShadowVolume.TransportSection second) {
@@ -585,23 +453,16 @@ final class CoarseScene {
 
     static final class Snapshot implements CoarseField.RegionalScene {
         private final CoarseScene owner;
-        private final long generation, revision, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision;
+        private final long generation;
         private final Bounds sectionBounds;
         private final Column[] columns;
-        private final List<HeldLight> held;
-        private final int known, receivers;
+        private final int receivers;
         private final Map<Integer, List<Emitter>> nearby;
         private volatile List<CoarseField.Bounds> regions;
-        private volatile Snapshot prepared;
-        private volatile long measuredBytes = -1;
-        private Snapshot(CoarseScene owner, long generation, long revision, long geometryRevision, long sourceRevision,
-                         long revocationRevision, long receiverMaskRevision, Bounds bounds, Column[] columns, List<HeldLight> held,
-                         int known, int receivers, Map<Integer, List<Emitter>> nearby) {
-            this.owner = owner; this.generation = generation; this.revision = revision;
-            this.geometryRevision = geometryRevision; this.sourceRevision = sourceRevision;
-            this.revocationRevision = revocationRevision; this.receiverMaskRevision = receiverMaskRevision;
-            this.sectionBounds = bounds;
-            this.columns = columns; this.held = held; this.known = known; this.receivers = receivers; this.nearby = nearby;
+        private Snapshot(CoarseScene owner, long generation, Bounds bounds, Column[] columns, int receivers,
+                         Map<Integer, List<Emitter>> nearby) {
+            this.owner = owner; this.generation = generation; this.sectionBounds = bounds;
+            this.columns = columns; this.receivers = receivers; this.nearby = nearby;
         }
         CoarseField.Bounds bounds() { return sectionBounds.blocks(); }
         int sectionX() { return sectionBounds.x + sectionBounds.support; }
@@ -610,30 +471,7 @@ final class CoarseScene {
         int sectionWidth() { return sectionBounds.receiverWidth(); }
         int sectionHeight() { return sectionBounds.height; }
         int sectionDepth() { return sectionBounds.receiverDepth(); }
-        long revision() { return revision; }
-        long geometryRevision() { return geometryRevision; }
-        long sourceRevision() { return sourceRevision; }
-        long revocationRevision() { return revocationRevision; }
-        int knownSections() { return known; }
         int receiverSections() { return receivers; }
-        boolean sameGeometry(Snapshot other) {
-            return other != null && owner == other.owner && generation == other.generation
-                && geometryRevision == other.geometryRevision;
-        }
-        boolean sameReceiverMask(Snapshot other) {
-            return other != null && owner == other.owner && generation == other.generation
-                && receiverMaskRevision == other.receiverMaskRevision;
-        }
-
-        boolean losesRetainedReceivers(Snapshot retained, Snapshot replacement) {
-            if (sectionBounds.archiveMargin == 0 || sameReceiverMask(replacement)
-                || retained.revocationRevision != revocationRevision) return false;
-            for (var region : retained.receiverRegions()) {
-                int x = region.x() >> 4, y = region.y() >> 4, z = region.z() >> 4;
-                if (hasReceivers(x, y, z) && !replacement.hasReceivers(x, y, z)) return true;
-            }
-            return false;
-        }
 
         private boolean hasReceivers(int x, int y, int z) {
             if (!sectionBounds.receiverColumn(x, z)) return false;
@@ -641,20 +479,10 @@ final class CoarseScene {
             return image != null && image.receivers;
         }
 
-        Snapshot prepare() {
-            if (nearby != null) return this;
-            if (prepared != null) return prepared;
-            var b = sectionBounds;
-            var result = prepare(b.x, b.y, b.z, b.x + b.width - 1, b.y + b.height - 1, b.z + b.depth - 1);
-            prepared = result;
-            return result;
-        }
-
-        /** As {@link #prepare()}, for a solve whose receivers lie in an inclusive range of
+        /** Binds emitters for a solve whose receivers lie in an inclusive range of
          * sections. A tile reads the lights around it, not those of the whole domain. */
         Snapshot prepare(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
             if (nearby != null) return this;
-            if (prepared != null) return prepared;
             Bounds bounds = sectionBounds;
             int x0 = Math.max(0, minX - bounds.x), y0 = Math.max(0, minY - bounds.y), z0 = Math.max(0, minZ - bounds.z);
             int x1 = Math.min(bounds.width - 1, maxX - bounds.x), y1 = Math.min(bounds.height - 1, maxY - bounds.y);
@@ -677,8 +505,7 @@ final class CoarseScene {
             }
             var frozen = new HashMap<Integer, List<Emitter>>();
             lists.forEach((key, value) -> frozen.put(key, List.copyOf(value)));
-            var result = new Snapshot(owner, generation, revision, geometryRevision, sourceRevision, revocationRevision, receiverMaskRevision,
-                bounds, columns, held, known, receivers, Map.copyOf(frozen));
+            var result = new Snapshot(owner, generation, bounds, columns, receivers, Map.copyOf(frozen));
             result.regions = regions;
             return result;
         }
@@ -708,29 +535,6 @@ final class CoarseScene {
             for (int sz = minZ; sz <= maxZ; sz++) for (int sx = minX; sx <= maxX; sx++)
                 for (int sy = minY; sy <= maxY; sy++) if (hasReceivers(sx, sy, sz)) return true;
             return false;
-        }
-        boolean knownSection(int sx, int sy, int sz) {
-            return sectionBounds.receiverColumn(sx, sz) && section(sx, sy, sz) != null;
-        }
-
-        void writeKnown(byte[] target, Snapshot current, Snapshot previous) {
-            var b = sectionBounds;
-            int width = b.receiverWidth(), depth = b.receiverDepth();
-            if (target.length != width * b.height * depth) throw new IllegalArgumentException("wrong section mask size");
-            for (int y = 0; y < b.height; y++) for (int z = 0; z < depth; z++) for (int x = 0; x < width; x++) {
-                int column = x + b.support + b.width * (z + b.support);
-                var image = columns[column].images[y];
-                int sx = b.x + b.support + x, sy = b.y + y, sz = b.z + b.support + z;
-                // Keep the mesh lighting until an atlas has solved this archive geometry.
-                boolean covered = image != null && (!image.archived || containsGeometry(current, sx, sy, sz, image)
-                    || containsGeometry(previous, sx, sy, sz, image));
-                target[x + width * (z + depth * y)] = (byte) (covered ? 1 : 0);
-            }
-        }
-        private static boolean containsGeometry(Snapshot snapshot, int sx, int sy, int sz, Image image) {
-            if (snapshot == null) return false;
-            var captured = snapshot.section(sx, sy, sz);
-            return captured != null && captured.receivers == image.receivers && sameTransportGeometry(captured.data, image.data);
         }
         @Override public List<CoarseField.Bounds> receiverRegions() {
             var result = regions;
@@ -776,8 +580,6 @@ final class CoarseScene {
             }
             return 0;
         }
-        @Override public List<HeldLight> heldLights() { return held; }
-
         @Override public List<Emitter> emitters(int x, int y, int z) {
             if (nearby == null) throw new IllegalStateException("prepare coarse snapshot before solving");
             var b = sectionBounds;
@@ -802,28 +604,6 @@ final class CoarseScene {
                         source.x(), source.y(), source.z()));
                 }
             }
-        }
-        /** Referenced bytes; deduplicates shared air, uniform voxels and heights.
-         * Call outside frame/worker timing intervals. Shared near data is included. */
-        long measuredBytes() {
-            return measuredBytes >= 0 ? measuredBytes : prepared == null ? -1 : prepared.measuredBytes;
-        }
-        long bufferBytes() {
-            if (measuredBytes >= 0) return measuredBytes;
-            var arrays = new IdentityHashMap<int[], Boolean>();
-            long bytes = 8L * columns.length;
-            for (var column : columns) {
-                bytes += 8L * column.images.length;
-                if (column.tops != null) arrays.put(column.tops, Boolean.TRUE);
-                for (var image : column.images) if (image != null) {
-                    arrays.put(image.data.cells(), Boolean.TRUE); arrays.put(image.data.tops(), Boolean.TRUE);
-                    bytes += 64L + 64L * image.data.sources().size();
-                }
-            }
-            for (var array : arrays.keySet()) bytes += 4L * array.length;
-            if (nearby != null) for (var list : nearby.values()) bytes += 32L + 8L * list.size();
-            measuredBytes = bytes;
-            return bytes;
         }
     }
 }

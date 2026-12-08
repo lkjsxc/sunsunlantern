@@ -359,7 +359,7 @@ public final class GiTerrain extends RenderPipeline {
         }
         long now = System.nanoTime();
         history.frame(now);
-        var lightingKey = CoarseTerrain.admit(level, volume, camera.blockPos, held, nextQuality, nextSun,
+        var lightingKey = CoarseTerrain.admit(level, volume, camera.blockPos, nextQuality, nextSun,
             celestialKey.timeBin(), celestialKey.rainBin(), celestialKey.thunderBin(), history.displayClock());
         if (CoarseTerrain.unavailable()) return;
         nextSun = lightingKey.sun();
@@ -630,8 +630,7 @@ public final class GiTerrain extends RenderPipeline {
                 trace.weights[g] = history.sunWeight(g);
             }
         }
-        CoarseTerrain.prepare(level, camera.pos, issuedSun, issuedCelestial, quality,
-            history.displayClock());
+        CoarseTerrain.prepare(level, camera.pos, issuedSun, quality, history.displayClock());
         prepared = CoarseTerrain.ready();
     }
 

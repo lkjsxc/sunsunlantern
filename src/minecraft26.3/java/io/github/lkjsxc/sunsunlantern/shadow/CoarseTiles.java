@@ -10,10 +10,8 @@ import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.CoarseTileDirectory;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
-import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
 import io.github.lkjsxc.sunsunlantern.core.GiCelestialAdmission.Source;
 import io.github.lkjsxc.sunsunlantern.core.GiDisplayHistory;
-import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -29,12 +27,14 @@ import java.util.function.LongFunction;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * The far field as world-anchored tiles. A whole-domain solve starts again
- * whenever its bounds move or a section is captured, so on the move it never
- * finishes. A tile is solved alone, nearest first, and stays until something
- * its own rays read has changed: crossing a chunk border disturbs only the
- * tiles at the edge of the captured domain. A tile that keeps its ray links
- * follows the Sun for about a twentieth of the cost of a fresh solve.
+ * The far field as world-anchored tiles. A tile is solved alone, nearest
+ * first, and stays until something its own rays read has changed: crossing a
+ * chunk border disturbs only the tiles at the edge of the captured domain, and
+ * an edit only the tiles whose rays reach it. Until its new table is whole on
+ * the GPU a tile shows the last one, so a change arrives as a short fade and
+ * nothing goes dark or falls back to mesh light while it waits. A tile that
+ * keeps its ray links follows the Sun for about a twentieth of the cost of a
+ * fresh solve.
  *
  * <p>The tiles around the camera lead a Sun change. They solve for the proposed
  * Sun while the old one is still shown and keep the new table staged beside the
@@ -48,7 +48,8 @@ final class CoarseTiles {
     // its bounce but are not published. An 18-block gather ray reads LINK sections
     // past the solve; the 56-block Sun ray reads SUN sideways and up.
     static final int COLLAR = 1, LINK = 2, SUN = 4;
-    private static final int UPLOAD_ROWS = 8, CHECKS = 6;
+    static final int UPLOAD_ROWS = 8;
+    private static final int CHECKS = 6;
     private static final long SLICE_NS = 500_000;
     /** Tiles this many tiles from the camera's lead a Sun change. */
     private static final int LEAD = 1;
@@ -109,30 +110,17 @@ final class CoarseTiles {
 
     record Result(CoarseField field, CoarseAtlas atlas, long workerNs, boolean relit) {}
 
-    /** Held lights stay with the near field: their reach ends inside it, and a
-     * moving hand would restart every nearby tile on each frame. */
-    private record WithoutHeld(CoarseScene.Snapshot scene) implements CoarseField.RegionalScene {
-        @Override public List<CoarseField.Bounds> receiverRegions() { return scene.receiverRegions(); }
-        @Override public int cell(int x, int y, int z) { return scene.cell(x, y, z); }
-        @Override public boolean openSky(int x, int y, int z) { return scene.openSky(x, y, z); }
-        @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
-            return scene.openSkyEdge(x, y, z, nextX, nextZ);
-        }
-        @Override public List<VoxelTransport.Emitter> emitters(int x, int y, int z) { return scene.emitters(x, y, z); }
-        @Override public int emission(int x, int y, int z) { return scene.emission(x, y, z); }
-    }
-
     static final class Job {
         final Key key;
         final Plan plan;
         final CoarseScene.Snapshot scene;
-        final long generation, edits;
+        final long generation;
         final CompletableFuture<Result> result = new CompletableFuture<>();
         // The tile that asked. One that left the domain and came back is another tile.
         Tile tile;
 
-        Job(Key key, Plan plan, CoarseScene.Snapshot scene, long generation, long edits) {
-            this.key = key; this.plan = plan; this.scene = scene; this.generation = generation; this.edits = edits;
+        Job(Key key, Plan plan, CoarseScene.Snapshot scene, long generation) {
+            this.key = key; this.plan = plan; this.scene = scene; this.generation = generation;
         }
 
         /** A prior field is passed only when nothing its links read has changed. */
@@ -142,8 +130,9 @@ final class CoarseTiles {
                 try {
                     long start = System.nanoTime();
                     Box solve = plan.solve;
-                    var prepared = new WithoutHeld(scene.prepare(solve.minX, solve.minY, solve.minZ,
-                        solve.maxX, solve.maxY, solve.maxZ));
+                    // Held lights stay with the near field: their reach ends inside it, and a
+                    // moving hand would restart every nearby tile on each frame.
+                    var prepared = scene.prepare(solve.minX, solve.minY, solve.minZ, solve.maxX, solve.maxY, solve.maxZ);
                     CoarseField field = prior;
                     if (field != null) field.restart(prepared, sun);
                     // Tiles revalidate by section identity, so the field records no dependency evidence.
@@ -183,10 +172,7 @@ final class CoarseTiles {
         int priorRow = -1, priorRows;
         double priorEnd;
         int stagedRow = -1, stagedRows, stagedFaces, stagedMask;
-        long stagedGeneration, stagedEdits;
-        // Edits in reach since the world was entered. A table solved before the
-        // latest one cannot stand in for a face that edit revoked.
-        long edits;
+        long stagedGeneration;
 
         Tile(Key key) { this.key = key; }
 
@@ -232,7 +218,7 @@ final class CoarseTiles {
      * @param shown the Sun the near field displays
      * @param leading the proposed or admitted Sun the near field will display next, or {@code shown}
      * @param releases the near field's accepted release of a generation, if any
-     * @return whether this frame's atlas upload budget was spent here
+     * @return false once the tile textures cannot be made or written
      */
     boolean update(CoarseScene capture, CoarseScene.Snapshot captured, Vec3 eye, Source shown, Source leading,
                    LongFunction<GiDisplayHistory.Release> releases, double clock,
@@ -243,18 +229,17 @@ final class CoarseTiles {
             resources(renderDistance, staging);
             if (Double.isNaN(clockBase)) clockBase = clock;
             reorder(captured, eye);
-            boolean uploaded = false;
             if (pending != null && pending.result.isDone()) accept(now);
-            if (uploading != null) { uploaded = true; upload(staging, now); }
+            if (uploading != null) upload(staging, now);
             show(shown, leading, releases, clock, now);
             for (int row = directory.takeDirtyRow(); row >= 0; row = directory.takeDirtyRow()) {
                 staging.clear(); directory.row(staging, row);
                 TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), keys, staging, 0, row, CoarseAtlas.WIDTH, 1);
             }
             if (pending == null && uploading == null) schedule(capture, captured, shown, leading, now);
-            return uploaded;
+            return true;
         } catch (RuntimeException failure) {
-            LanternClient.LOGGER.error("Tile diffuse transport failed; the whole-domain field continues alone", failure);
+            LanternClient.LOGGER.error("Tile diffuse transport failed; using native renderer routing", failure);
             close(); failed = true;
             return false;
         }
@@ -354,7 +339,7 @@ final class CoarseTiles {
         Job job = uploading.job;
         if (tile.stagedRow >= 0) directory.free(tile.stagedRow, tile.stagedRows);
         tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
-        tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation; tile.stagedEdits = job.edits;
+        tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation;
         settle(tile, job);
         if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={}",
             now, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
@@ -406,7 +391,7 @@ final class CoarseTiles {
             tile.row = tile.stagedRow; tile.rows = tile.stagedRows; tile.faces = tile.stagedFaces;
             tile.mask = tile.stagedMask;
             tile.stagedRow = -1;
-            directory.set(key.x, key.y, key.z, tile.row, tile.mask, tile.stagedEdits == tile.edits);
+            directory.set(key.x, key.y, key.z, tile.row, tile.mask);
             if (TIMING) LanternClient.LOGGER.info("GI tile show ns={} tile={} generation={} clock={} start={} duration={} fades={}",
                 now, key, generation, clock, start, duration, tile.priorRow >= 0);
         }
@@ -503,7 +488,7 @@ final class CoarseTiles {
             tile.field = null; tile.fieldBytes = 0;
             if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} tile={} need={} generation={} solve={}",
                 now, key, need, generation, plan.solve);
-            pending = new Job(key, plan, captured, generation, tile.edits);
+            pending = new Job(key, plan, captured, generation);
             pending.tile = tile;
             pending.submit(WORKER, prior, target.sun(), quality);
             return;
@@ -527,19 +512,6 @@ final class CoarseTiles {
             return dx * dx + dy * dy + dz * dz;
         }));
         return keys;
-    }
-
-    /** A table solved before an edit in its reach may not stand in for a face that edit revoked. */
-    void revoke(DirtyRegions dirty) {
-        if (directory == null) return;
-        for (Tile tile : tiles.values()) {
-            Box reach = tile.solved != null ? tile.solved.sun
-                : pending != null && pending.key.equals(tile.key) ? pending.plan.sun : null;
-            if (reach == null || !dirty.touches(reach.minX, reach.minY, reach.minZ, reach.maxX, reach.maxY, reach.maxZ))
-                continue;
-            tile.edits++;
-            directory.stale(tile.key.x, tile.key.y, tile.key.z);
-        }
     }
 
     /** Forget every tile and keep the textures: the directory is cleared before the next draw. */

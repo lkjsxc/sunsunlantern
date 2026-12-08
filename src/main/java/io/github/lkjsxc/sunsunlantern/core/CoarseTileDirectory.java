@@ -19,8 +19,7 @@ public final class CoarseTileDirectory {
     /** Rows of one directory block. The second block starts this far below the first. */
     public static final int BLOCK_ROWS = TILES / CoarseAtlas.WIDTH;
     /** Directory rows at the top of the key texture, two RGBA32I texels per tile.
-     * First block: first row, hash mask plus one (zero when absent), solved after
-     * every edit in reach. Second block, the table this one is fading in from:
+     * First block: first row and hash mask plus one (zero when absent). Second block, the table this one is fading in from:
      * first row, hash mask plus one, fade start and fade length in milliseconds. */
     public static final int ROWS = 2 * BLOCK_ROWS;
 
@@ -63,8 +62,8 @@ public final class CoarseTileDirectory {
     public int usedRows() { return used.cardinality() - ROWS; }
     public int rows() { return rows; }
 
-    public void set(int tx, int ty, int tz, int row, int mask, boolean fresh) {
-        write(index(tx, ty, tz), row, mask + 1, fresh ? 1 : 0, 0);
+    public void set(int tx, int ty, int tz, int row, int mask) {
+        write(index(tx, ty, tz), row, mask + 1, 0, 0);
     }
     /** The table shown before, which the shader blends out over the fade. */
     public void prior(int tx, int ty, int tz, int row, int mask, int startMs, int durationMs) {
@@ -77,14 +76,8 @@ public final class CoarseTileDirectory {
         write(index(tx, ty, tz), 0, 0, 0, 0);
         clearPrior(tx, ty, tz);
     }
-    /** An edit in reach: this table may no longer stand in for a face another table revoked. */
-    public void stale(int tx, int ty, int tz) {
-        int at = index(tx, ty, tz) * 4;
-        if (entries[at + 1] != 0) write(index(tx, ty, tz), entries[at], entries[at + 1], 0, 0);
-    }
     public int row(int tx, int ty, int tz) { return entries[index(tx, ty, tz) * 4]; }
     public int mask(int tx, int ty, int tz) { return entries[index(tx, ty, tz) * 4 + 1] - 1; }
-    public boolean fresh(int tx, int ty, int tz) { return entries[index(tx, ty, tz) * 4 + 2] != 0; }
 
     private void write(int index, int row, int maskPlusOne, int third, int fourth) {
         int at = index * 4;
