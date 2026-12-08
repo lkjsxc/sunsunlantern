@@ -36,6 +36,8 @@ public final class CoarseTerrain {
     private static final CoarseScene CAPTURE = new CoarseScene();
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final int UPLOAD_ROWS = 8;
+    /** Blocks over which Distant Horizons terrain gives up the tiles' light for its own before the tiles end. */
+    private static final int REACH_FADE = 32;
     private static ClientLevel world;
     private static double displayClock;
     private static final GiCelestialAdmission SOURCES = new GiCelestialAdmission();
@@ -155,7 +157,7 @@ public final class CoarseTerrain {
             // the mesh fallback takes the near owner's quantized key.
             CelestialUniforms.primary(bytes, viewSun, ViewCelestial.gain());
             bytes.putFloat(ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0);
-            bytes.putFloat(0).putFloat(0).putFloat(0);
+            bytes.putFloat(captured.archiveReach()).putFloat(REACH_FADE).putFloat(0);
             bytes.flip();
             frame = device.createCommandEncoder().transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);

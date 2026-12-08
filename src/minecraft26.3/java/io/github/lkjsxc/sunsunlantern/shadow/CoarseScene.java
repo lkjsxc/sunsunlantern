@@ -60,6 +60,8 @@ final class CoarseScene {
         int receiverZ() { return tiled() ? Math.floorDiv(z + TILE - 1, TILE) * TILE : z + support; }
         int receiverWidth() { return (tiled() ? Math.floorDiv(x + width, TILE) * TILE : x + width - support) - receiverX(); }
         int receiverDepth() { return (tiled() ? Math.floorDiv(z + depth, TILE) * TILE : z + depth - support) - receiverZ(); }
+        /** Blocks along x or z that receivers reach from the camera, wherever it stands in its chunk and tile. */
+        int reach() { return (width - 1) / 2 - (tiled() ? TILE - 1 : support) << 4; }
         boolean receiverColumn(int sx, int sz) {
             int rx = receiverX(), rz = receiverZ();
             return sx >= rx && sx < rx + receiverWidth() && sz >= rz && sz < rz + receiverDepth();
@@ -596,6 +598,8 @@ final class CoarseScene {
         int sectionHeight() { return sectionBounds.height; }
         int sectionDepth() { return sectionBounds.receiverDepth(); }
         int receiverSections() { return receivers; }
+        /** With sections read from Distant Horizons, the blocks from the camera its terrain finds tiles for; else zero. */
+        int archiveReach() { return sectionBounds.archiveMargin > 0 ? sectionBounds.reach() : 0; }
 
         private boolean hasReceivers(int x, int y, int z) {
             if (!sectionBounds.receiverColumn(x, z)) return false;

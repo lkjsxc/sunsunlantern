@@ -28,7 +28,7 @@ final class CoarseTileDirectoryTest {
         for (int row = 0; row < CoarseTileDirectory.ROWS; row++) assertEquals(row, directory.takeDirtyRow());
         assertEquals(-1, directory.takeDirtyRow());
 
-        directory.set(-1, 2, 5, 40, 1023);
+        directory.set(-1, 2, 5, 40, 1023, 700, 1000);
         int index = CoarseTileDirectory.index(-1, 2, 5);
         assertEquals(31 + 32 * (5 + 32 * 2), index);
         assertEquals(index / CoarseAtlas.WIDTH, directory.takeDirtyRow());
@@ -38,9 +38,10 @@ final class CoarseTileDirectoryTest {
         int at = index % CoarseAtlas.WIDTH * 16;
         assertEquals(40, bytes.getInt(at));
         assertEquals(1024, bytes.getInt(at + 4));
-        assertEquals(0, bytes.getInt(at + 8));
+        assertEquals(700, bytes.getInt(at + 8));
+        assertEquals(1000, bytes.getInt(at + 12));
 
-        directory.set(-1, 2, 5, 40, 1023);
+        directory.set(-1, 2, 5, 40, 1023, 700, 1000);
         assertEquals(-1, directory.takeDirtyRow());
         assertEquals(1023, directory.mask(-1, 2, 5));
         directory.clear(-1, 2, 5);
@@ -53,7 +54,7 @@ final class CoarseTileDirectoryTest {
     @Test void aTileNamesTheTableItFadesInFromInTheSecondBlock() {
         var directory = new CoarseTileDirectory(128);
         while (directory.takeDirtyRow() >= 0) { }
-        directory.set(3, 1, -2, 72, 511);
+        directory.set(3, 1, -2, 72, 511, 0, 0);
         directory.prior(3, 1, -2, 80, 1023, 12_000, 500);
         assertTrue(directory.hasPrior(3, 1, -2));
         int index = CoarseTileDirectory.index(3, 1, -2);

@@ -191,6 +191,15 @@ class CoarseSceneTest {
         var narrow = new CoarseScene.Bounds(-17, -4, 3, 35, 24, 35, 0, 1);
         assertEquals(-17, narrow.receiverX());
         assertEquals(35, narrow.receiverWidth());
+
+        // Wherever the camera stands in its chunk and tile, receivers lie at least reach() blocks to either side.
+        for (int chunk = -17; chunk < -13; chunk++) for (int margin : new int[] {1, 11}) {
+            var box = new CoarseScene.Bounds(chunk, -4, 3, 35, 24, 35, margin == 1 ? 2 : 0, margin);
+            int low = (chunk + 17 << 4) - (box.receiverX() << 4);
+            int high = (box.receiverX() + box.receiverWidth() << 4) - (chunk + 18 << 4);
+            assertTrue(Math.min(low, high) >= box.reach(), chunk + " " + margin);
+            assertEquals(margin == 1 ? 240 : 224, box.reach());
+        }
     }
 
     @Test void movingArchiveWindowDropsItsSectionsWithoutChangingWhatWasSolved() {

@@ -23,10 +23,9 @@ abstract class DistantHorizonsTerrainShaderMixin {
         if (source == null) return;
         if (opaque) {
             if (!vertex) {
-                String tile = "clamp(fragColor.rgb * (tile.rgb * 2.0), 0.0, 1.0)";
                 String tiled = "fragColor.rgb = mix(fragColor.rgb, clampedColor, tile.a);";
                 String noise = "if (uNoiseEnabled";
-                if (!source.contains(tile) || !source.contains(tiled) || !source.contains(noise)
+                if (!source.contains(tiled) || !source.contains(noise)
                     || !source.contains("fragColor = vertexColor;")) return;
                 callback.setReturnValue(source.replace("void main()", """
                     layout(location = 7) in vec3 lanternCoarseAlbedo;
@@ -40,26 +39,35 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     .replace("fragColor = vertexColor;", """
                         fragColor = vertexColor;
                         bool lanternUseMesh = false;
-                        fragColor.rgb = CoarseGrid.w == 6 ? vec3(0.0) : lanternCoarseValue(
+                        vec3 lanternSolved = CoarseGrid.w == 6 ? vec3(0.0) : lanternCoarseValue(
                             lanternCoarseAlbedo, dhNormal(vNormalIndex),
                             lanternCoarsePosition, CoarseGrid.w, lanternUseMesh);
-                        if (lanternUseMesh && any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) {
-                            fragColor.rgb = vertexColor.rgb;
-                        }
-                        float lanternNightWeight = lanternUseMesh ? lanternMeshNightWeight(lanternCoarseBlockSky) : 0.0;
+                        // fragColor carries Distant Horizons' own light through its texturing below, and
+                        // lanternSolved the tiles'. A tile fades in over the first and out at the end of its reach.
+                        float lanternShown = lanternUseMesh ? 0.0 : CoarseGrid.w != 0 ? 1.0
+                            : lanternCoarseShown(dhNormal(vNormalIndex), lanternCoarsePosition);
+                        if (!any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) fragColor.rgb = vec3(0.0);
+                        float lanternNightWeight = lanternShown < 1.0 ? lanternMeshNightWeight(lanternCoarseBlockSky) : 0.0;
                         vec3 lanternNightMesh = vec3(0.0);
                         if (lanternNightWeight > 0.0) {
                             lanternNightMesh = lanternMeshNight(lanternCoarseAlbedo, dhNormal(vNormalIndex),
                                 lanternCoarseBlockSky.y);
                         }""")
                     .replace("if (vTextureTileId != 0u)", "if (CoarseGrid.w <= 1 && vTextureTileId != 0u)")
-                    .replace(tile, "lanternUseMesh ? " + tile + " : fragColor.rgb * (tile.rgb * 2.0)")
-                    .replace(tiled, tiled + "\n        lanternNightMesh *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);")
+                    .replace(tiled, tiled + """
+
+                                lanternNightMesh *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);
+                                lanternSolved *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);""")
                     .replace(noise, """
-                        if (CoarseGrid.w == 0 && !lanternUseMesh) fragColor.rgb = lanternDisplay(fragColor.rgb, CoarseBeam.w);
-                        else if (CoarseGrid.w >= 1 && CoarseGrid.w <= 4) fragColor.rgb = giToDisplay(fragColor.rgb);
-                        if (lanternNightWeight > 0.0) {
-                            fragColor.rgb = mix(fragColor.rgb, lanternDisplay(lanternNightMesh, CoarseBeam.w), lanternNightWeight);
+                        if (CoarseGrid.w != 0) {
+                            fragColor.rgb = CoarseGrid.w <= 4 ? giToDisplay(lanternSolved) : lanternSolved;
+                        } else {
+                            if (lanternNightWeight > 0.0) {
+                                fragColor.rgb = mix(fragColor.rgb, lanternDisplay(lanternNightMesh, CoarseBeam.w), lanternNightWeight);
+                            }
+                            if (lanternShown > 0.0) {
+                                fragColor.rgb = mix(fragColor.rgb, lanternDisplay(lanternSolved, CoarseBeam.w), lanternShown);
+                            }
                         }
                         if (CoarseGrid.w == 0 && uNoiseEnabled"""));
             } else if (source.contains("vertexColor *= vColor;") && source.contains("uint lights = meta & 0xFFu;")) {

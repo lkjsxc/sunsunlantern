@@ -73,6 +73,8 @@ final class CoarseTiles {
     private static final int LEAD = 1;
     /** Seconds over which a table replaces the one shown before it, when no release times the change. */
     private static final double FADE = 0.5;
+    /** Seconds over which a tile's first table replaces the light a mesh brought itself (Distant Horizons' own). */
+    private static final double APPEAR = 1;
     /** Ray links kept for the next Sun. Farther tiles give theirs up first and pay a fresh solve. */
     private static final long FIELD_BYTES = 256L << 20;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
@@ -195,6 +197,8 @@ final class CoarseTiles {
         int row = -1, rows, faces, mask;
         int priorRow = -1, priorRows;
         double priorEnd;
+        // The fade in which the first table replaced the mesh's own light, on the directory's clock.
+        int appearStart, appearMs;
         int stagedRow = -1, stagedRows, stagedFaces, stagedMask;
         long stagedGeneration;
 
@@ -446,10 +450,13 @@ final class CoarseTiles {
                 directory.prior(key.x, key.y, key.z, tile.row, tile.mask, clockMs(start),
                     Math.max(1, (int) Math.round(duration * 1000)));
             }
+            if (tile.row < 0) {
+                tile.appearStart = clockMs(clock); tile.appearMs = (int) Math.round(APPEAR * 1000);
+            } else if (clockMs(clock) >= tile.appearStart + tile.appearMs) tile.appearMs = 0;
             tile.row = tile.stagedRow; tile.rows = tile.stagedRows; tile.faces = tile.stagedFaces;
             tile.mask = tile.stagedMask;
             tile.stagedRow = -1;
-            directory.set(key.x, key.y, key.z, tile.row, tile.mask);
+            directory.set(key.x, key.y, key.z, tile.row, tile.mask, tile.appearStart, tile.appearMs);
             if (TIMING) LanternClient.LOGGER.info("GI tile show ns={} tile={} generation={} clock={} start={} duration={} fades={}",
                 now, key, generation, clock, start, duration, tile.priorRow >= 0);
         }
