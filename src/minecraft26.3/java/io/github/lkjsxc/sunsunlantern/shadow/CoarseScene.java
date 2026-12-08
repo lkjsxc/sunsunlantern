@@ -224,11 +224,14 @@ final class CoarseScene {
                 // One read before the ring moved may be for a column that has left it.
                 if (column < 0 || archiveWindow == null || !archiveWindow.coversColumn(distant.x(), distant.z())) continue;
                 archiveRead.set(column);
-                if (chunks[column] != null) continue;
                 var sections = distant.sections();
                 for (int sy = distant.firstSection(); sy < distant.lastSection(); sy++) {
                     var prior = columns[column].images[sy - bounds.y];
                     var section = sections.isEmpty() ? null : sections.get(sy - distant.firstSection());
+                    // A resident chunk's sections are the client's as each is captured. Until then the column
+                    // takes what Distant Horizons holds: a chunk that unloads before it was captured (a
+                    // teleport, a fast flight) is not sent again, and its column stayed empty, a wall of
+                    // unknown cells that stopped the rays of every tile around it.
                     // An unloaded client snapshot remains authoritative until the
                     // archive can supply a native result from a later DH edit.
                     if (prior != null && !prior.archived && (section == null || unloadedAt[column] == 0
