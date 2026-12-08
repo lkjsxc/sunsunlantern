@@ -217,14 +217,9 @@ final class CoarseFieldTest {
             assertTrue(front < 1 && front > back);
             assertEquals(front, coarse.incident(0, 0, 0, 1)[0]);
             assertEquals(back, coarse.incident(0, 0, 1, 1)[0]);
-            var snapshot = coarse.snapshot();
-            var builder = new CoarseAtlas.Builder(snapshot, scene, snapshot.faceCount());
-            while (!builder.complete()) builder.advance(Long.MAX_VALUE);
-            var atlas = builder.result();
-            var points = List.of(new CoarseWitness.Point(0, 0, 0, 1), new CoarseWitness.Point(0, 0, 1, 1));
-            var witness = new CoarseWitness.Selection(points).capture(snapshot, atlas);
-            assertEquals(front, witness.getFirst().skyVisibility());
-            assertEquals(back, witness.getLast().skyVisibility());
+            var members = patch.members();
+            assertEquals(front, members.stream().filter(m -> m.x() == 0 && m.z() == 0).findFirst().orElseThrow().skyVisibility());
+            assertEquals(back, members.stream().filter(m -> m.x() == 0 && m.z() == 1).findFirst().orElseThrow().skyVisibility());
         }
     }
 
@@ -279,20 +274,15 @@ final class CoarseFieldTest {
         }
     }
 
-    @Test void fieldWithoutEvidenceMatchesAndKeepsItsLinksAfterReleasingTheSnapshot() {
+    @Test void fieldKeepsItsLinksAfterReleasingTheSnapshot() {
         var scene = new VoxelTransportPacing.Rooms();
         var bounds = new Bounds(0, 0, 0, 32, 32, 32);
         var full = solve(scene, bounds, BEAM, Quality.FULL);
-        var lean = new CoarseField(scene, bounds, BEAM, Quality.FULL, false);
-        finish(lean);
+        var lean = solve(scene, bounds, BEAM, Quality.FULL);
         assertEquals(full.snapshot(), lean.snapshot());
-        assertNull(lean.dependencies());
-        assertNotNull(full.dependencies());
-        assertThrows(IllegalStateException.class, full::releaseSnapshot);
         long kept = lean.approximateBytes(), visibility = lean.visibilityRays();
         lean.releaseSnapshot();
         assertTrue(lean.approximateBytes() < kept);
-        assertTrue(2 * lean.approximateBytes() < full.approximateBytes(), "evidence dominates a retained field");
         assertEquals(full.snapshot(), lean.snapshot());
         lean.releaseSnapshot();
         scene.lamp(true);

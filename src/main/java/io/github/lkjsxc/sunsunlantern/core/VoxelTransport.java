@@ -35,11 +35,6 @@ public final class VoxelTransport {
         /** Evidence at the last captured voxel when a rising ray reaches the domain edge. */
         default boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) { return false; }
         List<Emitter> emitters(int x, int y, int z);
-        /** Optional provenance for unobstructed point contributions. */
-        default void receivedLight(double x, double y, double z, boolean held) {}
-        default void receivedPlacedLight(Emitter emitter, float strength) {
-            receivedLight(emitter.x, emitter.y, emitter.z, false);
-        }
         /** World-space held sources, independent of captured geometry and placed-source bins.
          * Return a stable snapshot; the solver copies this list once per generation. */
         default List<HeldLight> heldLights() { return List.of(); }
@@ -244,17 +239,17 @@ public final class VoxelTransport {
         void step(Scene scene, Ray ray) {
             if (emitter < lights.size()) {
                 Emitter light = lights.get(emitter++);
-                inject(scene, ray, light.x, light.y, light.z, light.red, light.green, light.blue, 144, light);
+                inject(scene, ray, light.x, light.y, light.z, light.red, light.green, light.blue, 144);
             } else {
                 HeldLight light = held.get(heldEmitter++);
                 inject(scene, ray, light.x, light.y, light.z, light.red, light.green, light.blue,
-                    light.reach * light.reach, null);
+                    light.reach * light.reach);
             }
         }
 
         /** Both point-source types use exactly the same occlusion and falloff. */
         private void inject(Scene scene, Ray ray, double x, double y, double z,
-                            float r, float g, float b, double reachSquared, Emitter placed) {
+                            float r, float g, float b, double reachSquared) {
             double dx = x - px, dy = y - py, dz = z - pz;
             double lengthSquared = dx * dx + dy * dy + dz * dz;
             if (lengthSquared <= 0.0001 || lengthSquared >= reachSquared) return;
@@ -266,8 +261,6 @@ public final class VoxelTransport {
             }
             double range = 1 - lengthSquared / reachSquared;
             float contribution = (float) (cosine * range * range / (lengthSquared + 0.35));
-            if (placed == null) scene.receivedLight(x, y, z, true);
-            else scene.receivedPlacedLight(placed, contribution);
             red += r * contribution;
             green += g * contribution;
             blue += b * contribution;

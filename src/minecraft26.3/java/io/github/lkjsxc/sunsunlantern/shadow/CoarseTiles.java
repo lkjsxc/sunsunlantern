@@ -135,8 +135,7 @@ final class CoarseTiles {
                     var prepared = scene.prepare(solve.minX, solve.minY, solve.minZ, solve.maxX, solve.maxY, solve.maxZ);
                     CoarseField field = prior;
                     if (field != null) field.restart(prepared, sun);
-                    // Tiles revalidate by section identity, so the field records no dependency evidence.
-                    else field = new CoarseField(prepared, plan.solve.blocks(), sun, quality, false);
+                    else field = new CoarseField(prepared, plan.solve.blocks(), sun, quality);
                     while (!field.complete()) {
                         if (result.isCancelled()) return;
                         field.advance(SLICE_NS);

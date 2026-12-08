@@ -1,12 +1,8 @@
 package io.github.lkjsxc.sunsunlantern.core;
 
 import java.nio.ByteBuffer;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -18,12 +14,7 @@ public final class CoarseAtlas {
     private static final int FACE_MASK = 7, EMISSIVE = 8;
     public record Face(int x, int y, int z, int normal, float[] primary,
                        float[] first, float[] higher, float sky, boolean sunlit,
-                       int emission, boolean inset, float[] celestial,
-                       CoarseField.Member member, CoarseField.Sample group) {
-        public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
-                    float sky, boolean sunlit, int emission, boolean inset, float[] celestial) {
-            this(x, y, z, normal, primary, first, higher, sky, sunlit, emission, inset, celestial, null, null);
-        }
+                       int emission, boolean inset, float[] celestial) {
         public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
                     float sky, boolean sunlit, int emission, boolean inset) {
             this(x, y, z, normal, primary, first, higher, sky, sunlit, emission, inset, new float[3]);
@@ -32,19 +23,15 @@ public final class CoarseAtlas {
     private final int[][] keys;
     private final short[][] light;
     private final int mask, faces, probes;
-    private final Map<DirtyRegions.Voxel, List<CoarseSourceEdits.Face>> placed;
-    private final boolean held;
 
     public CoarseAtlas(List<Face> entries) { this(finish(new Builder(entries))); }
     private CoarseAtlas(CoarseAtlas source) {
         keys = source.keys; light = source.light; mask = source.mask;
         faces = source.faces; probes = source.probes;
-        placed = source.placed; held = source.held;
     }
     private CoarseAtlas(Builder source) {
         keys = source.keys; light = source.light; mask = source.capacity - 1;
         faces = source.faces; probes = source.maximum;
-        placed = source.placed; held = source.held;
     }
     private static CoarseAtlas finish(Builder builder) {
         while (!builder.complete()) builder.advance(Long.MAX_VALUE);
@@ -61,23 +48,19 @@ public final class CoarseAtlas {
         private int capacity, row, maximum;
         private Iterator<Face> iterator;
         private CoarseAtlas result;
-        private final Map<DirtyRegions.Voxel, List<CoarseSourceEdits.Face>> placed;
-        private final boolean held;
-        public Builder(List<Face> entries) { this(entries.size(), entries::iterator, false, false); }
-        private Builder(int faces, Supplier<Iterator<Face>> source, boolean attribute, boolean held) {
+        public Builder(List<Face> entries) { this(entries.size(), entries::iterator); }
+        private Builder(int faces, Supplier<Iterator<Face>> source) {
             this.source = source; this.faces = faces;
-            this.placed = attribute ? new HashMap<>() : null;
-            this.held = held;
             int capacity = WIDTH;
             while (capacity < (long) faces * 2) capacity = Math.multiplyExact(capacity, 2);
             reset(capacity);
         }
         public Builder(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene, int faces) {
-            this(faces, () -> faces(snapshot, scene, null), true, !scene.heldLights().isEmpty());
+            this(faces, () -> faces(snapshot, scene, null));
         }
         /** Only the faces inside {@code only}: a tile solves a collar that it does not publish. */
         public Builder(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene, CoarseField.Bounds only) {
-            this(count(snapshot, only), () -> faces(snapshot, scene, only), true, !scene.heldLights().isEmpty());
+            this(count(snapshot, only), () -> faces(snapshot, scene, only));
         }
         private static int count(CoarseField.Snapshot snapshot, CoarseField.Bounds only) {
             int count = 0;
@@ -112,7 +95,7 @@ public final class CoarseAtlas {
                     return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
                         m.skyClass(), m.sunlit(), m.emission(),
                         scene.cell(m.x(), m.y(), m.z()) == VoxelTransport.INSET_TOP,
-                        celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher()), m, sample);
+                        celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher()));
                 }
             };
         }
@@ -126,7 +109,6 @@ public final class CoarseAtlas {
             this.capacity = capacity; row = maximum = 0;
             keys = new int[capacity / WIDTH][]; light = new short[capacity / WIDTH][];
             iterator = source.get();
-            if (placed != null) placed.clear();
         }
         public void advance(long budgetNs) { advance(budgetNs, System::nanoTime); }
         void advance(long budgetNs, LongSupplier clock) {
@@ -154,8 +136,6 @@ public final class CoarseAtlas {
         }
         private int key(int slot, int channel) { return keys[slot / WIDTH][slot % WIDTH * 4 + channel]; }
         private void encode(int slot, Face face) {
-            if (placed != null && (face.emission != 0 || !face.member.placed().isEmpty() || !face.group.placedFinal().isEmpty()))
-                new CoarseSourceEdits.Face(slot, face.member, face.group).index(placed);
             int[] key = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
             key[at] = face.x; key[at + 1] = face.y; key[at + 2] = face.z; key[at + 3] = face.normal + 1;
             if ((face.emission & 15) != 0) key[at + 3] |= EMISSIVE;
@@ -179,13 +159,6 @@ public final class CoarseAtlas {
             if (result == null) throw new IllegalStateException("atlas still encoding");
             return result;
         }
-    }
-
-    boolean hasPlacedLightEvidence() { return placed != null; }
-
-    boolean removePlacedLight(CoarseSourceEdits.Publication publication, Set<DirtyRegions.Voxel> sources,
-                             Consumer<DirtyRegions.Voxel> affected) {
-        return publication.remove(placed, sources, held, affected);
     }
 
     /** Must match the shader's unsigned wrap and logical shift. */
