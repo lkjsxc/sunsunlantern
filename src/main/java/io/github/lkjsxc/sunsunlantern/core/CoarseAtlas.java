@@ -92,9 +92,12 @@ public final class CoarseAtlas {
                     if (!hasNext()) throw new java.util.NoSuchElementException();
                     var m = member;
                     member = null;
+                    int material = scene.cell(m.x(), m.y(), m.z());
+                    // A block that is not a cube shows its glow on its top alone; see DiffuseField.encodeFace.
+                    boolean side = !VoxelTransport.diffuse(material) && m.normal() != 1;
                     return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
-                        m.skyClass(), m.sunlit(), m.emission(),
-                        scene.cell(m.x(), m.y(), m.z()) == VoxelTransport.INSET_TOP,
+                        m.skyClass(), m.sunlit(), side ? 0 : m.emission(),
+                        m.normal() == 1 && material == VoxelTransport.INSET_TOP,
                         celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher()));
                 }
             };

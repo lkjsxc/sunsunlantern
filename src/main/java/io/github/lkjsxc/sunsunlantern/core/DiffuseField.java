@@ -601,18 +601,13 @@ public final class DiffuseField {
                 blockZ = domain.z() + row % size;
                 blockSlot = slot(blockX, blockY, blockZ, 0);
                 surface = scene.cell(blockX, blockY, blockZ);
-                if (!VoxelTransport.diffuse(surface) && surface != VoxelTransport.INSET_TOP) {
+                if (!VoxelTransport.receives(surface)) {
                     for (int i = blockSlot; i < blockSlot + 6; i++) remove(i);
                     face += 6;
                     return;
                 }
             }
             int slot = blockSlot + normal;
-            if (surface == VoxelTransport.INSET_TOP && normal != 1) {
-                remove(slot);
-                face++;
-                return;
-            }
             current = states[slot];
             boolean reusable = current != null && current.material == surface
                 && dependencies.valid(current.dependencyBits, blockX, blockY, blockZ, current.validatedVersion);
@@ -911,7 +906,10 @@ public final class DiffuseField {
             pendingTexels[to + 4 + c] = Float.floatToFloat16(direct);
             pendingTexels[to + 8 + c] = Float.floatToFloat16(first);
             pendingTexels[to + 12 + c] = Float.floatToFloat16(higher);
-            int light = Byte.toUnsignedInt(state.emission);
+            // A block that is not a cube shows its glow on its top alone, as it did when only that was solved:
+            // on every side it hid the block's own texture.
+            boolean side = !VoxelTransport.diffuse(state.material) && (pendingRow * facesPerRow + i) % 6 != 1;
+            int light = side ? 0 : Byte.toUnsignedInt(state.emission);
             pendingTexels[to + 16 + c] = Float.floatToFloat16(((light & 15) / 15.0f) * VoxelTransport.emitterTint(light >> 4, c));
         }
         // Combined radiance alpha: zero for absent faces, [1, 2] for shaded
@@ -920,7 +918,7 @@ public final class DiffuseField {
         pendingTexels[to + 7] = Float.floatToFloat16(1);
         pendingTexels[to + 11] = state.sunDetail;
         // The emitted RGB is unchanged. Its spare alpha certifies a dry full-footprint inset top.
-        if (state.material == VoxelTransport.INSET_TOP) pendingTexels[to + 19] = Float.floatToFloat16(1);
+        if (state.material == VoxelTransport.INSET_TOP && (pendingRow * facesPerRow + i) % 6 == 1) pendingTexels[to + 19] = Float.floatToFloat16(1);
     }
 
     public float[] incident(int x, int y, int z, int normal) {

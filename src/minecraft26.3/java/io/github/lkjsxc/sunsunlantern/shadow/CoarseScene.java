@@ -498,7 +498,7 @@ final class CoarseScene {
             : new Image(new ShadowVolume.TransportSection(AIR, tops, List.of()), false);
     }
 
-    static boolean receiver(int cell) { return cell >= VoxelTransport.DIFFUSE || cell == VoxelTransport.INSET_TOP; }
+    static boolean receiver(int cell) { return VoxelTransport.receives(cell); }
     private static int sourceOrder(Source s) { return (s.z() & 15) * 256 + (s.x() & 15) * 16 + (s.y() & 15); }
     private static int[] readTops(ChunkAccess chunk) {
         var tops = new int[256];

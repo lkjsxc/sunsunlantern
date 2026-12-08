@@ -522,7 +522,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         }
         if (type == LEAVES || !state.getFluidState().isEmpty()) return VoxelTransport.BLOCKER;
         if (!state.canOcclude()) return VoxelTransport.AIR;
-        return insets.computeIfAbsent(state, ShadowVolume::insetTop) ? VoxelTransport.INSET_TOP : VoxelTransport.BLOCKER;
+        return insets.computeIfAbsent(state, ShadowVolume::insetTop) ? VoxelTransport.INSET_TOP : VoxelTransport.SHAPED;
     }
 
     private static boolean insetTop(BlockState state) {

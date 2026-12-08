@@ -182,6 +182,20 @@ vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, 
     return vec4(0.0);
 }
 
+ivec3 lanternFaceNormal(int face) {
+    int sign = (face & 1) == 0 ? -1 : 1;
+    return face < 2 ? ivec3(0, sign, 0) : face < 4 ? ivec3(0, 0, sign) : ivec3(sign, 0, 0);
+}
+
+// The block cell's face at block detail, or in the merged cells past it; alpha zero when neither holds it.
+vec4 lanternCoarseFind(ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed, vec3 albedo, int mode) {
+    vec4 found = lanternCoarseLevel(0, cell, local, axis, face, fullFace, crossed, albedo, mode);
+    if (found.a > 0.0 || CoarseLevelOrigin.w <= 0) return found;
+    found = lanternCoarseLevel(CoarseLevelOrigin.w, cell, local, axis, face, fullFace, crossed, albedo, mode);
+    if (found.a > 0.0 && (CoarseLevelGrid.w & 1) != 0) found.rgb *= vec3(1.0, 0.35, 1.0);
+    return found;
+}
+
 // Normal terrain and DH both sample the same world-space completed faces. Past
 // the block-detail tiles, Distant Horizons' merged cells are found in the
 // tiles of their level.
@@ -195,21 +209,49 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
     bool fullFace = face >= 0 && dot(axis, abs(local - round(local))) <= 0.025;
     bool crossed = face < 0 && axis.y < 0.05;
     ivec3 cell = CoarseCamera.xyz + ivec3(floor(fullFace ? local - 0.025 * normal : local));
-    if (!fullFace && !crossed && normal.y < 0.99) {
-        useMesh = mode == 0;
-        return vec3(0.0);
+    // The same receivers, in the same order, as lanternDiffuse reads around the camera.
+    bool insetTop = !fullFace && !crossed && normal.y >= 0.99;
+    bool shaped = !fullFace && !crossed && !insetTop;
+    if (shaped && face < 0) {
+        face = axis.y >= max(axis.x, axis.z) ? int(normal.y > 0.0)
+            : axis.z >= axis.x ? 2 + int(normal.z > 0.0) : 4 + int(normal.x > 0.0);
     }
-    if (!fullFace) {
-        face = 1;
-        normal = vec3(0.0, 1.0, 0.0);
-        if (crossed) cell.y--;
+    if (shaped) cell = CoarseCamera.xyz + ivec3(floor(local - 0.025 * normal));
+    const ivec3 down = ivec3(0, -1, 0);
+#ifdef LANTERN_GI_TERRAIN
+    // A torch or a lantern keeps the light its own mesh carries.
+    bool emitter = lanternBlockSky.x > 13.5 / 15.0;
+#else
+    bool emitter = false;
+#endif
+    vec4 found;
+    if (crossed) {
+        found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
+    } else if (fullFace) {
+        found = lanternCoarseFind(cell, local, axis, face, true, false, albedo, mode);
+        if (found.a == 0.0) found = lanternCoarseFind(cell + lanternFaceNormal(face), local, axis, face, false, false, albedo, mode);
+#ifdef LANTERN_GI_TERRAIN
+        // A door, a trapdoor, a cauldron: a cell with no solved top. A cube with one keeps its mesh light.
+        // Distant Horizons draws cubes only and keeps its own fallback.
+        if (found.a == 0.0 && !emitter
+            && lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode).a == 0.0) {
+            found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
+        }
+#endif
+    } else if (insetTop) {
+        found = lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode);
+        if (found.a == 0.0) found = lanternCoarseFind(cell + down, local, axis, 1, false, false, albedo, mode);
+    } else {
+        found = lanternCoarseFind(cell, local, axis, face, false, false, albedo, mode);
+        if (found.a == 0.0 && !emitter) {
+            found = lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode);
+            if (found.a == 0.0) found = lanternCoarseFind(cell - lanternFaceNormal(face), local, axis, face, false, false, albedo, mode);
+            // The ground below, as for a crossed quad.
+            if (found.a == 0.0) found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
+            if (found.a == 0.0) found = lanternCoarseFind(cell + 3 * down, local, axis, 1, false, false, albedo, mode);
+        }
     }
-    vec4 found = lanternCoarseLevel(0, cell, local, axis, face, fullFace, crossed, albedo, mode);
     if (found.a > 0.0) return found.rgb;
-    if (CoarseLevelOrigin.w > 0) {
-        found = lanternCoarseLevel(CoarseLevelOrigin.w, cell, local, axis, face, fullFace, crossed, albedo, mode);
-        if (found.a > 0.0) return (CoarseLevelGrid.w & 1) != 0 ? found.rgb * vec3(1.0, 0.35, 1.0) : found.rgb;
-    }
     useMesh = mode == 0;
     return vec3(0.0);
 }

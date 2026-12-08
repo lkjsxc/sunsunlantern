@@ -264,9 +264,8 @@ public final class CoarseField {
         int material = scene.cell(x, y, z);
         if (material == VoxelTransport.UNKNOWN) unknownCells++;
         else knownCells++;
-        if (VoxelTransport.diffuse(material) || material == VoxelTransport.INSET_TOP) {
+        if (VoxelTransport.receives(material)) {
             for (int normal = 0; normal < 6; normal++) {
-                if (material == VoxelTransport.INSET_TOP && normal != 1) continue;
                 if (!VoxelTransport.exposed(scene, x, y, z, normal)) continue;
                 boolean open = scene.openSky(x + VoxelTransport.DX[normal],
                     y + VoxelTransport.DY[normal], z + VoxelTransport.DZ[normal]);

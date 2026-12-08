@@ -15,29 +15,38 @@ final class InsetReceiverTest {
         while (!field.complete()) field.advance(Long.MAX_VALUE);
     }
 
-    @Test void topReceivesLightWithoutChangingAnySurroundingTransport() {
-        for (var quality : DiffuseField.Quality.values()) {
-            var rooms = new VoxelTransportPacing.Rooms();
-            rooms.set(7, 3, 7, VoxelTransport.BLOCKER);
-            var blocker = field(rooms, quality);
-            rooms.set(7, 3, 7, VoxelTransport.INSET_TOP);
-            var inset = field(rooms, quality);
-            assertTrue(inset.incident(7, 3, 7, 1)[0] > 0);
-            for (int n = 0; n < 6; n++) {
-                assertEquals(n == 1, inset.visibilitySamples(7, 3, 7, n) > 0);
-            }
-            var ray = new VoxelTransport.Ray();
-            assertEquals(VoxelTransport.OCCLUDED, ray.cast(rooms, 7.5, 6, 7.5, 0, -1, 0, 5, false));
-            for (int x = 3; x <= 12; x++) for (int y = 3; y <= 12; y++) for (int z = 3; z <= 12; z++) {
-                if (x == 7 && y == 3 && z == 7) continue;
+    @Test void exposedFacesReceiveLightWithoutChangingAnySurroundingTransport() {
+        for (int material : new int[]{VoxelTransport.INSET_TOP, VoxelTransport.SHAPED}) {
+            for (var quality : DiffuseField.Quality.values()) {
+                var rooms = new VoxelTransportPacing.Rooms();
+                rooms.set(7, 3, 7, VoxelTransport.BLOCKER);
+                var blocker = field(rooms, quality);
+                rooms.set(7, 3, 7, material);
+                var shaped = field(rooms, quality);
+                assertTrue(shaped.incident(7, 3, 7, 1)[0] > 0);
+                // Stairs, a slab's side, a fence: every face of the cube that meets air is solved.
+                int receivers = 0;
                 for (int n = 0; n < 6; n++) {
-                    assertArrayEquals(blocker.incident(x, y, z, n), inset.incident(x, y, z, n));
+                    boolean exposed = VoxelTransport.exposed(rooms, 7, 3, 7, n);
+                    assertEquals(exposed, shaped.visibilitySamples(7, 3, 7, n) > 0);
+                    if (exposed) receivers++;
+                }
+                assertTrue(receivers > 1);
+                var ray = new VoxelTransport.Ray();
+                assertEquals(VoxelTransport.OCCLUDED, ray.cast(rooms, 7.5, 6, 7.5, 0, -1, 0, 5, false));
+                for (int x = 3; x <= 12; x++) for (int y = 3; y <= 12; y++) for (int z = 3; z <= 12; z++) {
+                    if (x == 7 && y == 3 && z == 7) continue;
+                    for (int n = 0; n < 6; n++) {
+                        assertArrayEquals(blocker.incident(x, y, z, n), shaped.incident(x, y, z, n));
+                    }
+                }
+                // Its own lighting samples the same cell-scale faces as an ordinary cube.
+                rooms.set(7, 3, 7, VoxelTransport.DIFFUSE); // zero donor reflectance
+                var blackCube = field(rooms, quality);
+                for (int n = 0; n < 6; n++) {
+                    assertArrayEquals(blackCube.incident(7, 3, 7, n), shaped.incident(7, 3, 7, n));
                 }
             }
-            // Its own lighting samples the same cell-scale face as an ordinary top.
-            rooms.set(7, 3, 7, VoxelTransport.DIFFUSE); // zero donor reflectance
-            var blackCube = field(rooms, quality);
-            assertArrayEquals(blackCube.incident(7, 3, 7, 1), inset.incident(7, 3, 7, 1));
         }
     }
 

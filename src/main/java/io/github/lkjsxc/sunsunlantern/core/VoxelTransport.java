@@ -8,8 +8,12 @@ public final class VoxelTransport {
     public static final int UNKNOWN = -1;
     public static final int AIR = 0;
     public static final int BLOCKER = 1;
-    /** Absorbs incoming rays like BLOCKER; only its upward face samples lighting for display. */
+    /** Absorbs incoming rays like BLOCKER; the faces of its cube sample lighting for display.
+     * Its upward face is a dry full-footprint top below the cube's own. */
     public static final int INSET_TOP = 2;
+    /** A block that is not a full cube (stairs, a fence, a wall, an upper slab). Absorbs incoming rays like
+     * BLOCKER; the faces of its cube sample lighting for display. */
+    public static final int SHAPED = 3;
     public static final int DIFFUSE = 1 << 24;
     public static final int[] DX = {0, 0, 0, 0, -1, 1};
     public static final int[] DY = {-1, 1, 0, 0, 0, 0};
@@ -119,6 +123,11 @@ public final class VoxelTransport {
 
     static boolean diffuse(int material) {
         return material >= DIFFUSE;
+    }
+
+    /** Whether the cell's exposed cube faces are solved for display. */
+    public static boolean receives(int material) {
+        return material >= DIFFUSE || material == INSET_TOP || material == SHAPED;
     }
 
     static boolean exposed(Scene scene, int x, int y, int z, int normal) {
