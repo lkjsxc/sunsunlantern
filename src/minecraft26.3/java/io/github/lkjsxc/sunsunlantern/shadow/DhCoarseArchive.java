@@ -33,8 +33,10 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 
 /**
- * Reads block-detail Distant Horizons terrain for the chunk columns past the
- * resident margin, without borrowing either lighting thread.
+ * Reads block-detail Distant Horizons terrain for every receiver column, without
+ * borrowing either lighting thread. A column the client holds keeps the client's
+ * blocks; the read fills the rest, which includes the corners of the resident
+ * square: the server sends a circle of chunks, so those never come.
  *
  * <p>One read lasts as long as the world does. When the camera crosses a chunk
  * only the columns that entered the ring are read; a column is read from two
@@ -53,9 +55,9 @@ final class DhCoarseArchive {
     record Chunk(long ticket, int x, int z, int firstSection, int lastSection, long editTime,
                  List<CoarseScene.Image> sections) {}
     record Window(CoarseScene.Bounds bounds) {
-        boolean coversColumn(int x, int z) {
-            return bounds.receiverColumn(x, z) && !bounds.containsColumn(x, z, bounds.archiveMargin());
-        }
+        // Not only the ring past the resident square: its corners lie outside the circle of chunks the
+        // server sends, and with neither the client's blocks nor these a chunk there showed no tile light.
+        boolean coversColumn(int x, int z) { return bounds.receiverColumn(x, z); }
     }
     private static final Decoded NONE = new Decoded(0, List.of());
     /** Sections kept under a column's lowest top: the walls of a drop that deep are lit. */

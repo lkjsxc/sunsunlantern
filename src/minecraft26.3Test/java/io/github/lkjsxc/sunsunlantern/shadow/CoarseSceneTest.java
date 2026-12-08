@@ -181,7 +181,10 @@ class CoarseSceneTest {
         var window = new DhCoarseArchive.Window(wide);
         assertTrue(window.coversColumn(15, 35));
         assertFalse(window.coversColumn(16, 35));
-        assertFalse(window.coversColumn(0, 20));
+        // Inside the resident square too: the server sends a circle of chunks, so a corner such as (-6, 26) beside
+        // the camera's chunk (0, 20) never comes, and only this read can give its faces tile light.
+        assertTrue(window.coversColumn(0, 20));
+        assertTrue(window.coversColumn(-6, 26));
 
         // The same domain a chunk on: the tiles' box has not moved.
         var next = new CoarseScene.Bounds(-16, -4, 3, 35, 24, 35, 0, 11);
