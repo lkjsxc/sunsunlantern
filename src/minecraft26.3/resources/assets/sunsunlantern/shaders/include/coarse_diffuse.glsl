@@ -34,7 +34,7 @@ uint lanternCoarseHash(ivec3 cell, int face) {
 }
 
 // Alpha is zero for missing faces, one for faces excluded from filtering, and
-// sky class plus one for eligible faces.
+// the face's class plus one for eligible faces: [2, 3] in shade, [4, 5] in the beam.
 vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albedo, int mode) {
     uint slot = lanternCoarseHash(cell, face) & uint(mask);
     for (int probe = 0; probe < 32; probe++) {
@@ -60,7 +60,7 @@ vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albed
                 value = giToLinear(albedo) * value;
                 if (emissive) value += texelFetch(LanternCoarseLight, base + ivec2(4, 0), 0).rgb;
             }
-            float filterClass = mode == 0 && incident.a < 3.0 && !emissive ? incident.a + 1.0 : 1.0;
+            float filterClass = mode == 0 && !emissive ? incident.a + 1.0 : 1.0;
             return vec4(value, filterClass);
         }
         slot = (slot + 1u) & uint(mask);
@@ -105,12 +105,16 @@ vec4 lanternCoarseNeighbor(int level, ivec3 cell, int face, vec3 albedo, float f
     // edge between such rows. Blend fully up to two rays in 24 apart and not
     // at all from a quarter of the sky, where a roof edge really begins.
     float alike = 1.0 - smoothstep(1.0 / 12.0, 0.25, abs(sampleValue.a - filterClass));
+    // The beam is one value on every face of an orientation it reaches, so two such faces
+    // exchange light whatever their sky classes and the beam stays exact. A face in the beam
+    // and a face in shade are a whole class apart and never blend: the shadow edge stays sharp.
+    if (filterClass >= 4.0) alike = float(sampleValue.a >= 4.0);
     return vec4(sampleValue.rgb, sampleValue.a > 1.0 ? alike : 0.0);
 }
 
 vec3 lanternCoarseInterpolate(int level, vec4 incident, vec3 local, vec3 axis, ivec3 cell, int face, vec3 albedo) {
-    // Shaded, stable coplanar faces exchange light in proportion to how
-    // alike their sky classes are. Keep direct sun sharp.
+    // Stable coplanar faces exchange light: in shade in proportion to how alike
+    // their sky classes are, in the beam with every face in the beam.
     ivec3 u = axis.x > 0.5 ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
     ivec3 v = axis.z > 0.5 ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
     vec3 center = fract(local) - 0.5;

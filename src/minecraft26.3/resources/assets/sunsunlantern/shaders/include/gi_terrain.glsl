@@ -101,9 +101,11 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility, bool ma
 }
 
 vec3 lanternGiInterpolate(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int face, int size) {
-    // Keep the directional beam unfiltered. Shaded faces can borrow only from
-    // published faces with the same orientation and sky visibility.
-    if (incident.a >= 3.0) return incident.rgb;
+    // Shaded faces borrow only from published faces with the same orientation and sky visibility.
+    // Faces in the beam borrow from every face of their orientation in the beam: the beam is one
+    // value on all of them, so it stays exact and its shadow edge stays sharp, while torch, sky
+    // and bounced light vary smoothly across the floor.
+    bool beam = incident.a >= 3.0;
     ivec3 u = axis.x > 0.5 ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
     ivec3 v = axis.z > 0.5 ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
     vec3 center = world - vec3(cell) - 0.5;
@@ -111,12 +113,12 @@ vec3 lanternGiInterpolate(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int 
     u *= delta.x < 0.0 ? -1 : 1;
     v *= delta.y < 0.0 ? -1 : 1;
     vec2 w = abs(delta);
-    vec4 sideU = lanternGiNeighbor(cell + u, face, size, incident.a, false, 0);
-    vec4 sideV = lanternGiNeighbor(cell + v, face, size, incident.a, false, 0);
+    vec4 sideU = lanternGiNeighbor(cell + u, face, size, incident.a, beam, 0);
+    vec4 sideV = lanternGiNeighbor(cell + v, face, size, incident.a, beam, 0);
     vec3 left = mix(incident.rgb, sideV.rgb, w.y * sideV.a);
     vec3 right = sideU.rgb;
     if (sideU.a * sideV.a > 0.0) {
-        vec4 diagonal = lanternGiNeighbor(cell + u + v, face, size, incident.a, false, 0);
+        vec4 diagonal = lanternGiNeighbor(cell + u + v, face, size, incident.a, beam, 0);
         right = mix(right, diagonal.rgb, w.y * sideV.a * diagonal.a);
     }
     return mix(left, right, w.x * sideU.a);
@@ -300,7 +302,6 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     if (oldVisibility == incident.a) {
         // Retargeting reconstructs RGB but retains a binary mask. Bound each
         // subtraction before blending so it cannot cancel the other endpoint's light.
-        // A subtractive mask has a lit center and therefore no spatial interpolation.
         vec3 targetBase = incident.rgb, previousBase = prior.rgb;
         if (lowerWeight > 0.0) {
             if (any(lessThan(detail, vec3(0.0)))) {
