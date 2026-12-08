@@ -156,8 +156,11 @@ public final class CoarseTerrain {
             // A tile's table already contains evaluated light from its own Sun;
             // the mesh fallback takes the near owner's quantized key.
             CelestialUniforms.primary(bytes, viewSun, ViewCelestial.gain());
-            bytes.putFloat(ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0);
-            bytes.putFloat(captured.archiveReach()).putFloat(REACH_FADE).putFloat(0);
+            float night = ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0;
+            bytes.putFloat(night);
+            // Distant Horizons' mesh past the tiles takes the same open-sky model by day.
+            bytes.putFloat(captured.archiveReach()).putFloat(REACH_FADE)
+                .putFloat(ViewCelestial.active() ? 1 - night : 0);
             bytes.flip();
             frame = device.createCommandEncoder().transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);

@@ -14,7 +14,8 @@ layout(std140) uniform LanternCoarse {
     vec4 CoarsePrimary;
     vec4 CoarseBeam;
     vec4 CoarseSkyLight;
-    vec4 CoarseMesh; // twilight weight for the coarse mesh fallback; blocks the tiles reach past render distance; fade width
+    vec4 CoarseMesh; // twilight weight for the coarse mesh fallback; blocks the tiles reach past render distance; fade width;
+                     // daylight weight for Distant Horizons' mesh past the tiles
 };
 // One table for every world-anchored tile. Its first 64 rows are a directory in
 // two blocks of 32: a tile's first row, its hash mask plus one and the start and
@@ -131,6 +132,24 @@ vec3 lanternMeshNight(vec3 albedo, vec3 normal, float meshSky) {
     // Approximate the high moon only for fully open, upward-facing mesh.
     float overhead = smoothstep(0.5, 0.8, CoarsePrimary.y) * max(0.0, normal.y);
     float beam = CoarsePrimary.w * max(0.0, CoarsePrimary.y) * overhead * smoothstep(13.0 / 15.0, 1.0, sky);
+    vec3 reflectance = giToLinear(albedo);
+    return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
+}
+
+// Past the tiles' reach Distant Horizons bakes one shade per normal and no Sun
+// direction, so a wall facing a low Sun showed far darker there than in the
+// tiles. Its mesh takes the same open-sky model by day as by night, with the
+// Sun's cosine on any face fully open to the sky. No occlusion is invented.
+float lanternMeshFarWeight(vec2 blockSky) {
+    return max(CoarseMesh.x, CoarseMesh.w) * (1.0 - smoothstep(0.0, 4.0 / 15.0, blockSky.x));
+}
+
+vec3 lanternMeshFar(vec3 albedo, vec3 normal, float meshSky) {
+    float sky = clamp(meshSky, 0.0, 1.0);
+    // The night's high-Moon approximation, turning into the Sun's cosine through dawn.
+    float moon = max(0.0, CoarsePrimary.y) * smoothstep(0.5, 0.8, CoarsePrimary.y) * max(0.0, normal.y);
+    float sun = max(0.0, dot(normal, CoarsePrimary.xyz));
+    float beam = CoarsePrimary.w * mix(moon, sun, CoarseMesh.w) * smoothstep(13.0 / 15.0, 1.0, sky);
     vec3 reflectance = giToLinear(albedo);
     return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
 }

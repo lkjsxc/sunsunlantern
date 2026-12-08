@@ -47,10 +47,10 @@ abstract class DistantHorizonsTerrainShaderMixin {
                         float lanternShown = lanternUseMesh ? 0.0 : CoarseGrid.w != 0 ? 1.0
                             : lanternCoarseShown(dhNormal(vNormalIndex), lanternCoarsePosition);
                         if (!any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) fragColor.rgb = vec3(0.0);
-                        float lanternNightWeight = lanternShown < 1.0 ? lanternMeshNightWeight(lanternCoarseBlockSky) : 0.0;
+                        float lanternNightWeight = lanternShown < 1.0 ? lanternMeshFarWeight(lanternCoarseBlockSky) : 0.0;
                         vec3 lanternNightMesh = vec3(0.0);
                         if (lanternNightWeight > 0.0) {
-                            lanternNightMesh = lanternMeshNight(lanternCoarseAlbedo, dhNormal(vNormalIndex),
+                            lanternNightMesh = lanternMeshFar(lanternCoarseAlbedo, dhNormal(vNormalIndex),
                                 lanternCoarseBlockSky.y);
                         }""")
                     .replace("if (vTextureTileId != 0u)", "if (CoarseGrid.w <= 1 && vTextureTileId != 0u)")
