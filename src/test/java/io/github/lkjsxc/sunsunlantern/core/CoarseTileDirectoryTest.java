@@ -9,22 +9,23 @@ import org.junit.jupiter.api.Test;
 final class CoarseTileDirectoryTest {
     @Test void tilesBorrowAlignedRowsBelowTheDirectory() {
         var directory = new CoarseTileDirectory(CoarseTileDirectory.ROWS + 8);
-        assertEquals(64, CoarseTileDirectory.ROWS);
-        assertEquals(64, directory.allocate(4));
-        assertEquals(68, directory.allocate(1));
-        assertEquals(70, directory.allocate(2));
+        assertEquals(128, CoarseTileDirectory.ROWS);
+        int first = CoarseTileDirectory.ROWS;
+        assertEquals(first, directory.allocate(4));
+        assertEquals(first + 4, directory.allocate(1));
+        assertEquals(first + 6, directory.allocate(2));
         assertEquals(-1, directory.allocate(4));
-        assertEquals(69, directory.allocate(1));
-        directory.free(64, 4);
-        assertEquals(64, directory.allocate(2));
-        assertEquals(66, directory.allocate(2));
+        assertEquals(first + 5, directory.allocate(1));
+        directory.free(first, 4);
+        assertEquals(first, directory.allocate(2));
+        assertEquals(first + 2, directory.allocate(2));
         assertEquals(8, directory.usedRows());
         assertThrows(IllegalArgumentException.class, () -> directory.free(0, 1));
         assertThrows(IllegalArgumentException.class, () -> directory.allocate(3));
     }
 
     @Test void directoryRowsCarryEachTilesTable() {
-        var directory = new CoarseTileDirectory(128);
+        var directory = new CoarseTileDirectory(CoarseTileDirectory.ROWS + 64);
         for (int row = 0; row < CoarseTileDirectory.ROWS; row++) assertEquals(row, directory.takeDirtyRow());
         assertEquals(-1, directory.takeDirtyRow());
 
@@ -52,7 +53,7 @@ final class CoarseTileDirectoryTest {
     }
 
     @Test void aTileNamesTheTableItFadesInFromInTheSecondBlock() {
-        var directory = new CoarseTileDirectory(128);
+        var directory = new CoarseTileDirectory(CoarseTileDirectory.ROWS + 64);
         while (directory.takeDirtyRow() >= 0) { }
         directory.set(3, 1, -2, 72, 511, 0, 0);
         directory.prior(3, 1, -2, 80, 1023, 12_000, 500);
@@ -78,5 +79,26 @@ final class CoarseTileDirectoryTest {
         directory.prior(3, 1, -2, 80, 1023, 12_000, 500);
         directory.clear(3, 1, -2);
         assertFalse(directory.hasPrior(3, 1, -2));
+    }
+
+    @Test void eachDetailLevelHasItsOwnBlocks() {
+        var directory = new CoarseTileDirectory(CoarseTileDirectory.ROWS + 64);
+        while (directory.takeDirtyRow() >= 0) { }
+        directory.set(3, 1, -2, 72, 511, 0, 0);
+        directory.set(1, 3, 1, -2, 136, 255, 10, 20);
+        directory.prior(1, 3, 1, -2, 144, 127, 30, 40);
+        assertEquals(72, directory.row(3, 1, -2));
+        assertEquals(136, directory.row(1, 3, 1, -2));
+        assertEquals(255, directory.mask(1, 3, 1, -2));
+        assertFalse(directory.hasPrior(3, 1, -2));
+        assertTrue(directory.hasPrior(1, 3, 1, -2));
+        int row = CoarseTileDirectory.index(3, 1, -2) / CoarseAtlas.WIDTH;
+        assertEquals(row, directory.takeDirtyRow());
+        assertEquals(2 * CoarseTileDirectory.BLOCK_ROWS + row, directory.takeDirtyRow());
+        assertEquals(3 * CoarseTileDirectory.BLOCK_ROWS + row, directory.takeDirtyRow());
+        directory.clear(1, 3, 1, -2);
+        assertEquals(-1, directory.mask(1, 3, 1, -2));
+        assertEquals(511, directory.mask(3, 1, -2));
+        assertThrows(IllegalArgumentException.class, () -> directory.row(2, 0, 0, 0));
     }
 }

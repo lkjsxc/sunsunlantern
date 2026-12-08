@@ -18,11 +18,14 @@ public final class CoarseTileDirectory {
     private static final int TILES = SPAN * SPAN * LEVELS;
     /** Rows of one directory block. The second block starts this far below the first. */
     public static final int BLOCK_ROWS = TILES / CoarseAtlas.WIDTH;
-    /** Directory rows at the top of the key texture, two RGBA32I texels per tile.
+    /** Tile sets: block detail, and the cells Distant Horizons merges past it (2 blocks on a side). A level's
+     * tiles are cubes of four sections of its own cells and its table keys are cell positions. */
+    public static final int DETAIL_LEVELS = 2;
+    /** Directory rows at the top of the key texture, two blocks per level, the first level's first.
      * First block: first row, hash mask plus one (zero when absent), and the start and length in milliseconds of the
      * fade in which the tile first replaced the mesh's own light (length zero: none). Second block, the table this
      * one is fading in from: first row, hash mask plus one, fade start and fade length in milliseconds. */
-    public static final int ROWS = 2 * BLOCK_ROWS;
+    public static final int ROWS = 2 * DETAIL_LEVELS * BLOCK_ROWS;
 
     private final int[] entries = new int[ROWS * CoarseAtlas.WIDTH * 4];
     private final BitSet used, dirty = new BitSet(ROWS);
@@ -65,22 +68,40 @@ public final class CoarseTileDirectory {
 
     /** @param appearMs length of the fade from the mesh's own light that began at {@code appearStartMs}, or zero */
     public void set(int tx, int ty, int tz, int row, int mask, int appearStartMs, int appearMs) {
+        set(0, tx, ty, tz, row, mask, appearStartMs, appearMs);
+    }
+    public void set(int level, int tx, int ty, int tz, int row, int mask, int appearStartMs, int appearMs) {
         if (appearMs < 0) throw new IllegalArgumentException("fade length");
-        write(index(tx, ty, tz), row, mask + 1, appearStartMs, appearMs);
+        write(current(level, tx, ty, tz), row, mask + 1, appearStartMs, appearMs);
     }
     /** The table shown before, which the shader blends out over the fade. */
     public void prior(int tx, int ty, int tz, int row, int mask, int startMs, int durationMs) {
+        prior(0, tx, ty, tz, row, mask, startMs, durationMs);
+    }
+    public void prior(int level, int tx, int ty, int tz, int row, int mask, int startMs, int durationMs) {
         if (durationMs <= 0) throw new IllegalArgumentException("fade length");
-        write(TILES + index(tx, ty, tz), row, mask + 1, startMs, durationMs);
+        write(current(level, tx, ty, tz) + TILES, row, mask + 1, startMs, durationMs);
     }
-    public void clearPrior(int tx, int ty, int tz) { write(TILES + index(tx, ty, tz), 0, 0, 0, 0); }
-    public boolean hasPrior(int tx, int ty, int tz) { return entries[(TILES + index(tx, ty, tz)) * 4 + 1] != 0; }
-    public void clear(int tx, int ty, int tz) {
-        write(index(tx, ty, tz), 0, 0, 0, 0);
-        clearPrior(tx, ty, tz);
+    public void clearPrior(int tx, int ty, int tz) { clearPrior(0, tx, ty, tz); }
+    public void clearPrior(int level, int tx, int ty, int tz) { write(current(level, tx, ty, tz) + TILES, 0, 0, 0, 0); }
+    public boolean hasPrior(int tx, int ty, int tz) { return hasPrior(0, tx, ty, tz); }
+    public boolean hasPrior(int level, int tx, int ty, int tz) {
+        return entries[(current(level, tx, ty, tz) + TILES) * 4 + 1] != 0;
     }
-    public int row(int tx, int ty, int tz) { return entries[index(tx, ty, tz) * 4]; }
-    public int mask(int tx, int ty, int tz) { return entries[index(tx, ty, tz) * 4 + 1] - 1; }
+    public void clear(int tx, int ty, int tz) { clear(0, tx, ty, tz); }
+    public void clear(int level, int tx, int ty, int tz) {
+        write(current(level, tx, ty, tz), 0, 0, 0, 0);
+        clearPrior(level, tx, ty, tz);
+    }
+    public int row(int tx, int ty, int tz) { return row(0, tx, ty, tz); }
+    public int row(int level, int tx, int ty, int tz) { return entries[current(level, tx, ty, tz) * 4]; }
+    public int mask(int tx, int ty, int tz) { return mask(0, tx, ty, tz); }
+    public int mask(int level, int tx, int ty, int tz) { return entries[current(level, tx, ty, tz) * 4 + 1] - 1; }
+
+    private static int current(int level, int tx, int ty, int tz) {
+        if (level < 0 || level >= DETAIL_LEVELS) throw new IllegalArgumentException("detail level");
+        return 2 * level * TILES + index(tx, ty, tz);
+    }
 
     private void write(int index, int row, int maskPlusOne, int third, int fourth) {
         int at = index * 4;
