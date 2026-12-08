@@ -347,4 +347,39 @@ class CoarseSceneTest {
         assertEquals(VoxelTransport.AIR, recaptured.cell(2, 2, 2));
         assertFalse(recaptured.unchangedSince(shifted, 0, 0, 0, 0, 3, 0));
     }
+
+    @Test void editedSectionsAreHandedOverOnceTheirSnapshotIsPublished() {
+        var scene = scene(floor(List.of()));
+        scene.blockEdited(new BlockPos(2, 2, 2), new GiScene.Edit(VoxelTransport.AIR, WHITE, false, false, null, null), 0);
+        scene.blockEdited(new BlockPos(3, 2, 2), new GiScene.Edit(VoxelTransport.AIR, WHITE, false, false, null, null), 0);
+        assertTrue(scene.takeEdited().isEmpty());
+        scene.publish();
+        var taken = scene.takeEdited();
+        assertEquals(1, taken.size());
+        assertArrayEquals(new int[] {0, 0, 0}, taken.getFirst());
+        assertTrue(scene.takeEdited().isEmpty());
+    }
+
+    @Test void changedSectionsAreListedOnceTheirSnapshotIsPublishedAndTooManyBecomeEverything() {
+        var scene = scene(floor(List.of()));
+        assertNull(scene.takeChanged(), "a new domain may differ anywhere");
+        assertTrue(scene.takeChanged().isEmpty());
+        var image = floor(List.of());
+        scene.set(8, 1, image);
+        assertTrue(scene.takeChanged().isEmpty(), "not yet in a snapshot");
+        scene.publish();
+        var taken = scene.takeChanged();
+        assertEquals(1, taken.size());
+        assertArrayEquals(new int[] {8, 1, 0}, taken.getFirst());
+        scene.set(8, 1, image);
+        scene.publish();
+        assertTrue(scene.takeChanged().isEmpty(), "the same section is no change");
+        for (int n = 0; n < 70; n++) {
+            var next = floor(List.of());
+            next.data().cells()[300 + n] = WHITE;
+            scene.set(n % 10, 2, next);
+        }
+        scene.publish();
+        assertNull(scene.takeChanged());
+    }
 }
