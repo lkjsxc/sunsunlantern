@@ -53,7 +53,9 @@ import net.minecraft.world.phys.Vec3;
  *
  * <p>With Distant Horizons the captured sections reach past render distance
  * (see {@link DhCoarseArchive}) and so do the tiles: its terrain reads the same
- * table.
+ * table. Past block detail Distant Horizons draws merged cells, two blocks on a
+ * side at level one; a second set of tiles solves those cells with the same
+ * transport, in cell units, and shares this set's textures (see {@link Store}).
  */
 final class CoarseTiles {
     // In sections. A solve covers the tile and a collar whose faces give the tile
@@ -222,9 +224,89 @@ final class CoarseTiles {
 
     private record Upload(Tile tile, Job job, Result done, int row) {}
 
+    /**
+     * The textures and directory the tile sets share, and the clock their fades run on. Each set
+     * borrows rows from the one table texture and writes its own directory blocks.
+     */
+    static final class Store {
+        private CoarseTileDirectory directory;
+        private GpuTexture keys, light;
+        private GpuTextureView keysView, lightView;
+        private double clockBase = Double.NaN;
+        // Moves on when the directory is made again: every set forgets its tiles.
+        private int epoch;
+
+        GpuTextureView keysView() { return keysView; }
+        GpuTextureView lightView() { return lightView; }
+        long gpuBytes() { return directory == null ? 0 : (long) directory.rows() * CoarseAtlas.ROW_BYTES; }
+        /** The display clock in the directory's fade units. */
+        int clockMs(double clock) {
+            return Double.isNaN(clockBase) ? 0 : (int) Math.round((clock - clockBase) * 1000);
+        }
+        void begin(double clock) { if (Double.isNaN(clockBase)) clockBase = clock; }
+
+        /** Rows for the tables of a domain this many sections wide. Tables are at most half full and
+         * round up to a power of two: about 850 faces a chunk column in the measured world fill three
+         * slots each. */
+        static int tableRows(int span) { return Math.clamp(Math.ceilDiv(6 * span * span, 64) * 64, 1024, 4032); }
+
+        /** @param tables rows wanted for every set's tables, the directory not included */
+        void resources(int tables) {
+            int wanted = CoarseTileDirectory.ROWS + tables;
+            var device = RenderSystem.getDevice();
+            int limit = Math.min(device.getDeviceInfo().limits().maxTextureSizeForFormat(GpuFormat.RGBA32_SINT),
+                device.getDeviceInfo().limits().maxTextureSizeForFormat(GpuFormat.RGBA16_FLOAT));
+            if (limit < CoarseAtlas.WIDTH * CoarseAtlas.LAYERS || limit < CoarseTileDirectory.ROWS + 64)
+                throw new IllegalStateException("tile texture exceeds " + limit);
+            int rows = Math.min(wanted, limit / 64 * 64);
+            if (directory != null && directory.rows() == rows) return;
+            close();
+            int usage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
+            try {
+                keys = device.createTexture("Sunsun Lantern tile world faces", usage,
+                    GpuFormat.RGBA32_SINT, CoarseAtlas.WIDTH, rows, 1, 1);
+                light = device.createTexture("Sunsun Lantern tile transport", usage,
+                    GpuFormat.RGBA16_FLOAT, CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, rows, 1, 1);
+                keysView = device.createTextureView(keys); lightView = device.createTextureView(light);
+            } catch (RuntimeException failure) {
+                close();
+                throw failure;
+            }
+            directory = new CoarseTileDirectory(rows);
+        }
+
+        /** Writes the directory rows the sets changed this frame. */
+        void flush(ByteBuffer staging) {
+            if (directory == null) return;
+            for (int row = directory.takeDirtyRow(); row >= 0; row = directory.takeDirtyRow()) {
+                staging.clear(); directory.row(staging, row);
+                TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), keys, staging, 0, row, CoarseAtlas.WIDTH, 1);
+            }
+        }
+
+        /** Forget every tile and keep the textures: the directory is cleared before the next draw. */
+        void clear() {
+            if (directory != null) directory = new CoarseTileDirectory(directory.rows());
+            clockBase = Double.NaN; epoch++;
+        }
+
+        void close() {
+            directory = null; clockBase = Double.NaN; epoch++;
+            if (keysView != null) { keysView.close(); keysView = null; }
+            if (lightView != null) { lightView.close(); lightView = null; }
+            if (keys != null) { keys.close(); keys = null; }
+            if (light != null) { light.close(); light = null; }
+        }
+    }
+
+    /** 0 for blocks; past it a cell is 2^level blocks on a side and a section 16 cells. */
+    final int level;
+    private final Store store;
+    private int epoch = -1;
     private final Map<Key, Tile> tiles = new HashMap<>();
     private List<Key> order = List.of();
     private Box orderReceivers;
+    private CoarseScene.Hole orderHole;
     // The walk outward goes on from the tile it last started and comes back to the camera
     // at the end, so a tile that keeps changing has one turn a lap and the far ones theirs.
     // It starts over when the shown Sun changes, the camera crosses a section, or a block
@@ -247,10 +329,6 @@ final class CoarseTiles {
     private final LinkedHashSet<Key> edited = new LinkedHashSet<>();
     private long editNs, hurryStart;
     private boolean hurried;
-    private double clockBase = Double.NaN;
-    private CoarseTileDirectory directory;
-    private GpuTexture keys, light;
-    private GpuTextureView keysView, lightView;
     private Quality quality;
     private Job pending;
     private Upload uploading;
@@ -260,29 +338,26 @@ final class CoarseTiles {
     private long uploadNs, uploadPeakNs;
     private boolean failed;
 
-    boolean ready() { return !failed && keysView != null; }
-    GpuTextureView keysView() { return keysView; }
-    GpuTextureView lightView() { return lightView; }
-    long gpuBytes() { return directory == null ? 0 : (long) directory.rows() * CoarseAtlas.ROW_BYTES; }
-    /** The display clock in the directory's fade units. */
-    int clockMs(double clock) {
-        return Double.isNaN(clockBase) ? 0 : (int) Math.round((clock - clockBase) * 1000);
-    }
+    CoarseTiles(int level, Store store) { this.level = level; this.store = store; }
+
+    boolean ready() { return !failed && store.keysView != null; }
 
     /**
      * @param shown the Sun the near field displays
      * @param leading the proposed or admitted Sun the near field will display next, or {@code shown}
      * @param releases the near field's accepted release of a generation, if any
-     * @return false once the tile textures cannot be made or written
+     * @param mayStart whether a solve may start: the block-detail tiles go first
+     * @return false once the tile textures cannot be made or written. The store's resources are made first.
      */
     boolean update(CoarseScene capture, CoarseScene.Snapshot captured, Vec3 eye, Source shown, Source leading,
                    LongFunction<GiDisplayHistory.Release> releases, double clock,
-                   Quality requested, ByteBuffer staging, long now) {
+                   Quality requested, ByteBuffer staging, long now, boolean mayStart) {
         if (failed) return false;
         try {
+            if (epoch != store.epoch) { reset(); epoch = store.epoch; }
             if (quality != requested) { reset(); quality = requested; }
-            resources(Math.max(captured.sectionWidth(), captured.sectionDepth()), staging);
-            if (Double.isNaN(clockBase)) clockBase = clock;
+            if (store.directory == null) throw new IllegalStateException("tile store not made");
+            store.begin(clock);
             frameRows = (int) Math.clamp((now - lastUpdate) / 1_000_000, UPLOAD_ROWS, FRAME_ROWS);
             lastUpdate = now;
             reorder(captured, eye);
@@ -293,46 +368,19 @@ final class CoarseTiles {
             if (pending != null && uploading == null && pending.result.isDone()) accept(now);
             if (uploading != null) upload(staging, now);
             show(shown, leading, releases, clock, now);
-            for (int row = directory.takeDirtyRow(); row >= 0; row = directory.takeDirtyRow()) {
-                staging.clear(); directory.row(staging, row);
-                TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), keys, staging, 0, row, CoarseAtlas.WIDTH, 1);
-            }
             // The worker solves the next tile while this one's table is uploaded.
-            if (pending == null) schedule(capture, captured, shown, leading, now);
+            if (pending == null && mayStart) schedule(capture, captured, shown, leading, now);
             return true;
         } catch (RuntimeException failure) {
-            LanternClient.LOGGER.error("Tile diffuse transport failed; using native renderer routing", failure);
-            close(); failed = true;
+            LanternClient.LOGGER.error("Tile diffuse transport failed at detail level {}; using native renderer routing",
+                level, failure);
+            reset(); failed = true;
             return false;
         }
     }
 
-    /** @param span the captured domain's width in chunks */
-    private void resources(int span, ByteBuffer staging) {
-        // Tables are at most half full and round up to a power of two: about 850
-        // faces a chunk column in the measured world fill three slots each.
-        int wanted = CoarseTileDirectory.ROWS + Math.clamp(Math.ceilDiv(6 * span * span, 64) * 64, 1024, 4032);
-        var device = RenderSystem.getDevice();
-        int limit = Math.min(device.getDeviceInfo().limits().maxTextureSizeForFormat(GpuFormat.RGBA32_SINT),
-            device.getDeviceInfo().limits().maxTextureSizeForFormat(GpuFormat.RGBA16_FLOAT));
-        if (limit < CoarseAtlas.WIDTH * CoarseAtlas.LAYERS || limit < CoarseTileDirectory.ROWS + 64)
-            throw new IllegalStateException("tile texture exceeds " + limit);
-        int rows = Math.min(wanted, limit / 64 * 64);
-        if (directory != null && directory.rows() == rows) return;
-        close();
-        int usage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
-        try {
-            keys = device.createTexture("Sunsun Lantern tile world faces", usage,
-                GpuFormat.RGBA32_SINT, CoarseAtlas.WIDTH, rows, 1, 1);
-            light = device.createTexture("Sunsun Lantern tile transport", usage,
-                GpuFormat.RGBA16_FLOAT, CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, rows, 1, 1);
-            keysView = device.createTextureView(keys); lightView = device.createTextureView(light);
-        } catch (RuntimeException failure) {
-            close();
-            throw failure;
-        }
-        directory = new CoarseTileDirectory(rows);
-    }
+    /** Whether a solve is running or waiting on the worker. */
+    boolean busy() { return pending != null; }
 
     private void accept(long now) {
         var job = pending;
@@ -363,7 +411,7 @@ final class CoarseTiles {
     }
 
     private int allocate(int rows, Tile target) {
-        int row = directory.allocate(rows);
+        int row = store.directory.allocate(rows);
         // Nearer tiles take the rows of the farthest ones.
         for (int i = order.size() - 1; row < 0 && i >= 0; i--) {
             Key key = order.get(i);
@@ -372,16 +420,16 @@ final class CoarseTiles {
             if (far == null || far.row < 0) continue;
             release(far);
             far.solved = null; far.field = null; far.fieldBytes = 0;
-            row = directory.allocate(rows);
+            row = store.directory.allocate(rows);
         }
         return row;
     }
 
     private void release(Tile tile) {
-        if (tile.row >= 0) directory.free(tile.row, tile.rows);
-        if (tile.priorRow >= 0) directory.free(tile.priorRow, tile.priorRows);
-        if (tile.stagedRow >= 0) directory.free(tile.stagedRow, tile.stagedRows);
-        directory.clear(tile.key.x, tile.key.y, tile.key.z);
+        if (tile.row >= 0) store.directory.free(tile.row, tile.rows);
+        if (tile.priorRow >= 0) store.directory.free(tile.priorRow, tile.priorRows);
+        if (tile.stagedRow >= 0) store.directory.free(tile.stagedRow, tile.stagedRows);
+        store.directory.clear(level, tile.key.x, tile.key.y, tile.key.z);
         tile.row = tile.priorRow = tile.stagedRow = -1; tile.rows = tile.faces = 0;
     }
 
@@ -393,9 +441,9 @@ final class CoarseTiles {
         do {
             int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
             staging.clear(); atlas.keys(staging, uploadedRows, count);
-            TextureUpload.write(encoder, keys, staging, 0, uploading.row + uploadedRows, CoarseAtlas.WIDTH, count);
+            TextureUpload.write(encoder, store.keys, staging, 0, uploading.row + uploadedRows, CoarseAtlas.WIDTH, count);
             staging.clear(); atlas.light(staging, uploadedRows, count);
-            TextureUpload.write(encoder, light, staging, 0, uploading.row + uploadedRows,
+            TextureUpload.write(encoder, store.light, staging, 0, uploading.row + uploadedRows,
                 CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
             uploadedRows += count; budget -= count;
         } while (uploadedRows < atlas.height() && budget > 0);
@@ -407,13 +455,13 @@ final class CoarseTiles {
         // Whole and not yet shown: show() moves the directory, so a draw never reads a half-written table.
         Tile tile = uploading.tile;
         Job job = uploading.job;
-        if (tile.stagedRow >= 0) directory.free(tile.stagedRow, tile.stagedRows);
+        if (tile.stagedRow >= 0) store.directory.free(tile.stagedRow, tile.stagedRows);
         tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
         tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation;
         settle(tile, job);
         if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={}",
             now, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
-            uploading.done.field().faceCount(), tile.fieldBytes, directory.usedRows(), job.generation, uploadNs, uploadPeakNs);
+            uploading.done.field().faceCount(), tile.fieldBytes, store.directory.usedRows(), job.generation, uploadNs, uploadPeakNs);
         uploading = null;
         trimFields();
     }
@@ -424,8 +472,8 @@ final class CoarseTiles {
         for (Tile tile : tiles.values()) {
             Key key = tile.key;
             if (tile.priorRow >= 0 && clock >= tile.priorEnd) {
-                directory.free(tile.priorRow, tile.priorRows);
-                directory.clearPrior(key.x, key.y, key.z);
+                store.directory.free(tile.priorRow, tile.priorRows);
+                store.directory.clearPrior(level, key.x, key.y, key.z);
                 tile.priorRow = -1;
             }
             if (tile.stagedRow < 0) continue;
@@ -435,7 +483,7 @@ final class CoarseTiles {
             if (generation > shown.generation()) {
                 if (generation != leading.generation()) {
                     // Solved for a Sun that was never shown and no longer will be.
-                    directory.free(tile.stagedRow, tile.stagedRows);
+                    store.directory.free(tile.stagedRow, tile.stagedRows);
                     tile.stagedRow = -1; tile.generation = 0; tile.checked = false;
                     continue;
                 }
@@ -448,22 +496,22 @@ final class CoarseTiles {
                 start = release.start(); duration = release.duration();
             }
             if (tile.priorRow >= 0) {
-                directory.free(tile.priorRow, tile.priorRows);
-                directory.clearPrior(key.x, key.y, key.z);
+                store.directory.free(tile.priorRow, tile.priorRows);
+                store.directory.clearPrior(level, key.x, key.y, key.z);
                 tile.priorRow = -1;
             }
             if (tile.row >= 0) {
                 tile.priorRow = tile.row; tile.priorRows = tile.rows; tile.priorEnd = start + duration;
-                directory.prior(key.x, key.y, key.z, tile.row, tile.mask, clockMs(start),
+                store.directory.prior(level, key.x, key.y, key.z, tile.row, tile.mask, store.clockMs(start),
                     Math.max(1, (int) Math.round(duration * 1000)));
             }
             if (tile.row < 0) {
-                tile.appearStart = clockMs(clock); tile.appearMs = (int) Math.round(APPEAR * 1000);
-            } else if (clockMs(clock) >= tile.appearStart + tile.appearMs) tile.appearMs = 0;
+                tile.appearStart = store.clockMs(clock); tile.appearMs = (int) Math.round(APPEAR * 1000);
+            } else if (store.clockMs(clock) >= tile.appearStart + tile.appearMs) tile.appearMs = 0;
             tile.row = tile.stagedRow; tile.rows = tile.stagedRows; tile.faces = tile.stagedFaces;
             tile.mask = tile.stagedMask;
             tile.stagedRow = -1;
-            directory.set(key.x, key.y, key.z, tile.row, tile.mask, tile.appearStart, tile.appearMs);
+            store.directory.set(level, key.x, key.y, key.z, tile.row, tile.mask, tile.appearStart, tile.appearMs);
             if (TIMING) LanternClient.LOGGER.info("GI tile show ns={} tile={} generation={} clock={} start={} duration={} fades={}",
                 now, key, generation, clock, start, duration, tile.priorRow >= 0);
         }
@@ -510,11 +558,14 @@ final class CoarseTiles {
     /** Keeps the nearest-first order and drops tiles that left the receiver domain. */
     private void reorder(CoarseScene.Snapshot captured, Vec3 eye) {
         Box receivers = Box.receivers(captured);
-        int x = (int) Math.floor(eye.x) >> 4, y = (int) Math.floor(eye.y) >> 4, z = (int) Math.floor(eye.z) >> 4;
-        if (receivers.equals(orderReceivers) && x == orderX && y == orderY && z == orderZ) return;
-        // A tile's boxes end at the domain's edge.
-        if (!receivers.equals(orderReceivers)) changed(null);
-        orderReceivers = receivers; orderX = x; orderY = y; orderZ = z;
+        var hole = captured.hole();
+        int shift = 4 + level;
+        int x = (int) Math.floor(eye.x) >> shift, y = (int) Math.floor(eye.y) >> shift, z = (int) Math.floor(eye.z) >> shift;
+        if (receivers.equals(orderReceivers) && java.util.Objects.equals(hole, orderHole)
+            && x == orderX && y == orderY && z == orderZ) return;
+        // A tile's boxes end at the domain's edge; tiles that leave the hole the finer set fills are looked at again.
+        if (!receivers.equals(orderReceivers) || !java.util.Objects.equals(hole, orderHole)) changed(null);
+        orderReceivers = receivers; orderHole = hole; orderX = x; orderY = y; orderZ = z;
         order = order(receivers, x, y, z);
         var live = new HashSet<>(order);
         edited.retainAll(live);
@@ -522,7 +573,7 @@ final class CoarseTiles {
             if (live.contains(tile.key)) return false;
             release(tile);
             if (uploading != null && uploading.tile == tile) {
-                directory.free(uploading.row, uploading.done.atlas().height());
+                store.directory.free(uploading.row, uploading.done.atlas().height());
                 uploading = null;
             }
             return true;
@@ -698,24 +749,18 @@ final class CoarseTiles {
         return keys;
     }
 
-    /** Forget every tile and keep the textures: the directory is cleared before the next draw. */
+    /** Forget every tile and give back its rows; the store keeps its textures. */
     void reset() {
         if (pending != null) { pending.result.cancel(false); pending = null; }
+        if (store.directory != null && epoch == store.epoch) {
+            for (Tile tile : tiles.values()) release(tile);
+            if (uploading != null) store.directory.free(uploading.row, uploading.done.atlas().height());
+        }
         uploading = null;
         tiles.clear(); edited.clear(); editNs = 0; hurried = false;
-        order = List.of(); orderReceivers = null; lapStarts = 0; walkShown = 0; retry = Integer.MAX_VALUE;
+        order = List.of(); orderReceivers = null; orderHole = null; lapStarts = 0; walkShown = 0;
+        retry = Integer.MAX_VALUE;
         walkFrom(0);
-        clockBase = Double.NaN;
-        if (directory != null) directory = new CoarseTileDirectory(directory.rows());
         failed = false;
-    }
-
-    void close() {
-        reset();
-        directory = null;
-        if (keysView != null) { keysView.close(); keysView = null; }
-        if (lightView != null) { lightView.close(); lightView = null; }
-        if (keys != null) { keys.close(); keys = null; }
-        if (light != null) { light.close(); light = null; }
     }
 }

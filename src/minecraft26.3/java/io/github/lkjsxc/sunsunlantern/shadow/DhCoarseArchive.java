@@ -142,13 +142,7 @@ final class DhCoarseArchive {
             return true;
         }
         var server = Minecraft.getInstance().getSingleplayerServer();
-        IDhApiLevelWrapper world = null;
-        if (server != null) {
-            var candidate = proxy.getSinglePlayerLevel();
-            if (candidate != null && candidate.getWrappedMcObject() == client) world = candidate;
-        } else for (var candidate : proxy.getAllLoadedLevelWrappers()) {
-            if (candidate.getWrappedMcObject() == client) { world = candidate; break; }
-        }
+        IDhApiLevelWrapper world = findLevel(client);
         if (world == null || world.getMinHeight() != bounds.y() * 16) return clear();
         clear();
         if (!registered) {
@@ -175,6 +169,19 @@ final class DhCoarseArchive {
         active = read;
         pending = WORKER.scheduleWithFixedDelay(read::step, 0, 40, TimeUnit.MILLISECONDS);
         return true;
+    }
+
+    /** Distant Horizons' wrapper of the client's world, or null while it has none open. */
+    static IDhApiLevelWrapper findLevel(ClientLevel client) {
+        var proxy = DhApi.Delayed.worldProxy;
+        if (proxy == null || !proxy.worldLoaded()) return null;
+        if (Minecraft.getInstance().getSingleplayerServer() != null) {
+            var candidate = proxy.getSinglePlayerLevel();
+            return candidate != null && candidate.getWrappedMcObject() == client ? candidate : null;
+        }
+        for (var candidate : proxy.getAllLoadedLevelWrappers())
+            if (candidate.getWrappedMcObject() == client) return candidate;
+        return null;
     }
 
     /** For the timing log: reads Distant Horizons refused, first reads that found nothing and that found
@@ -339,7 +346,7 @@ final class DhCoarseArchive {
         }
     }
 
-    private static boolean same(Decoded next, Decoded previous) {
+    static boolean same(Decoded next, Decoded previous) {
         if (next.first != previous.first || next.sections.size() != previous.sections.size()) return false;
         for (int i = 0; i < next.sections.size(); i++) {
             var section = next.sections.get(i);

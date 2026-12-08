@@ -22,7 +22,11 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 
 /** Incremental original-voxel capture over render distance and its resident margin.
- * Published columns and sections are immutable. This never changes the near scene. */
+ * Published columns and sections are immutable. This never changes the near scene.
+ *
+ * <p>At a detail level past zero the capture holds the cells Distant Horizons merges there instead,
+ * 2^level blocks on a side, in cell units, all read from it (see {@link #updateLevel}); the columns
+ * the block-detail tiles already serve are left out of its receivers, tile by tile (see {@link Hole}). */
 final class CoarseScene {
     private static final long CAPTURE_NS = 500_000;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
@@ -75,6 +79,13 @@ final class CoarseScene {
                 receiverWidth() << 4, height << 4, receiverDepth() << 4);
         }
     }
+    /** Columns of sections, inclusive, whose receivers a finer capture holds. */
+    record Hole(int minX, int minZ, int maxX, int maxZ) {
+        boolean contains(int sx, int sz) { return sx >= minX && sx <= maxX && sz >= minZ && sz <= maxZ; }
+    }
+    final int level;
+    private Hole hole;
+    private final DhLevelArchive levelArchive;
     private ClientLevel world;
     private Bounds bounds;
     // The ring read from Distant Horizons, and its columns whose first read has been applied.
@@ -85,8 +96,7 @@ final class CoarseScene {
     private ChunkAccess[] chunks;
     private long[] unloadedAt;
     private final BitSet dirty = new BitSet();
-    private final DhCoarseArchive archive = DistantHorizonsSupport.available()
-        && Boolean.parseBoolean(System.getProperty("sunsunlantern.dhArchive", "true")) ? new DhCoarseArchive() : null;
+    private final DhCoarseArchive archive;
     private final Map<Integer, int[]> uniformCells = new HashMap<>();
     // A state's transport material, read once for the world. No block's map colour
     // depends on where it stands; the archive reads materials without a position too.
@@ -107,6 +117,16 @@ final class CoarseScene {
     // Sections whose content changed, the same way; past CHANGES, everything is taken to have.
     private final ArrayList<int[]> changedSections = new ArrayList<>(), publishedChanges = new ArrayList<>();
     private boolean changedEverything = true, publishedEverything = true;
+
+    CoarseScene() { this(0); }
+
+    CoarseScene(int level) {
+        this.level = level;
+        boolean distant = DistantHorizonsSupport.available()
+            && Boolean.parseBoolean(System.getProperty("sunsunlantern.dhArchive", "true"));
+        archive = level == 0 && distant ? new DhCoarseArchive() : null;
+        levelArchive = level > 0 && distant ? new DhLevelArchive(level) : null;
+    }
 
     Snapshot snapshot() { return snapshot; }
 
@@ -150,6 +170,8 @@ final class CoarseScene {
 
     void clear() {
         if (archive != null) archive.clear();
+        if (levelArchive != null) levelArchive.clear();
+        hole = null;
         world = null; bounds = null; columns = null; chunks = null; unloadedAt = null;
         archiveWindow = null; archiveRead = new BitSet();
         dirty.clear(); uniformCells.clear(); materials.clear(); capture = null; snapshot = null;
@@ -265,9 +287,68 @@ final class CoarseScene {
         return publish();
     }
 
+    /**
+     * The merged cells of this capture's level around the camera, out to where Distant Horizons stops
+     * drawing them; every column is read from it. {@code inner}, the block-detail capture, keeps the
+     * receivers of the tiles it covers whole.
+     *
+     * @return null when Distant Horizons draws no cells at this level
+     */
+    Snapshot updateLevel(ClientLevel client, BlockPos camera, Snapshot inner) {
+        if (world != client) { clear(); world = client; }
+        int reach = levelArchive == null || !DhCoarseArchive.renderingEnabled() ? 0 : DhLevelArchive.reach(level);
+        if (reach <= 0) {
+            if (bounds != null) { clear(); world = client; }
+            return null;
+        }
+        int shift = 4 + level, scale = 1 << level;
+        // Bounds.reach() gives up the three sections a tile's alignment may cost.
+        int radius = Math.ceilDiv(reach, 16 << level) + TILE - 1;
+        int minY = Math.floorDiv(client.getMinSectionY(), scale), maxY = Math.ceilDiv(client.getMaxSectionY() + 1, scale);
+        // A margin past half the width: no column is the client's, and every receiver column is read.
+        Bounds next = new Bounds((camera.getX() >> shift) - radius, minY, (camera.getZ() >> shift) - radius,
+            2 * radius + 1, maxY - minY, 2 * radius + 1, 0, radius + 1);
+        if (!next.equals(bounds)) move(next, camera.getY() >> shift);
+        Hole nextHole = null;
+        if (inner != null && inner.sectionWidth() > 0 && inner.sectionDepth() > 0) {
+            int tile = (TILE * 16) << level;
+            int tx0 = Math.ceilDiv(inner.sectionX() << 4, tile), tx1 = Math.floorDiv(inner.sectionX() + inner.sectionWidth() << 4, tile) - 1;
+            int tz0 = Math.ceilDiv(inner.sectionZ() << 4, tile), tz1 = Math.floorDiv(inner.sectionZ() + inner.sectionDepth() << 4, tile) - 1;
+            if (tx1 >= tx0 && tz1 >= tz0) nextHole = new Hole(tx0 * TILE, tz0 * TILE, (tx1 + 1) * TILE - 1, (tz1 + 1) * TILE - 1);
+        }
+        if (!java.util.Objects.equals(nextHole, hole)) { hole = nextHole; changed = true; }
+        levelArchive.request(client, bounds);
+        long deadline = System.nanoTime() + CAPTURE_NS;
+        while (System.nanoTime() < deadline) {
+            var distant = levelArchive.poll();
+            if (distant == null) break;
+            int column = column(distant.x(), distant.z());
+            if (column < 0) continue;
+            archiveRead.set(column);
+            var sections = distant.sections();
+            for (int sy = distant.firstSection(); sy < distant.lastSection(); sy++) {
+                if (sy < bounds.y || sy >= bounds.y + bounds.height) continue;
+                var prior = columns[column].images[sy - bounds.y];
+                var section = sections.isEmpty() ? null : sections.get(sy - distant.firstSection());
+                if (prior != null && section != null && prior.receivers == section.receivers
+                    && section.data.reuseGeometry(prior.data) == prior.data) { archiveSame++; continue; }
+                archiveSet++;
+                set(column, sy, section == null ? null : new Image(section.data, section.receivers, true));
+            }
+        }
+        if (TIMING && deadline - loggedNs > 1_000_000_000L) {
+            int read = archiveRead.cardinality();
+            if (read != loggedArchive || archiveSet != loggedSet) io.github.lkjsxc.sunsunlantern.LanternClient.LOGGER.info(
+                "GI level {} capture ns={} read={} columns={} set={} same={} receivers={} hole={}", level, deadline, read,
+                columns.length, archiveSet, archiveSame, receivers, hole);
+            loggedNs = deadline; loggedArchive = read; loggedSet = archiveSet; loggedSame = archiveSame;
+        }
+        return publish();
+    }
+
     Snapshot publish() {
         if (snapshot == null || changed) {
-            snapshot = new Snapshot(this, generation, bounds, columns.clone(), receivers, null);
+            snapshot = new Snapshot(this, generation, bounds, columns.clone(), receivers, null, hole);
             changed = false;
             publishedEverything |= changedEverything || publishedChanges.size() + changedSections.size() > CHANGES;
             if (!publishedEverything) publishedChanges.addAll(changedSections);
@@ -288,6 +369,10 @@ final class CoarseScene {
         for (int sz = Math.max(minZ, bounds.z); sz <= Math.min(maxZ, bounds.z + bounds.depth - 1); sz++)
             for (int sx = Math.max(minX, bounds.x); sx <= Math.min(maxX, bounds.x + bounds.width - 1); sx++) {
                 int column = column(sx, sz);
+                if (level > 0) {
+                    if (!archiveRead.get(column)) return false;
+                    continue;
+                }
                 if (chunks[column] == null) {
                     // A tile solved before the ring around it was read would be solved again for each column.
                     if (archiveWindow != null && archiveWindow.coversColumn(sx, sz) && !archiveRead.get(column)) return false;
@@ -301,6 +386,7 @@ final class CoarseScene {
 
     /** Nothing resident is left to read, and the ring has had its first read. */
     boolean quiet() {
+        if (level > 0) return archiveRead.cardinality() >= columns.length;
         return capture == null && dirty.isEmpty() && (archiveWindow == null || archiveRead.cardinality() >= archiveColumns);
     }
 
@@ -598,12 +684,15 @@ final class CoarseScene {
         private final Column[] columns;
         private final int receivers;
         private final Map<Integer, List<Emitter>> nearby;
+        private final Hole hole;
         private volatile List<CoarseField.Bounds> regions;
         private Snapshot(CoarseScene owner, long generation, Bounds bounds, Column[] columns, int receivers,
-                         Map<Integer, List<Emitter>> nearby) {
+                         Map<Integer, List<Emitter>> nearby, Hole hole) {
             this.owner = owner; this.generation = generation; this.sectionBounds = bounds;
-            this.columns = columns; this.receivers = receivers; this.nearby = nearby;
+            this.columns = columns; this.receivers = receivers; this.nearby = nearby; this.hole = hole;
         }
+        /** Columns whose receivers a finer capture holds, or null. */
+        Hole hole() { return hole; }
         CoarseField.Bounds bounds() { return sectionBounds.blocks(); }
         int sectionX() { return sectionBounds.receiverX(); }
         int sectionY() { return sectionBounds.y; }
@@ -616,7 +705,7 @@ final class CoarseScene {
         int archiveReach() { return sectionBounds.archiveMargin > 0 ? sectionBounds.reach() : 0; }
 
         private boolean hasReceivers(int x, int y, int z) {
-            if (!sectionBounds.receiverColumn(x, z)) return false;
+            if (!sectionBounds.receiverColumn(x, z) || hole != null && hole.contains(x, z)) return false;
             var image = section(x, y, z);
             return image != null && image.receivers;
         }
@@ -647,7 +736,7 @@ final class CoarseScene {
             }
             var frozen = new HashMap<Integer, List<Emitter>>();
             lists.forEach((key, value) -> frozen.put(key, List.copyOf(value)));
-            var result = new Snapshot(owner, generation, bounds, columns, receivers, Map.copyOf(frozen));
+            var result = new Snapshot(owner, generation, bounds, columns, receivers, Map.copyOf(frozen), hole);
             result.regions = regions;
             return result;
         }
@@ -686,6 +775,7 @@ final class CoarseScene {
                 int x0 = b.receiverX() - b.x, z0 = b.receiverZ() - b.z;
                 for (int y = 0; y < b.height; y++) for (int z = z0; z < z0 + b.receiverDepth(); z++)
                     for (int x = x0; x < x0 + b.receiverWidth(); x++) {
+                    if (hole != null && hole.contains(b.x + x, b.z + z)) continue;
                     var image = columns[x + b.width * z].images[y];
                     if (image != null && image.receivers) found.add(new CoarseField.Bounds(
                         (b.x + x) << 4, (b.y + y) << 4, (b.z + z) << 4, 16, 16, 16));
