@@ -332,9 +332,12 @@ unfinished predecessor may still carry light from an older opening. A blend conf
 consecutive sun keys retains the same geometry and emitters. A later non-solar ticket
 drops that proof for any surviving blend. A dark sun target qualifies for reopening
 only when every earlier receiver face also has full coverage and zero radiance. In that case,
-or when a search reaches unknown terrain or its budget, the renderer revokes the
-whole publication. The optional GI timing log records the reason and the number
-of masked cells. Every geometry revision rejects older results and unfinished uploads.
+or when a search reaches unknown terrain or its budget, the renderer drops the
+whole near publication without masking it: every receiver takes the far table,
+which holds the same light more coarsely, until the near field has solved
+again. Masking them black instead blanked the ground around the camera for
+seconds when a lamp 40 blocks away went out. The optional GI timing log records
+the reason and the number of cells. Every geometry revision rejects older results and unfinished uploads.
 The worker uses section changes to rebuild affected links. A camera recenter keeps the overlapping world cells in a wrapped texture and
 invalidates new cells through a separate validity texture. It needs no radiance
 copy. After a completed solve, a shift along X clears the departing spans in
@@ -560,57 +563,16 @@ slice time, rather than treating that target as a hard deadline.
 
 CoarseAtlas stores exact world-face keys and five half-float layers in a sparse
 integer hash table. Full voxel positions and normals prevent coarse cells from
-joining opposite sides of thin walls or roofs. An immutable completed table
-stays bound while its replacement is uploaded in rows. Matching completed faces
-blend; missing replacement faces retain the prior completed endpoint. A separate
-mask records section residency and endpoint validity for four-block tiles.
-A revoked receiver stays black until a solve replaces it. Texture
-allocation checks use each format's declared device limits. An oversized or
-failed replacement is reported and selects native renderer routing until the
-world or quality state is reset; it does not silently freeze an old celestial
-key or pretend to cover the remaining render distance. Failed resources are not
-retried every frame. This is the explicit unsupported-resource exception. The
-mesh skylight/block-light fallback lights a full-cube face only while no table
-supplies it: in a section with no captured voxel data, or in a captured section
-whose solve has not been published. Solved faces take no mesh light. Column load/unload events change residency, not captured geometry. Immutable
-images survive within the capture overlap; reloads refresh height metadata and
-compare voxel and source contents before advancing revisions. The first coarse solve waits for
-captured receiver data. A dedicated worker runs successive bounded solve and
-encode steps independently of render cadence. New captures extend the next solve
-while the pinned worker continues to publication. If an
-older pinned or displayed snapshot already knows that section, the returning
-capture is checked against its geometry and sources. A genuine edit or
-changed recapture revokes receiver tiles that depended on it. The coarse solver
-records exact material and sky-height reads in packed voxel masks. It records
-angular visibility reads that supplied sky or a sampled donor for each
-transport group, along with actual point-light contributions and source
-neighborhoods for bulk recapture. Revocation follows
-links between donor groups through the quality's Jacobi sweep count. The render
-mask groups the resulting receivers into tiles.
-Primary dependencies refresh on each source key. Each completed endpoint keeps
-its own immutable evidence and can share the frozen topology.
-
-Capture comparison and held-source removal run before celestial admission, so
-a newly discovered hazard retires the upload before it can justify a new Sun.
-The existing R8 capture texture carries known/current-revoked/previous-revoked
-bits. Both endpoints are checked before lookup, and revoked known receivers stay
-black until a fresh solve replaces them. For a confirmed placed-source edit with
-unchanged geometry, the coarse solver records the source's block position for
-each direct contribution and carries that attribution through the same donor
-links. The render thread publishes corrected half-float colors for the affected
-faces before the next draw. The correction retains sky, daylight and unchanged
-sources, including in the inspection layers. Geometry revocation takes precedence
-when an edit also invalidates a face. An endpoint keeps its revocation set when
-it changes from current to previous. The mask uploads after endpoint publication
-and retirement, before drawing. Stable receiver residency and endpoint validity
-reuse the mask. Horizontal camera movement spreads uploads across frames and
-paces worker slices while a valid endpoint remains available. An edit cancels the
-pinned worker and retires unfinished uploads. The render thread checks the
-completed job's epoch before publication. Unaffected completed regions remain
-bound. Completed
-lookups are limited to currently captured sections, so this preserves overlap
-across relocation rather than unbounded travel history. World/quality resets and
-unsupported resources still clear the publication.
+joining opposite sides of thin walls or roofs. Texture allocation checks use
+each format's declared device limits. A failed tile texture is reported and
+selects native renderer routing until the world or quality state is reset;
+failed resources are not retried every frame. The mesh skylight/block-light
+fallback lights a full-cube face only while no tile supplies it: outside the
+captured sections, or in a tile that has not been solved yet. Solved faces take
+no mesh light, and a solved black face stays black. Column load/unload events
+change residency, not captured geometry. Immutable section images survive
+within the capture overlap; a reload or recapture with the same voxels, heights
+and sources keeps the old image, and tiles compare sections by that identity.
 
 The 32³ near field blends across its three-block domain collar and the existing
 camera taper from 8 to 16 blocks. Relocation retains the displayed collar until
@@ -621,25 +583,25 @@ or vertical jumps still require a coarse handoff. The near solver's completed
 radiance bytes and fully covered pixels are unchanged. Pixels already partly
 using the former coarse estimate intentionally inherit the new transport.
 
-A whole-domain solve starts again whenever its bounds move, a section is
-captured or a block changes. Over render distance 8 it has about 230,000 faces
-and needs many seconds, so a walking player would leave it behind and see the
-mesh fallback just past the near field. CoarseTiles therefore solves the same
-transport in world-anchored tiles of four by four chunks and four sections of
-height, nearest first on its own low-priority worker. One CoarseField covers a
-tile and a collar of one section, with the same captured voxels, rays, reach,
-materials and sweep counts. The collar's faces give the tile its bounce across
-the border and are left to the tiles that own them.
+CoarseTiles solves the far field in world-anchored tiles of four by four chunks
+and four sections of height, nearest first on its own low-priority worker. A
+single solve over render distance 8 has about 230,000 faces, needs about 20 s
+and would start again whenever its bounds moved, a section was captured or a
+block changed, so a walking player left it behind; it was removed for that
+reason. One CoarseField covers a tile and a collar of one section, with the
+same captured voxels, rays, reach, materials and sweep counts as any other
+solve. The collar's faces give the tile its bounce across the border and are
+left to the tiles that own them.
 
 Every tile keeps its own small hash table in consecutive rows of one shared
-pair of textures (CoarseTileDirectory). The first 32 rows of the key texture are
-a directory with one texel per tile: first row, hash mask, and whether the table
-was solved after every edit in its reach. A finished tile is uploaded into
-free rows and the directory moves to them only when the last row is written, so
-replacing a tile touches no other tile and a draw never reads a half-written
-table. The shader consults the directory for a face that neither whole-domain
-endpoint supplies, whether missing or revoked, through the same lookup and the
-same coplanar filter; both sides of a tile border are entries of one table.
+pair of textures (CoarseTileDirectory). The first 64 rows of the key texture are
+a directory in two blocks with one texel per tile each: the tile's first row and
+hash mask, then the table it is fading in from with the fade's start and length.
+A finished tile is uploaded into free rows and the directory moves to them only
+when the last row is written, so replacing a tile touches no other tile and a
+draw never reads a half-written table. The shader finds a face through its
+tile's directory entry, inside the captured sections, and applies the coplanar
+filter; both sides of a tile border are entries of one table.
 
 A tile is solved once every resident section its rays can read has been
 captured, because an unread neighbour would stop rays and publish shade that is
@@ -652,14 +614,17 @@ tiles first. Crossing a chunk border therefore disturbs only tiles near the
 edge of the captured domain, and a domain that has moved away leaves a tile as
 it was. When the table is full, nearer tiles take the rows of the farthest.
 
-After an edit within a tile's reach, its table keeps lighting faces nothing else
-supplies, but cannot stand in for a revoked face until a solve begun after the
-change has replaced it, so a darkening edit still shows black first. No tile
-solve is cancelled: lava or water creeping through a cave revokes every second
-or two, and a solve stopped on each step would never end. Changes outside the
-reach, such as that cave far below the surface, do not disturb a tile. Tiles
-carry no held light, whose reach ends inside the near field. Light bounced more
-than once from beyond the collar is slightly low at a tile's edge.
+After an edit within a tile's reach the tile shows its last table until a solve
+of the changed capture is whole on the GPU, then fades to it over half a second.
+Nothing is drawn black or handed to mesh light while it waits, so far light
+follows an edit late, by the length of one tile solve, and never flashes. A
+face that did not exist before the edit takes mesh light until then. No tile
+solve is cancelled: lava or water creeping through a cave changes a section
+every second or two, and a solve stopped on each step would never end. Changes
+outside the reach, such as that cave far below the surface, do not disturb a
+tile. Tiles carry no held light, whose reach ends inside the near field's
+taper. Light bounced more than once from beyond the collar is slightly low at
+a tile's edge.
 
 DH uses the shared fragment helper with its own material color and face
 orientation. Its geometry can remain coarser than the voxel receiver positions;
@@ -704,21 +669,21 @@ native/legacy routing; Fast and Full select solver quality, not a different
 coarse optical model. The frame owner freezes one celestial sample and one
 camera exposure gain before submitting the near/far frame. The asynchronous
 transport uses the hysteresis-quantized celestial key, not a second time model.
-The first key is admitted immediately for progressive cold near light. The
-first complete coarse atlas can publish when it matches the issued key. A later
-celestial proposal is pinned while coarse transport and row uploads prepare it;
-ordinary near geometry and source edits continue with the admitted Sun. Only a
-GPU-ready proposal is admitted to near publication, after the prior celestial
-release has settled. The accepted near ticket then releases both endpoints from
-the same clock and phase zero. Each admitted celestial generation is distinct,
+The first key is admitted immediately for progressive cold near light. A later
+celestial proposal is pinned while the tiles within one tile of the camera
+solve for it and upload their tables beside the ones shown; ordinary near
+geometry and source edits continue with the admitted Sun. Only a proposal those
+tiles hold whole on the GPU is admitted to near publication, after the prior
+celestial release has settled. The accepted near ticket then releases the near
+field and those tiles from the same clock and phase zero; farther tiles follow
+nearest first, each with its own half-second fade. Each admitted celestial generation is distinct,
 including an A-to-B-to-A reversal; geometry and held-light updates do not invent
 a new celestial generation. Desired keys can coalesce while the pinned proposal
 finishes. This preserves completed near values, but can delay warm celestial
 admission relative to the former near-only scheduler. Timing logs include the
 proposal, admission and shared release events. Cold interruptions still publish
-near bands progressively. When a completed coarse predecessor exists, its
-replacement begins a fresh fade on the same history clock at the first accepted
-cold band; a later zero-duration cold finish cannot snap that fade to its end.
+near bands progressively. Tiles that show an older Sun begin a fresh fade on
+the same history clock at the first accepted cold band; a later zero-duration cold finish cannot snap that fade to its end.
 Cold per-row publication and overlapping noncelestial edits have no single
 identical global near/coarse phase. The strict shared-release contract applies
 to the coordinated warm celestial transition.
@@ -797,26 +762,9 @@ on normal client shutdown; an interrupted or overrun recording retains the
 `.partial` suffix. The recorder allocates no GPU resource. The measurement
 fixtures and frame marker conventions are in `tools/waves`.
 
-Optional `-Dsunsunlantern.giCoarseTrace=/path/to/coarse.csv` records the coarse
-publication owner. Set `-Dsunsunlantern.giCoarsePoints=x,y,z,normal;...` for fixed
-world-face witnesses; without points it writes frame metrics only. Each selected
-receiver records retained/current source coefficients, sun, traced sky, signed
-emitter residual, first and higher bounce, total incident and self emission.
-Decoded uploaded half floats are reported separately. These are CPU values
-before material, texture, exposure and fog, not GPU readback. Unknown and pending
-samples carry a state with empty values; completed black stays valid zero.
-
-The coarse trace records capture timing and section progress, worker/encoding
-slices, row upload bytes, endpoint completion and blend, first availability,
-first positive light and settle events. Cached memory counts are referenced
-Java storage estimates, including shared near voxel arrays. Distinct captures
-can count shared arrays again, while object overhead and mutable capture-owner
-storage are not fully enumerated. These are quiescent retained-storage estimates,
-not process RSS or a measured worker peak. A running mutable worker's total
-memory is unavailable until completion. Trace memory and witness selection run
-on the worker and are included in its observed slice cost. The bounded writer
-preserves `.partial` on failure or overflow and refuses to overwrite existing
-traces. Disabled recording creates no per-frame trace data.
+`-Dsunsunlantern.giTiming=true` logs each tile solve, publication and display
+change with its worker time, face count and rows in use, and each celestial
+proposal, admission and shared release.
 
 Crossed vertical terrain quads take incident light from the upward face directly
 under their column, looking down one extra cell for a two-block plant. Both sides

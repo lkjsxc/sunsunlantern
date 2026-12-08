@@ -414,7 +414,11 @@ public final class GiTerrain extends RenderPipeline {
             else if (edited || removal) editMask = classifyEdits(nextScene, next, removedEmitter, settledSource);
         }
         if (reset || editMask != null && editMask.fallback() != null) {
-            PUBLICATION.invalidate(!reset);
+            // An edit whose reach cannot be bounded hands every receiver to the far
+            // table, which holds the same light more coarsely until this field has
+            // solved again. Drawing them black instead blanked the ground around the
+            // camera for seconds whenever a lamp 40 blocks away went out.
+            PUBLICATION.invalidate(false);
             revokeMeter();
             CAPTURED_COLUMNS.clear();
             fullySubmitted = null;
