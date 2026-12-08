@@ -96,6 +96,8 @@ final class CoarseScene {
     private Capture capture;
     private long generation;
     private boolean changed;
+    /** For the timing log: archive sections that replaced another, and ones that came again unchanged. */
+    private long archiveSet, archiveSame, loggedSet, loggedSame;
     private Snapshot snapshot;
     private long loggedNs;
     private int loggedDirty, loggedArchive;
@@ -209,6 +211,11 @@ final class CoarseScene {
                     // archive can supply a native result from a later DH edit.
                     if (prior != null && !prior.archived && (section == null || unloadedAt[column] == 0
                         || distant.editTime() - unloadedAt[column] <= 0)) continue;
+                    // Distant Horizons reports a chunk as modified when nothing in it moved, and every such
+                    // read comes here: the same cells must not send the tiles around them to be solved again.
+                    if (prior != null && prior.archived && section != null && prior.receivers == section.receivers
+                        && section.data.reuseGeometry(prior.data) == prior.data) { archiveSame++; continue; }
+                    archiveSet++;
                     set(column, sy, section == null ? null : new Image(section.data, section.receivers, true));
                 }
             }
@@ -250,7 +257,9 @@ final class CoarseScene {
             int read = archiveRead.cardinality();
             if (archiveWindow != null && read != loggedArchive) io.github.lkjsxc.sunsunlantern.LanternClient.LOGGER.info(
                 "GI archive ns={} read={} rings={} width={}", deadline, read, bounds.archiveMargin, bounds.width);
-            loggedNs = deadline; loggedDirty = waiting; loggedArchive = read;
+            if (archiveSet != loggedSet || archiveSame != loggedSame) io.github.lkjsxc.sunsunlantern.LanternClient.LOGGER.info(
+                "GI archive sections ns={} set={} same={}", deadline, archiveSet, archiveSame);
+            loggedNs = deadline; loggedDirty = waiting; loggedArchive = read; loggedSet = archiveSet; loggedSame = archiveSame;
         }
         return publish();
     }

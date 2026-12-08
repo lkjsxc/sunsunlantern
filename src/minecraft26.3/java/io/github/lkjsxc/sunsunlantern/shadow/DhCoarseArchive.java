@@ -238,9 +238,14 @@ final class DhCoarseArchive {
                 // Pace discovery of generated columns and retry data missing
                 // during warm-up without repeating whole-ring refreshes.
                 nextBackground = now + BACKGROUND_INTERVAL;
-                var pos = ring.get(nextBackgroundColumn);
-                nextBackgroundColumn = (nextBackgroundColumn + 1) % ring.size();
-                if (!edits.containsKey(pos)) readFresh(pos, 0);
+                // Distant Horizons may still be loading its data when the ring is first read. Columns it then
+                // had nothing for come one after another, and at one each interval the tiles around them
+                // were solved again for minutes: a step that finds new data is followed by the next at once.
+                for (int tried = 0; tried < ring.size() && System.nanoTime() - now < STEP_NS; tried++) {
+                    var pos = ring.get(nextBackgroundColumn);
+                    nextBackgroundColumn = (nextBackgroundColumn + 1) % ring.size();
+                    if (!edits.containsKey(pos) && readFresh(pos, 0)) nextBackground = now;
+                }
             } catch (RuntimeException failure) {
                 if (!reportedFailure) {
                     LanternClient.LOGGER.warn("Distant Horizons terrain read failed; retaining mesh lighting for missing data", failure);
@@ -255,32 +260,34 @@ final class DhCoarseArchive {
             finally { warmCache = null; }
         }
 
-        private void readFresh(Position pos, long editTime) {
+        /** @return whether the column's sections changed */
+        private boolean readFresh(Position pos, long editTime) {
             try (var cache = repo.createSoftCache()) {
-                read(pos, cache, editTime);
+                return read(pos, cache, editTime);
             }
         }
 
-        private void read(Position pos, IDhApiTerrainDataCache cache, long editTime) {
+        private boolean read(Position pos, IDhApiTerrainDataCache cache, long editTime) {
             boolean first = attempted.add(pos);
             boolean reported = false;
             try {
                 var result = repo.getAllTerrainDataAtChunkPos(level, pos.x, pos.z, cache);
-                if (active != this || !result.success) return;
+                if (active != this || !result.success) return false;
                 var newest = edits.get(pos);
-                if (newest != null && (editTime == 0 || newest.observed - editTime > 0)) return;
+                if (newest != null && (editTime == 0 || newest.observed - editTime > 0)) return false;
                 var bounds = window.bounds;
                 var decoded = result.payload == null ? NONE
                     : decode(result.payload, pos, bounds.y(), bounds.y() + bounds.height());
                 trace(pos, "query sections=" + decoded.sections.size() + " edit=" + (editTime != 0));
                 var previous = published.get(pos);
-                if (previous == null ? decoded.sections.isEmpty() : editTime == 0 && same(decoded, previous)) return;
+                if (previous == null ? decoded.sections.isEmpty() : editTime == 0 && same(decoded, previous)) return false;
                 published.put(pos, decoded);
                 // Data that can no longer be used takes the sections it gave before with it.
                 var range = decoded.sections.isEmpty() && previous != null ? previous : decoded;
                 ready.add(new Chunk(ticket, pos.x, pos.z, range.first, range.first + range.sections.size(),
                     editTime, decoded.sections));
                 reported = true;
+                return true;
             } finally {
                 // Nothing to show for the column, yet whoever waits for the ring must hear of it.
                 if (first && !reported && active == this) ready.add(new Chunk(ticket, pos.x, pos.z, 0, 0, 0, List.of()));
