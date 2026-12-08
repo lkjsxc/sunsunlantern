@@ -470,6 +470,10 @@ final class CoarseScene {
             int x = bounds.x + column % bounds.width, z = bounds.z + column / bounds.width;
             if (window != null && window.coversColumn(x, z)) continue;
             archiveRead.clear(column);
+            // Inside the ring a column is the client's from here on, but its chunk may not have come or been
+            // read yet. What Distant Horizons held stays until each section is captured: dropped at once it
+            // left a hole, and the tiles around were solved with it and showed its shade until the chunk came.
+            if (window != null && window.bounds().containsColumn(x, z, window.bounds().archiveMargin())) continue;
             for (int sy = bounds.y; sy < bounds.y + bounds.height; sy++) {
                 var image = columns[column].images[sy - bounds.y];
                 if (image != null && image.archived) set(column, sy, null);

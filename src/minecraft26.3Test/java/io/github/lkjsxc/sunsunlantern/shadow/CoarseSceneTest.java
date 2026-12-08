@@ -206,6 +206,9 @@ class CoarseSceneTest {
         var archived = new CoarseScene.Image(floor(List.of()).data(), true, true);
         var scene = scene(archived);
         var before = scene.snapshot();
+        // The camera came closer and the columns are now the client's: they keep what was read until captured.
+        scene.discardArchivedOutside(new DhCoarseArchive.Window(new CoarseScene.Bounds(-5, 0, -5, 20, 4, 11, 0, 1)));
+        assertSame(before, scene.publish());
         // A ring one column wide that no longer holds column 0.
         scene.discardArchivedOutside(new DhCoarseArchive.Window(new CoarseScene.Bounds(1, 0, 0, 10, 4, 1, 0, 1)));
         var away = scene.publish();
