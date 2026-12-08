@@ -64,6 +64,9 @@ public final class CoarseTerrain {
     private static final CoarseTiles LEVEL_TILES = new CoarseTiles(LEVEL, STORE);
     private static CoarseScene.Snapshot levelCaptured;
     private static boolean levelFailed, levelShown;
+    /** Block-detail solves between two level solves while the block-detail tiles stay busy. */
+    private static final int LEVEL_TURN = 3;
+    private static int blockStartedAtLevelTurn;
     // The Sun the near field displays: the admitted one once its release is accepted.
     private static Source tileShown;
 
@@ -157,11 +160,16 @@ public final class CoarseTerrain {
             return;
         }
         if (levelCaptured != null) {
-            // The block-detail tiles have the worker first; a level solve starts only while they wait for nothing.
+            // The block-detail tiles have the worker first. A level solve starts while they wait for nothing,
+            // or after LEVEL_TURN of theirs: at a wide render distance a moving camera keeps them solving,
+            // and merged cells inside their reach would otherwise keep Distant Horizons' own light.
+            int levelBefore = LEVEL_TILES.started();
+            boolean turn = !TILES.busy() || TILES.started() - blockStartedAtLevelTurn >= LEVEL_TURN;
             if (!LEVEL_TILES.update(LEVEL_CAPTURE, levelCaptured, eye, tileShown, requestedSource, RELEASES::get,
-                displayClock, requestedQuality, staging, now, !TILES.busy())) {
+                displayClock, requestedQuality, staging, now, turn)) {
                 LEVEL_TILES.reset(); levelFailed = true; levelCaptured = null;
             }
+            if (LEVEL_TILES.started() != levelBefore) blockStartedAtLevelTurn = TILES.started();
             levelShown = levelCaptured != null;
         } else if (levelShown) { LEVEL_TILES.reset(); levelShown = false; }
         STORE.flush(staging);

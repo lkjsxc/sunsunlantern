@@ -43,18 +43,34 @@ final class DhLevelArchive {
     DhLevelArchive(int level) { this.level = level; }
 
     /**
-     * Blocks from the camera out to which Distant Horizons draws cells of this level: past
-     * {@code 16 * unit * base^level} it draws this level, past {@code base} times that the next
-     * (LodQuadTree.calcDetailLevelFromDistance), and nothing past its own render distance. Zero
-     * when it draws none.
+     * Blocks from the camera out to which Distant Horizons draws cells of this level, or zero when it
+     * draws none. It chooses a level for a whole section of 64 cells by the distance to the section's
+     * centre: this level from {@code 16 * unit * base^level} blocks, the next from {@code base} times
+     * that (LodQuadTree.calcDetailLevelFromDistance). So a section of this level begins up to half its
+     * diagonal nearer than that distance, and one that begins inside Distant Horizons' render
+     * distance is drawn whole, up to a section past it.
      */
     static int reach(int level) {
         var quality = Config.Client.Advanced.Graphics.Quality.horizontalQuality.get();
         if (Config.Client.Advanced.Graphics.Quality.maxHorizontalResolution.get().detailLevel != 0) return 0;
-        double unit = 16.0 * quality.distanceUnitInBlocks, base = quality.quadraticBase;
-        int inner = (int) (unit * Math.pow(base, level)), outer = (int) (unit * Math.pow(base, level + 1));
-        int drawn = Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get() * 16;
-        return drawn > inner ? Math.min(outer, drawn) : 0;
+        return reach(level, 16.0 * quality.distanceUnitInBlocks, quality.quadraticBase,
+            Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get() * 16);
+    }
+
+    static int reach(int level, double unit, double base, int drawn) {
+        int section = 64 << level;
+        int outer = (int) (unit * Math.pow(base, level + 1));
+        return drawn > nearest(level, unit, base) ? Math.min(outer, drawn + section) : 0;
+    }
+
+    /** The nearest blocks, along x or z, at which a section of this level can begin. */
+    static int nearest(int level, double unit, double base) {
+        return (int) Math.floor(unit * Math.pow(base, level) / Math.sqrt(2)) - (32 << level);
+    }
+
+    static int nearest(int level) {
+        var quality = Config.Client.Advanced.Graphics.Quality.horizontalQuality.get();
+        return nearest(level, 16.0 * quality.distanceUnitInBlocks, quality.quadraticBase);
     }
 
     void clear() {
