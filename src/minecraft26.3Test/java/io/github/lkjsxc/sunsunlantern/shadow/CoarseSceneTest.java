@@ -113,7 +113,10 @@ class CoarseSceneTest {
         next.submit(Runnable::run, first.field(), dim, Quality.FAST);
         var second = next.result.join();
         assertTrue(second.relit());
-        assertEquals(0.5, second.atlas().component(second.atlas().slot(131, 0, 5, 1), 1, 0), 0.001);
+        // Half the Sun halves the face's light; what the beam gives it for a Sun of strength one stays.
+        int relit = second.atlas().slot(131, 0, 5, 1);
+        assertEquals(0.5, second.atlas().component(relit, 0, 0), 0.001);
+        assertEquals(first.atlas().component(near, 1, 0), second.atlas().component(relit, 1, 0), 0.001);
 
         // Sections out of reach leave the tile alone. One the Sun ray can read
         // re-lights it; one a gather ray can read needs new links.

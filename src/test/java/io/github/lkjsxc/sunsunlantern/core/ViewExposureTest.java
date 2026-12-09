@@ -62,11 +62,11 @@ final class ViewExposureTest {
         short[] data = new short[32 * 6 * DiffuseField.LAYERS * 4];
         int offset = (12*6+4) * DiffuseField.LAYERS * 4;
         data[offset+7] = Float.floatToFloat16(coverage ? 1 : 0);
-        for (int i = 4; i <= 6; i++) data[offset+i] = Float.floatToFloat16(light);
+        for (int i = 0; i <= 2; i++) data[offset+i] = Float.floatToFloat16(light);
         // The hidden rear wall has high radiance. It must never be selected.
         int rear = (14*6+4) * DiffuseField.LAYERS * 4;
         data[rear+7] = Float.floatToFloat16(1);
-        for (int i = 4; i <= 6; i++) data[rear+i] = Float.floatToFloat16(10);
+        for (int i = 0; i <= 2; i++) data[rear+i] = Float.floatToFloat16(10);
         return new DiffuseField.Band(8, 8, sweep, data);
     }
     private static void select(VisibleFaceMeter meter, Wall wall) {

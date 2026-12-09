@@ -130,6 +130,10 @@ public final class DiffuseField {
     private static final class FaceState {
         int[] hits;
         final float[] light;
+        // The beam's share of each entry of light, then the sky's: six values where light has three.
+        // What is left came from lamps. The three are kept apart through every bounce, so that a
+        // frame can give each source the strength it has now.
+        final float[] sources;
         Domain resolvedDomain;
         long dependencyBits, visibilityVersion = -1, validatedVersion = -1, primaryVersion;
         int material, computedLevel, tracedSamples, skyHits;
@@ -140,11 +144,12 @@ public final class DiffuseField {
 
         FaceState(Quality quality) {
             light = new float[3 * (quality.sweeps + 1)];
+            sources = new float[6 * (quality.sweeps + 1)];
         }
 
         long bufferBytes() {
             // Approximate 8-byte-aligned objects with compressed references.
-            return 96L + arrayBytes(hits.length) + arrayBytes(light.length);
+            return 96L + arrayBytes(hits.length) + arrayBytes(light.length) + arrayBytes(sources.length);
         }
 
         private static long arrayBytes(int length) {
@@ -681,6 +686,7 @@ public final class DiffuseField {
         } else {
             int slot = blockSlot + normal;
             boolean changed = ray.primary.write(current.light, 0);
+            ray.primary.writeSources(current.sources, 0);
             if (!reuseRadiance || changedMaterial || changed) primaryChanges.set(slot);
             byte emission = (byte) scene.emission(blockX, blockY, blockZ);
             // A retrace can select identical sky and radiance even when its donor
@@ -871,20 +877,37 @@ public final class DiffuseField {
         }
         if (changed) {
             float red = 0, green = 0, blue = 0;
-            int from = (sweep - 1) * 3;
+            float s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0;
+            int from = (sweep - 1) * 3, sourcesFrom = from * 2;
             for (int hit : state.hits) {
                 if (hit < 0) continue;
                 var donor = states[hit];
                 if (donor == null) continue;
                 int material = donor.material;
-                red += VoxelTransport.albedo(material, 0) * (donor.light[0] + (sweep == 1 ? 0 : donor.light[from]));
-                green += VoxelTransport.albedo(material, 1) * (donor.light[1] + (sweep == 1 ? 0 : donor.light[from + 1]));
-                blue += VoxelTransport.albedo(material, 2) * (donor.light[2] + (sweep == 1 ? 0 : donor.light[from + 2]));
+                float ar = VoxelTransport.albedo(material, 0), ag = VoxelTransport.albedo(material, 1),
+                    ab = VoxelTransport.albedo(material, 2);
+                float[] given = donor.sources;
+                if (sweep == 1) {
+                    red += ar * donor.light[0]; green += ag * donor.light[1]; blue += ab * donor.light[2];
+                    s0 += ar * given[0]; s1 += ag * given[1]; s2 += ab * given[2];
+                    s3 += ar * given[3]; s4 += ag * given[4]; s5 += ab * given[5];
+                } else {
+                    red += ar * (donor.light[0] + donor.light[from]);
+                    green += ag * (donor.light[1] + donor.light[from + 1]);
+                    blue += ab * (donor.light[2] + donor.light[from + 2]);
+                    s0 += ar * (given[0] + given[sourcesFrom]); s1 += ag * (given[1] + given[sourcesFrom + 1]);
+                    s2 += ab * (given[2] + given[sourcesFrom + 2]); s3 += ar * (given[3] + given[sourcesFrom + 3]);
+                    s4 += ag * (given[4] + given[sourcesFrom + 4]); s5 += ab * (given[5] + given[sourcesFrom + 5]);
+                }
             }
             int to = sweep * 3;
             red /= state.hits.length;
             green /= state.hits.length;
             blue /= state.hits.length;
+            float[] kept = state.sources;
+            int n = state.hits.length;
+            kept[2 * to] = s0 / n; kept[2 * to + 1] = s1 / n; kept[2 * to + 2] = s2 / n;
+            kept[2 * to + 3] = s3 / n; kept[2 * to + 4] = s4 / n; kept[2 * to + 5] = s5 / n;
             if (red != state.light[to] || green != state.light[to + 1] || blue != state.light[to + 2]) {
                 nextChanges.set(slot);
                 if (sweep == 1 || sweep == quality.sweeps) changedOutput(ordinal);
@@ -917,11 +940,17 @@ public final class DiffuseField {
             float first = sweep == 0 ? 0 : state.light[3 + c];
             float higher = sweep < 2 ? 0 : Math.max(0, state.light[sweep * 3 + c] - first);
             // Only matching shaded faces can interpolate their incident light.
-            // Inspection and exposure can still address each contributing layer.
-            pendingTexels[to + c] = Float.floatToFloat16(direct + first + higher);
-            pendingTexels[to + 4 + c] = Float.floatToFloat16(direct);
-            pendingTexels[to + 8 + c] = Float.floatToFloat16(first);
-            pendingTexels[to + 12 + c] = Float.floatToFloat16(higher);
+            float total = direct + first + higher;
+            pendingTexels[to + c] = Float.floatToFloat16(total);
+            // The same light by where it came from: the beam and the sky, each for a source of strength
+            // one, and lamps. A frame gives the first two the strength the Sun and the sky have now;
+            // see lanternSourced in the shaders.
+            int order = sweep < 2 || higher == 0 ? Math.min(sweep, 1) : sweep;
+            float beam = state.sources[c] + (order == 0 ? 0 : state.sources[order * 6 + c]);
+            float sky = state.sources[3 + c] + (order == 0 ? 0 : state.sources[order * 6 + 3 + c]);
+            pendingTexels[to + 4 + c] = Float.floatToFloat16(VoxelTransport.unit(beam, sun.power() * tint(sun, c)));
+            pendingTexels[to + 8 + c] = Float.floatToFloat16(VoxelTransport.unit(sky, sun.skyPower() * skyTint(sun, c)));
+            pendingTexels[to + 12 + c] = Float.floatToFloat16(Math.max(0, total - beam - sky));
             // A block that is not a cube shows its glow on its top alone, as it did when only that was solved:
             // on every side it hid the block's own texture.
             boolean side = !VoxelTransport.diffuse(state.material) && (pendingRow * facesPerRow + i) % 6 != 1;
@@ -935,6 +964,11 @@ public final class DiffuseField {
         pendingTexels[to + 11] = state.sunDetail;
         // The emitted RGB is unchanged. Its spare alpha certifies a dry full-footprint inset top.
         if (state.material == VoxelTransport.INSET_TOP && (pendingRow * facesPerRow + i) % 6 == 1) pendingTexels[to + 19] = Float.floatToFloat16(1);
+    }
+
+    private static float tint(Sun sun, int channel) { return channel == 0 ? sun.red() : channel == 1 ? sun.green() : sun.blue(); }
+    private static float skyTint(Sun sun, int channel) {
+        return channel == 0 ? sun.skyRed() : channel == 1 ? sun.skyGreen() : sun.skyBlue();
     }
 
     public float[] incident(int x, int y, int z, int normal) {

@@ -204,9 +204,10 @@ public final class CoarseTerrain {
             int x = (int) Math.floor(eye.x), y = (int) Math.floor(eye.y), z = (int) Math.floor(eye.z);
             bytes.putInt(x).putInt(y).putInt(z).putInt(0);
             bytes.putFloat((float) (eye.x - x)).putFloat((float) (eye.y - y)).putFloat((float) (eye.z - z)).putFloat(0);
-            // A tile's table already contains evaluated light from its own Sun;
-            // the mesh fallback takes the near owner's quantized key.
-            CelestialUniforms.primary(bytes, viewSun, ViewCelestial.gain());
+            // A tile's table keeps its light for sources of strength one, in its own Sun's direction: the
+            // frame's Sun gives the strength. The mesh fallback takes the near owner's quantized direction.
+            CelestialUniforms.primary(bytes, viewSun, ViewCelestial.active() ? ViewCelestial.state().transport() : viewSun,
+                ViewCelestial.gain());
             float night = ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0;
             bytes.putFloat(night);
             // The reach fade ends the outermost tile set. Distant Horizons' mesh past the tiles takes

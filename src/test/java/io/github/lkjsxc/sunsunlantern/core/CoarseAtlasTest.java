@@ -37,7 +37,7 @@ class CoarseAtlasTest {
         for (var f : faces) {
             int slot = atlas.slot(f.x(), f.y(), f.z(), f.normal());
             assertTrue(slot >= 0);
-            assertEquals(f.primary()[0], atlas.component(slot, 1, 0));
+            assertEquals(f.primary()[0] + .125f + .0625f, atlas.component(slot, 0, 0));
         }
         assertEquals(-1, atlas.slot(0, -62, -17, 0));
         assertEquals(-1, atlas.slot(0, -64, -16, 0));
@@ -69,9 +69,10 @@ class CoarseAtlasTest {
             assertEquals(f.x(), keys.getInt(i * 16));
             assertEquals(2, keys.getInt(i * 16 + 12));
             assertEquals(.6875f, Float.float16ToFloat(light.getShort(i * 40)));
-            assertEquals(.5f, Float.float16ToFloat(light.getShort(i * 40 + 8)));
-            assertEquals(.125f, Float.float16ToFloat(light.getShort(i * 40 + 16)));
-            assertEquals(.0625f, Float.float16ToFloat(light.getShort(i * 40 + 24)));
+            // By source: none from the beam or the sky here, so all of it counts as lamps'.
+            assertEquals(0f, Float.float16ToFloat(light.getShort(i * 40 + 8)));
+            assertEquals(0f, Float.float16ToFloat(light.getShort(i * 40 + 16)));
+            assertEquals(.6875f, Float.float16ToFloat(light.getShort(i * 40 + 24)));
         }
         assertTrue(atlas.maximumProbes() <= CoarseAtlas.MAX_PROBES);
         assertEquals((long) atlas.height() * CoarseAtlas.ROW_BYTES, atlas.bufferBytes());

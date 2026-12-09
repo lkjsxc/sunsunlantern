@@ -17,9 +17,9 @@ layout(std140) uniform LanternCoarse {
     ivec4 CoarseOrigin; // captured section origin; display clock in ms
     ivec4 CoarseCamera; // integer world eye; retain exact block coordinates near world limits
     vec4 CoarseFraction; // fractional eye
-    vec4 CoarsePrimary;
-    vec4 CoarseBeam;
-    vec4 CoarseSkyLight;
+    vec4 CoarsePrimary; // the solved Sun's direction; the beam's power this frame
+    vec4 CoarseBeam; // the beam's colour this frame; exposure gain
+    vec4 CoarseSkyLight; // the sky's colour and power this frame
     vec4 CoarseMesh; // twilight weight for the coarse mesh fallback; blocks the tiles reach past render distance; fade width;
                      // daylight weight for Distant Horizons' mesh past the tiles
     ivec4 CoarseLevelGrid; // merged-cell tiles: captured cell-section width, height, depth; 1 tints their faces
@@ -67,7 +67,15 @@ vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albed
             int layer = mode >= 1 && mode <= 4 ? max(1, mode - 1) : 0;
             bool emissive = (key.w & 8) != 0;
             lanternCoarseSunMask = (key.w >> 4) & 511;
-            vec3 value = layer == 0 ? incident.rgb : texelFetch(LanternCoarseLight, base + ivec2(layer, 0), 0).rgb;
+            // A table keeps a face's light by its source: the beam's and the sky's for a source of strength
+            // one, and lamps'. Its light now is those at this frame's strengths; see lanternSourced.
+            vec3 fromBeam = layer > 1 ? vec3(0.0)
+                : CoarsePrimary.w * CoarseBeam.rgb * texelFetch(LanternCoarseLight, base + ivec2(1, 0), 0).rgb;
+            vec3 fromSky = layer == 1 || layer == 3 ? vec3(0.0)
+                : CoarseSkyLight.w * CoarseSkyLight.rgb * texelFetch(LanternCoarseLight, base + ivec2(2, 0), 0).rgb;
+            vec3 fromLamps = layer == 1 || layer == 2 ? vec3(0.0)
+                : texelFetch(LanternCoarseLight, base + ivec2(3, 0), 0).rgb;
+            vec3 value = fromBeam + fromSky + fromLamps;
             if (mode == 0 || mode == 1) {
                 value = giToLinear(albedo) * value;
                 if (emissive) value += lanternGlow(texelFetch(LanternCoarseLight, base + ivec2(4, 0), 0).rgb, giToLinear(albedo));

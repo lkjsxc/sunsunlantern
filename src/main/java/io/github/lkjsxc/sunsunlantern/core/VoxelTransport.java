@@ -72,6 +72,9 @@ public final class VoxelTransport {
 
     public record Spectrum(float r, float g, float b) {}
 
+    /** Light a source of this strength gave, as a source of strength one would have given it; none from no source. */
+    public static float unit(float light, float strength) { return strength > 1e-6f ? light / strength : 0; }
+
     /** Directional caster and independent diffuse sky irradiance, in linear RGB.
      * The legacy constructors retain the original power-scaled sky exactly. */
     public record Sun(double x, double y, double z, float power, float red, float green, float blue,
@@ -260,6 +263,8 @@ public final class VoxelTransport {
         private double px, py, pz;
         private int nx, ny, nz;
         private float red, green, blue;
+        // The beam's and the sky's share of the sum above; the rest came from lamps.
+        private float solarRed, solarGreen, solarBlue, skyRed, skyGreen, skyBlue;
         private boolean sunlit;
         private List<Emitter> lights;
         private List<HeldLight> held;
@@ -291,9 +296,11 @@ public final class VoxelTransport {
                 && ray.castSun(scene, sun, px, py, pz, sunReach, cellBlocks) == SKY;
             float solar = sunlit ? (float) cosine * sun.power : 0;
             float sky = sun.skyPower * skyVisibility;
-            red = solar * sun.red + sky * sun.skyRed;
-            green = solar * sun.green + sky * sun.skyGreen;
-            blue = solar * sun.blue + sky * sun.skyBlue;
+            solarRed = solar * sun.red; solarGreen = solar * sun.green; solarBlue = solar * sun.blue;
+            skyRed = sky * sun.skyRed; skyGreen = sky * sun.skyGreen; skyBlue = sky * sun.skyBlue;
+            red = solarRed + skyRed;
+            green = solarGreen + skyGreen;
+            blue = solarBlue + skyBlue;
             lights = scene.emitters((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz));
             this.held = held;
             emitter = heldEmitter = 0;
@@ -340,6 +347,12 @@ public final class VoxelTransport {
             result[offset + 1] = green;
             result[offset + 2] = blue;
             return changed;
+        }
+
+        /** The beam's light, then the sky's, of what {@link #write} gave: six values. */
+        void writeSources(float[] result, int offset) {
+            result[offset] = solarRed; result[offset + 1] = solarGreen; result[offset + 2] = solarBlue;
+            result[offset + 3] = skyRed; result[offset + 4] = skyGreen; result[offset + 5] = skyBlue;
         }
     }
 

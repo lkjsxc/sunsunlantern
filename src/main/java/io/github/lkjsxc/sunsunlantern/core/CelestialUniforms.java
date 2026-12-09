@@ -22,11 +22,40 @@ public final class CelestialUniforms {
         out.putFloat(sun.skyRed()).putFloat(sun.skyGreen()).putFloat(sun.skyBlue()).putFloat(sun.skyPower());
     }
 
+    /**
+     * The solved Sun's direction with the strength and colour its beam and the sky have this frame. The
+     * solved light is kept for sources of strength one, so the frame's strength is the one shown.
+     */
+    public static void primary(ByteBuffer out, VoxelTransport.Sun solved, VoxelTransport.Sun now, float gain) {
+        out.putFloat((float) solved.x()).putFloat((float) solved.y()).putFloat((float) solved.z()).putFloat(now.power());
+        out.putFloat(now.red()).putFloat(now.green()).putFloat(now.blue()).putFloat(gain);
+        out.putFloat(now.skyRed()).putFloat(now.skyGreen()).putFloat(now.skyBlue()).putFloat(now.skyPower());
+    }
+
+    /** A Sun's beam strength (colour times power) as one std140 vec4, or zero for none. */
+    public static void beamStrength(ByteBuffer out, VoxelTransport.Sun sun) {
+        if (sun == null) { for (int i = 0; i < 4; i++) out.putFloat(0); return; }
+        out.putFloat(sun.power() * sun.red()).putFloat(sun.power() * sun.green()).putFloat(sun.power() * sun.blue()).putFloat(0);
+    }
+
+    /** A Sun's sky strength (colour times power) as one std140 vec4, or zero for none. */
+    public static void skyStrength(ByteBuffer out, VoxelTransport.Sun sun) {
+        if (sun == null) { for (int i = 0; i < 4; i++) out.putFloat(0); return; }
+        out.putFloat(sun.skyPower() * sun.skyRed()).putFloat(sun.skyPower() * sun.skyGreen())
+            .putFloat(sun.skyPower() * sun.skyBlue()).putFloat(0);
+    }
+
     /** Three std140 vec4s retain the transport Sun and its ticket's world-locked detail cube. */
     public static void detailSun(ByteBuffer out, VoxelTransport.Sun sun, SunDetail.Region region, VoxelTransport.Domain domain) {
+        detailSun(out, sun, sun, region, domain);
+    }
+
+    /** @param now the Sun of this frame, whose beam strength the retained direction is shown with */
+    public static void detailSun(ByteBuffer out, VoxelTransport.Sun sun, VoxelTransport.Sun now, SunDetail.Region region,
+                                 VoxelTransport.Domain domain) {
         if (sun == null) { for (int i = 0; i < 12; i++) out.putFloat(0); return; }
-        out.putFloat((float) sun.x()).putFloat((float) sun.y()).putFloat((float) sun.z()).putFloat(sun.power());
-        out.putFloat(sun.red()).putFloat(sun.green()).putFloat(sun.blue()).putFloat(0);
+        out.putFloat((float) sun.x()).putFloat((float) sun.y()).putFloat((float) sun.z()).putFloat(now.power());
+        out.putFloat(now.red()).putFloat(now.green()).putFloat(now.blue()).putFloat(0);
         if (region == null) { for (int i = 0; i < 4; i++) out.putFloat(0); return; }
         out.putFloat(region.x() - domain.x() + .5f).putFloat(region.y() - domain.y() + .5f)
             .putFloat(region.z() - domain.z() + .5f).putFloat(region.radius() + .5f);

@@ -89,9 +89,7 @@ final class CameraExposureTest {
         var exposure = new CameraExposure();
         short[] row = new short[2 * DiffuseField.LAYERS * 4];
         for (int c = 0; c < 3; c++) {
-            row[4 + c] = Float.floatToFloat16(0.5f);
-            row[8 + c] = Float.floatToFloat16(0.25f);
-            row[12 + c] = Float.floatToFloat16(0.125f);
+            row[c] = Float.floatToFloat16(0.875f);
             row[16 + c] = Float.floatToFloat16(0.0625f);
         }
         row[7] = Float.floatToFloat16(1);
@@ -101,9 +99,9 @@ final class CameraExposureTest {
         assertFalse(exposure.addPublishedFace(band, Integer.MAX_VALUE, 1, 1, 1, true));
         assertTrue(exposure.addPublishedFace(band, 0, 0.5f, 0.5f, 0.5f, true));
         assertEquals(0.5, exposure.meanLuminance(), 1e-15);
-        row[12] = Float.floatToFloat16(Float.POSITIVE_INFINITY);
+        row[0] = Float.floatToFloat16(Float.POSITIVE_INFINITY);
         assertFalse(exposure.addPublishedFace(band, 0, 0, 1, 1, true));
-        row[12] = Float.floatToFloat16(-0.125f);
+        row[0] = Float.floatToFloat16(-0.125f);
         assertFalse(exposure.addPublishedFace(band, 0, 1, 1, 1, true));
         assertEquals(1, exposure.acceptedSamples());
     }

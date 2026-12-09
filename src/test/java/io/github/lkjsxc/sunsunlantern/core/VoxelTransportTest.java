@@ -236,6 +236,32 @@ final class VoxelTransportTest {
         }
     }
 
+    @Test void lightIsStoredBySourceForAStrengthOfOne() {
+        Scene scene = roof(VoxelTransport.DIFFUSE | 0xffffff, 3, VoxelTransport.DIFFUSE | 0x808080);
+        double y = 1 / Math.sqrt(1.09);
+        Sun noon = new Sun(.3 * y, y, 0, 1, 1, .9f, .8f, .5f, .6f, .8f, 1);
+        Sun dusk = new Sun(.3 * y, y, 0, .25f, 1, .5f, .25f, .125f, .5f, .5f, 1);
+        for (Quality quality : Quality.values()) {
+            short[] bright = finishImage(new DiffuseField(scene, DETAIL_DOMAIN, noon, quality), DETAIL_DOMAIN, false);
+            short[] dim = finishImage(new DiffuseField(scene, DETAIL_DOMAIN, dusk, quality), DETAIL_DOMAIN, false);
+            float[] beam = {1, .9f, .8f}, sky = {.5f * .6f, .5f * .8f, .5f};
+            int lit = 0;
+            for (int at = 0; at < bright.length; at += DiffuseField.LAYERS * 4) for (int c = 0; c < 3; c++) {
+                float total = Float.float16ToFloat(bright[at + c]);
+                float fromBeam = Float.float16ToFloat(bright[at + 4 + c]), fromSky = Float.float16ToFloat(bright[at + 8 + c]);
+                float lamps = Float.float16ToFloat(bright[at + 12 + c]);
+                // The three layers give the whole light back at the strength it was solved for.
+                assertEquals(total, beam[c] * fromBeam + sky[c] * fromSky + lamps, .002f + .002f * total);
+                assertEquals(0, lamps, .002f + .002f * total, "no lamp is here");
+                // A dimmer, redder Sun stores the same beam and sky layers.
+                assertEquals(fromBeam, Float.float16ToFloat(dim[at + 4 + c]), .002f + .004f * fromBeam);
+                assertEquals(fromSky, Float.float16ToFloat(dim[at + 8 + c]), .002f + .004f * fromSky);
+                if (fromBeam > 0 && fromSky > 0) lit++;
+            }
+            assertTrue(lit > 0);
+        }
+    }
+
     @Test void thirdsOfABlockHaveBinaryEndpointsAndPreserveEveryTransportChannel() {
         Scene scene = roof(VoxelTransport.DIFFUSE | 0xffffff, 3, VoxelTransport.DIFFUSE | 0x808080);
         for (Quality quality : Quality.values()) {
@@ -264,7 +290,7 @@ final class VoxelTransportTest {
                 assertTrue(Math.abs(exactEdge - (1 - count / 9.0)) <= 1.0 / 6 + 1e-6);
                 float beam = SunDetail.beam(light, 1, 0);
                 for (int sample = 0; sample < 9; sample++) {
-                    float shown = Float.float16ToFloat(after[at + 4]) + SunDetail.difference(word, sample) * beam;
+                    float shown = detailed.incident(0, 0, 0, 1)[0] + SunDetail.difference(word, sample) * beam;
                     assertEquals((mask >> sample & 1) * beam, shown, .0005f, "settled subcells are lit or shaded");
                 }
             }

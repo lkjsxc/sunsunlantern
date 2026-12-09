@@ -15,7 +15,14 @@ public final class CoarseAtlas {
     /** @param sunDetail the Sun on a 3 by 3 grid across the face (SunDetail's mask), or zero for one value */
     public record Face(int x, int y, int z, int normal, float[] primary,
                        float[] first, float[] higher, float sky, boolean sunlit,
-                       int emission, boolean inset, float[] celestial, int sunDetail) {
+                       int emission, boolean inset, float[] celestial, int sunDetail,
+                       float[] beamLight, float[] skyLight) {
+        /** With no sources told apart: everything that is not a lamp's counts as light from a sky of strength one. */
+        public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
+                    float sky, boolean sunlit, int emission, boolean inset, float[] celestial, int sunDetail) {
+            this(x, y, z, normal, primary, first, higher, sky, sunlit, emission, inset, celestial, sunDetail,
+                new float[3], celestial);
+        }
         public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
                     float sky, boolean sunlit, int emission, boolean inset, float[] celestial) {
             this(x, y, z, normal, primary, first, higher, sky, sunlit, emission, inset, celestial, 0);
@@ -100,10 +107,21 @@ public final class CoarseAtlas {
                     int material = scene.cell(m.x(), m.y(), m.z());
                     // A block that is not a cube shows its glow on its top alone; see DiffuseField.encodeFace.
                     boolean side = !VoxelTransport.diffuse(material) && m.normal() != 1;
+                    // The beam's light and the sky's, each as a source of strength one would give it.
+                    var sun = snapshot.sun();
+                    float[] celestial = celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher());
+                    float[] beam = celestial(m.solarPrimary(), sample.solarFirst(), sample.solarHigher());
+                    float[] sky = new float[3];
+                    for (int c = 0; c < 3; c++) {
+                        float solar = Math.min(beam[c], celestial[c]);
+                        beam[c] = VoxelTransport.unit(solar, sun.power() * (c == 0 ? sun.red() : c == 1 ? sun.green() : sun.blue()));
+                        sky[c] = VoxelTransport.unit(celestial[c] - solar,
+                            sun.skyPower() * (c == 0 ? sun.skyRed() : c == 1 ? sun.skyGreen() : sun.skyBlue()));
+                    }
                     return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
                         m.skyClass(), m.sunlit(), side ? 0 : m.emission(),
                         m.normal() == 1 && material == VoxelTransport.INSET_TOP,
-                        celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher()), m.sunDetail());
+                        celestial, m.sunDetail(), beam, sky);
                 }
             };
         }
@@ -152,10 +170,12 @@ public final class CoarseAtlas {
             short[] values = light[slot / WIDTH]; int to = slot % WIDTH * LAYERS * 4;
             for (int c = 0; c < 3; c++) {
                 float direct = face.primary[c], first = face.first[c], higher = face.higher[c];
-                values[to + c] = Float.floatToFloat16(direct + first + higher);
-                values[to + 4 + c] = Float.floatToFloat16(direct);
-                values[to + 8 + c] = Float.floatToFloat16(first);
-                values[to + 12 + c] = Float.floatToFloat16(higher);
+                float total = direct + first + higher;
+                values[to + c] = Float.floatToFloat16(total);
+                // The same light by its source: the Sun's beam, the sky, lamps. See DiffuseField.encodeFace.
+                values[to + 4 + c] = Float.floatToFloat16(face.beamLight[c]);
+                values[to + 8 + c] = Float.floatToFloat16(face.skyLight[c]);
+                values[to + 12 + c] = Float.floatToFloat16(Math.max(0, total - face.celestial[c]));
                 values[to + 16 + c] = Float.floatToFloat16((face.emission & 15) / 15.0f
                     * VoxelTransport.emitterTint(face.emission >>> 4, c));
             }

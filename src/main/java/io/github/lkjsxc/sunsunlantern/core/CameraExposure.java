@@ -62,12 +62,11 @@ public final class CameraExposure {
     }
 
     private static float outgoing(short[] row, int at, float albedo) {
-        float direct = Float.float16ToFloat(row[at + 4]);
-        float first = Float.float16ToFloat(row[at + 8]);
-        float higher = Float.float16ToFloat(row[at + 12]);
+        // The first layer is the face's whole light; the next three hold it by source for strength one.
+        float incident = Float.float16ToFloat(row[at]);
         float emitted = Float.float16ToFloat(row[at + 16]);
-        if (!valid(direct) || !valid(first) || !valid(higher) || !valid(emitted)) return Float.NaN;
-        return albedo * (direct + first + higher) + emitted;
+        if (!valid(incident) || !valid(emitted)) return Float.NaN;
+        return albedo * incident + emitted;
     }
 
     private static boolean valid(float value) { return Float.isFinite(value) && value >= 0; }

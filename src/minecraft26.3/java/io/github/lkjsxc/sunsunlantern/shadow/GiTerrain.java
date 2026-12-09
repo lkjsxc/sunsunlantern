@@ -111,6 +111,12 @@ public final class GiTerrain extends RenderPipeline {
     private static GiScene scene;
     private static Domain domain;
     private static Sun sun, issuedSun;
+    // The Sun issued before issuedSun, and for each running release the Sun its faces showed before it;
+    // the last entry is for faces solved for issuedSun and not yet released.
+    private static final int PRIOR_SUNS = GiDisplayHistory.SUN_GROUPS + 1;
+    private static Sun beforeIssuedSun;
+    private static final Sun[] priorSuns = new Sun[PRIOR_SUNS];
+    private static final float[] releaseTags = new float[GiDisplayHistory.SUN_GROUPS];
     private static long celestialGeneration, issuedCelestial;
     private static Quality quality;
     private static final Map<BlockPos, GiScene.Edit> EDITS = new HashMap<>();
@@ -688,16 +694,25 @@ public final class GiTerrain extends RenderPipeline {
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(96 + CelestialUniforms.PRIMARY_BYTES + SunDetail.UNIFORM_BYTES);
+            var bytes = stack.malloc(96 + CelestialUniforms.PRIMARY_BYTES + SunDetail.UNIFORM_BYTES + 2 * 16 * PRIOR_SUNS);
+            // The solved light is kept for sources of strength one: the frame's own Sun gives the strength.
+            Sun now = ViewCelestial.active() ? ViewCelestial.state().transport() : issuedSun;
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
                 .putFloat((float) (camera.pos.z - domain.z())).putFloat(history.shaderPhase());
             int atlasOrigin = (domain.x() & 31) | (domain.y() & 31) << 5 | (domain.z() & 31) << 10;
             bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(atlasOrigin).putInt(skylitCamera ? 1 : 0);
-            CelestialUniforms.primary(bytes, issuedSun, ViewCelestial.gain());
-            for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) bytes.putFloat(history.sunTag(g));
+            CelestialUniforms.primary(bytes, issuedSun, now, ViewCelestial.gain());
+            for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) {
+                // A release that has just begun fades from the Sun shown before the one it brings in.
+                if (history.sunTag(g) != releaseTags[g]) { releaseTags[g] = history.sunTag(g); priorSuns[g] = beforeIssuedSun; }
+                bytes.putFloat(history.sunTag(g));
+            }
+            priorSuns[PRIOR_SUNS - 1] = beforeIssuedSun;
             for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) bytes.putFloat(history.sunWeight(g));
+            for (int g = 0; g < PRIOR_SUNS; g++) CelestialUniforms.beamStrength(bytes, priorSuns[g] == null ? issuedSun : priorSuns[g]);
+            for (int g = 0; g < PRIOR_SUNS; g++) CelestialUniforms.skyStrength(bytes, priorSuns[g] == null ? issuedSun : priorSuns[g]);
             for (int key = 0; key < SunDetail.KEYS; key++) {
-                CelestialUniforms.detailSun(bytes, history.detailSun(key), history.detailRegion(key), domain);
+                CelestialUniforms.detailSun(bytes, history.detailSun(key), now, history.detailRegion(key), domain);
             }
             var collar = history.collarFrame();
             var beforeDomain = collar.before();
@@ -719,6 +734,7 @@ public final class GiTerrain extends RenderPipeline {
         var priorTicket = solverTicket;
         BitSet evidenceRows = null, early = null;
         if (priorTicket != ticket) {
+            if (issuedSun != null && !issuedSun.equals(lighting)) beforeIssuedSun = issuedSun;
             issuedSun = lighting; issuedCelestial = celestialGeneration;
             workerPasses = PUBLICATION.needsEarlyLight() ? PublicationPasses.COLD : PublicationPasses.WARM;
             if (workerPasses == PublicationPasses.WARM && ticket.selective() && priorTicket != null
@@ -808,7 +824,8 @@ public final class GiTerrain extends RenderPipeline {
         world = null;
         domain = null;
         scene = null;
-        sun = issuedSun = null; celestialGeneration = issuedCelestial = 0;
+        sun = issuedSun = beforeIssuedSun = null; celestialGeneration = issuedCelestial = 0;
+        java.util.Arrays.fill(priorSuns, null); java.util.Arrays.fill(releaseTags, 0);
         chunkLost = false;
         EDITS.clear();
         EDIT_HEIGHTS.clear();

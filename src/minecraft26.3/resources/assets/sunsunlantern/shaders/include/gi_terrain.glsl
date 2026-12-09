@@ -15,11 +15,15 @@ struct LanternDetailSun { vec4 direction; vec4 beam; vec4 region; };
 layout(std140) uniform LanternGi {
     vec4 GiCameraInDomain;
     ivec4 GiOptions; // domain size, inspection layer, atlas origin, camera skylight flag
-    vec4 GiPrimary;
-    vec4 GiBeam;
-    vec4 GiSkyLight;
+    vec4 GiPrimary; // the solved Sun's direction; the beam's power this frame
+    vec4 GiBeam; // the beam's colour this frame; exposure gain
+    vec4 GiSkyLight; // the sky's colour and power this frame
     vec4 GiSunTags;
     vec4 GiSunWeights;
+    // Beam and sky strength (colour times power) of the Sun shown before each release's Sun; the fifth is
+    // the one before a Sun that is solved and not yet released.
+    vec4 GiPriorBeam[5];
+    vec4 GiPriorSky[5];
     LanternDetailSun GiDetailSun[4];
     vec4 GiCollarBefore; // previous world-domain origin, rebased to the addressed domain
     vec4 GiCollarAfter; // completed target origin, and shared draw-clock progress
@@ -38,6 +42,35 @@ ivec3 lanternGiSlot(ivec3 cell, int size) {
 bool lanternGiContains(ivec3 cell, int size) {
     return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, ivec3(size)));
 }
+
+// A face's light is solved for a Sun a few seconds old, and kept by its source: what the beam gave, what
+// the sky gave, both for a source of strength one, and what lamps gave. The light it has now is those
+// with the strength the beam and the sky have this frame, so dusk, dawn and weather change every face
+// in every frame and a newly solved Sun moves only shadows.
+vec3 lanternSourced(ivec2 texel, vec3 beam, vec3 sky) {
+    return beam * texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).rgb
+        + sky * texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).rgb
+        + texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).rgb;
+}
+
+// What multiplies a face's stored light to give its light under the given strengths.
+vec3 lanternSourceRatio(ivec2 texel, vec3 stored, vec3 beam, vec3 sky) {
+    vec3 now = lanternSourced(texel, beam, sky);
+    return clamp(now / max(stored, vec3(0.00002)), vec3(0.0), vec3(64.0));
+}
+
+// The release a face fading between two Suns belongs to; four for one solved and not yet released; or -1.
+int lanternSunGroup(float validity, float tag) {
+    if (round(validity * 255.0) != 2.0) return -1;
+    if (tag >= 0.0 && tag <= 1.0) return 4;
+    for (int g = 0; g < 4; g++) if (GiSunTags[g] == tag) return g;
+    return -1;
+}
+
+// The light a face showed for the Sun before was stored at that Sun's strength. This takes it to the
+// strength its new light is stored at, so one ratio serves both ends of the fade. Set for a fragment
+// before its neighbours are read.
+vec3 lanternPriorScale = vec3(1.0);
 
 // A source/visibility ticket has already admitted the target. The sixth texel
 // carries the previous local contribution. A missing receiver used coarse light,
@@ -106,6 +139,7 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility, bool ma
 #else
     if (validity == 1.0) return vec4(target.rgb, eligible);
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
+    if (round(validity * 255.0) == 2.0) prior.rgb *= lanternPriorScale;
     float t = lanternProgress(validity, prior.a);
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
     float a = lanternGiMatches(oldVisibility, visibility, matchBeamOnly) * (1.0 - t) * prior.a;
@@ -310,9 +344,11 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         lowerWeight = 1.0 - fract(world.y);
     }
     if (GiOptions.y >= 1 && GiOptions.y <= 4) {
+        // The light by its source at this frame's strength: the beam, the sky, lamps.
         int layer = max(1, GiOptions.y - 1);
         vec3 component = texelFetch(LanternRadiance, texel + ivec2(layer, 0), 0).rgb;
         if (lowerWeight > 0.0) component = lanternInsetHeight(component, incident.a, cell, size, lowerWeight, layer);
+        component *= layer == 1 ? GiPrimary.w * GiBeam.rgb : layer == 2 ? GiSkyLight.w * GiSkyLight.rgb : vec3(1.0);
         if (layer == 1) {
             float word = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
             vec3 detail = lanternSunDetail(word, world, face);
@@ -342,17 +378,26 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     emitted = lanternGlow(emitted, reflectance);
     float detailWord = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
     vec3 detail = lanternSunDetail(detailWord, world, face);
+    vec3 beamNow = GiPrimary.w * GiBeam.rgb, skyNow = GiSkyLight.w * GiSkyLight.rgb;
+    vec3 ratio = lanternSourceRatio(texel, incident.rgb, beamNow, skyNow);
 #ifdef LANTERN_GI_SETTLED
-    vec3 surface = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+    vec3 surface = ratio * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
     surface = max(vec3(0.0), surface + max(detail, -surface));
     return reflectance * max(vec3(0.0), surface + float(incident.a >= 3.0) * turned) + emitted;
 #else
     if (validity == 1.0) {
-        vec3 surface = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
+        vec3 surface = ratio * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
         surface = max(vec3(0.0), surface + max(detail, -surface));
         return reflectance * max(vec3(0.0), surface + float(incident.a >= 3.0) * turned) + emitted;
     }
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
+    int sunGroup = lanternSunGroup(validity, prior.a);
+    if (sunGroup >= 0) {
+        // One over the ratio that takes the new light to the Sun before.
+        vec3 before = lanternSourced(texel, GiPriorBeam[sunGroup].rgb, GiPriorSky[sunGroup].rgb);
+        lanternPriorScale = clamp(incident.rgb / max(before, vec3(0.00002)), vec3(0.0), vec3(64.0));
+        prior.rgb *= lanternPriorScale;
+    }
     float t = lanternProgress(validity, prior.a);
     float a = (1.0 - t) * prior.a;
     float k = a + t;
@@ -374,19 +419,19 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
                 previousBase = lanternGiSurface(vec4(prior.rgb, oldVisibility), world, axis, cell, face, size, lowerWeight);
             }
         }
-        detail = max(detail, -targetBase);
-        oldDetail = max(oldDetail, -previousBase);
+        detail = max(detail, -ratio * targetBase);
+        oldDetail = max(oldDetail, -ratio * previousBase);
         incident.rgb = (a * prior.rgb + t * incident.rgb) / max(k, 0.000001);
         result = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
     } else {
         vec3 before = a > 0.0 && oldVisibility > 0.0
             ? lanternGiSurface(vec4(prior.rgb, oldVisibility), world, axis, cell, face, size, lowerWeight) : vec3(0.0);
         vec3 after = lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
-        detail = max(detail, -after);
-        oldDetail = max(oldDetail, -before);
+        detail = max(detail, -ratio * after);
+        oldDetail = max(oldDetail, -ratio * before);
         result = (a * before + t * after) / max(k, 0.000001);
     }
-    result += (a * oldDetail + t * detail) / max(k, 0.000001);
+    result = ratio * result + (a * oldDetail + t * detail) / max(k, 0.000001);
     result = max(vec3(0.0), result);
     // Each endpoint of the blend carries the exchange only while its own receiver is in the beam.
     result += turned * (a * float(oldVisibility >= 3.0) + t * float(incident.a >= 3.0)) / max(k, 0.000001);
