@@ -35,6 +35,16 @@ vec3 lanternKept(vec2 uv) {
     return max(sum.rgb / sum.a, 0.0);
 }
 
+// Brightness and two colour differences. Neighbours of one material differ in brightness far more than in
+// colour, so bounds taken here hold a kept colour of another hue out where bounds in red, green and blue
+// let it through as a tint.
+vec3 lanternApart(vec3 c) {
+    return vec3(dot(c, vec3(0.25, 0.5, 0.25)), 0.5 * (c.r - c.b), dot(c, vec3(-0.25, 0.5, -0.25)));
+}
+vec3 lanternJoined(vec3 c) {
+    return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+}
+
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     vec4 now = texelFetch(FrameColor, texel, 0);
@@ -43,14 +53,15 @@ void main() {
 
     // What the neighbours show bounds what this pixel may have kept; the nearest of them says how it moved,
     // so an edge carries its own outline with it.
-    vec3 low = now.rgb, high = now.rgb, sum = now.rgb, squares = now.rgb * now.rgb;
+    vec3 here = lanternApart(now.rgb);
+    vec3 low = here, high = here, sum = here, squares = here * here;
     float depth = texelFetch(FrameDepth, texel, 0).r;
     ivec2 limit = textureSize(FrameColor, 0) - 1;
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
             if (x == 0 && y == 0) continue;
             ivec2 at = clamp(texel + ivec2(x, y), ivec2(0), limit);
-            vec3 near = texelFetch(FrameColor, at, 0).rgb;
+            vec3 near = lanternApart(texelFetch(FrameColor, at, 0).rgb);
             low = min(low, near);
             high = max(high, near);
             sum += near;
@@ -68,6 +79,11 @@ void main() {
     vec3 mean = sum / 9.0, spread = sqrt(max(squares / 9.0 - mean * mean, 0.0));
     low = max(low, mean - 1.25 * spread);
     high = min(high, mean + 1.25 * spread);
-    vec3 kept = clamp(lanternKept(beforeUV), low, high);
-    fragColor = vec4(mix(kept, now.rgb, 0.1), now.a);
+    vec3 was = lanternApart(lanternKept(beforeUV)), kept = clamp(was, low, high);
+    // Nothing says how an animal, a door or a falling block moved. What was kept of it lies far outside what
+    // the neighbours now show; brought inside it would still tint the ground behind it for many frames, so
+    // the further outside it was, the more of this frame is taken instead.
+    vec3 outside = abs(was - kept) / max(high - low, vec3(1.0 / 64.0));
+    float fresh = mix(0.1, 0.85, smoothstep(0.25, 1.25, max(outside.x, max(outside.y, outside.z))));
+    fragColor = vec4(max(lanternJoined(mix(kept, here, fresh)), 0.0), now.a);
 }

@@ -264,10 +264,17 @@ frame into a kept image and shows the kept image:
 - The kept image is read there with a Catmull-Rom curve in five readings, so
   it does not soften a little more with every frame of motion.
 - What was kept is held to the range and spread of the 3x3 neighbours in the
-  new frame. This removes trails behind anything the reprojection does not
-  describe: entities, particles, clouds, water and changing light.
-- The result is one part new frame to nine parts kept. It is stored in 16-bit
-  float so that the slow mix does not stall on 8-bit steps.
+  new frame, taken as brightness and two colour differences. Neighbours of one
+  material differ in brightness far more than in colour, so a kept colour of
+  another hue is held out; bounds in red, green and blue let a pig through as
+  a pink tint on the stone behind it.
+- The result is one part new frame to nine parts kept where the kept colour
+  lay inside those bounds, rising to 85 parts in a hundred of the new frame
+  where it lay more than about one width of the bounds outside. Nothing
+  describes how an entity, a particle, rain, a cloud or water moved, and such
+  a pixel would otherwise show the bound's edge for many frames: a moving
+  animal was soft and left a trail, and rain was thinned. It is stored in
+  16-bit float so that the slow mix does not stall on 8-bit steps.
 - The kept image is written to the main colour through a light sharpening
   held to the four neighbours. The stored image is not sharpened.
 
