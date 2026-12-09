@@ -84,7 +84,16 @@ final class CoarseTiles {
     /** Ray links kept for the next Sun. Farther tiles give theirs up first and pay a fresh solve. */
     private static final long FIELD_BYTES = 256L << 20;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
-    private static final Executor WORKER = Executors.newSingleThreadExecutor(task -> {
+    /**
+     * Tiles solved at once. A tile's solve reads only the capture it was given and publishes its own
+     * core, so solves do not wait on one another. One thread filled the domain of the pack's distances
+     * (about 300 tiles of 240 ms) a minute after joining and kept up with a camera only below ten blocks
+     * a second; past that Distant Horizons' terrain showed the flat light it has without a tile. A
+     * quarter of the processors, four at most, leaves the game's own meshing its threads.
+     */
+    static final int WORKERS = Math.clamp(Integer.getInteger("sunsunlantern.tileWorkers",
+        Runtime.getRuntime().availableProcessors() / 4), 1, 4);
+    private static final Executor WORKER = Executors.newFixedThreadPool(WORKERS, task -> {
         var thread = new Thread(task, "Sunsun Lantern tile diffuse field");
         thread.setDaemon(true);
         thread.setPriority(Thread.NORM_PRIORITY - 2);
@@ -331,7 +340,10 @@ final class CoarseTiles {
     private long editNs, hurryStart;
     private boolean hurried;
     private Quality quality;
-    private Job pending;
+    // Solves running or waiting on the worker, oldest first, and the one started last.
+    private final ArrayList<Job> running = new ArrayList<>();
+    private final int jobs;
+    private Job lastStarted;
     private Upload uploading;
     private int uploadedRows, frameRows = UPLOAD_ROWS;
     private long lastUpdate;
@@ -339,7 +351,8 @@ final class CoarseTiles {
     private long uploadNs, uploadPeakNs;
     private boolean failed;
 
-    CoarseTiles(int level, Store store) { this.level = level; this.store = store; }
+    /** @param jobs solves this set may have running at once */
+    CoarseTiles(int level, Store store, int jobs) { this.level = level; this.store = store; this.jobs = jobs; }
 
     boolean ready() { return !failed && store.keysView != null; }
 
@@ -366,11 +379,13 @@ final class CoarseTiles {
             boolean near = false;
             for (int[] section : capture.takeEdited()) near |= edited(section[0], section[1], section[2], now);
             if (near) hurry(shown, leading, now);
-            if (pending != null && uploading == null && pending.result.isDone()) accept(now);
+            // A table that needs no rows is settled at once; the next finished one is uploaded this frame.
+            while (uploading == null && acceptDone(now)) { }
             if (uploading != null) upload(staging, now);
             show(shown, leading, releases, clock, now);
-            // The worker solves the next tile while this one's table is uploaded.
-            if (pending == null && mayStart) schedule(capture, captured, shown, leading, now);
+            // The worker solves the next tiles while this one's table is uploaded.
+            while (mayStart && running.size() < jobs && schedule(capture, captured, shown, leading, now)) { }
+            if (TIMING && now - coverageLogged >= 1_000_000_000L) { coverageLogged = now; logCoverage(captured, now); }
             return true;
         } catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Tile diffuse transport failed at detail level {}; using native renderer routing",
@@ -380,16 +395,47 @@ final class CoarseTiles {
         }
     }
 
+    private long coverageLogged;
+
+    /** giTiming only: how many of the tiles that hold receivers show a table. */
+    private void logCoverage(CoarseScene.Snapshot captured, long now) {
+        int wanted = 0, shown = 0;
+        for (Key key : order) {
+            Plan plan = Plan.of(key, orderReceivers);
+            if (plan == null) continue;
+            Box core = plan.core;
+            if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) continue;
+            wanted++;
+            Tile tile = tiles.get(key);
+            if (tile != null && tile.row >= 0) shown++;
+        }
+        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={}",
+            now, level, wanted, shown, running.size(), jobs);
+    }
+
     /** Whether a solve is running or waiting on the worker. */
-    boolean busy() { return pending != null; }
+    boolean busy() { return !running.isEmpty(); }
 
     /** Solves started since the world loaded. */
     int started() { return started; }
     private int started;
 
-    private void accept(long now) {
-        var job = pending;
-        pending = null;
+    private Job runningFor(Key key) {
+        for (Job job : running) if (job.key.equals(key)) return job;
+        return null;
+    }
+
+    /** Takes the oldest finished solve. @return whether there was one */
+    private boolean acceptDone(long now) {
+        for (int i = 0; i < running.size(); i++) {
+            if (!running.get(i).result.isDone()) continue;
+            accept(running.remove(i), now);
+            return true;
+        }
+        return false;
+    }
+
+    private void accept(Job job, long now) {
         Result done = job.result.join();
         editNs = job.edit ? editNs + done.workerNs() : Math.max(0, editNs - done.workerNs());
         Tile tile = tiles.get(job.key);
@@ -542,7 +588,7 @@ final class CoarseTiles {
             if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) continue;
             Tile tile = tiles.get(key);
             if (tile != null && tile.solved != null && tile.generation == generation) continue;
-            boolean working = pending != null && pending.key.equals(key) || uploading != null && uploading.tile == tile;
+            boolean working = runningFor(key) != null || uploading != null && uploading.tile == tile;
             if (!working && !capture.capturedAround(sun.minX, sun.minY, sun.minZ, sun.maxX, sun.maxY, sun.maxZ)) continue;
             return false;
         }
@@ -631,24 +677,31 @@ final class CoarseTiles {
      */
     private void hurry(Source shown, Source leading, long now) {
         hurried = true; hurryStart = now;
-        if (pending == null || pending.result.isDone() || leads(pending.key)
-            && (pending.edit || leading.generation() != shown.generation())) return;
-        if (pending.edit) edited.add(pending.key);
-        long started = pending.started;
-        if (started != 0) editNs += Math.max(0, System.nanoTime() - started);
-        if (TIMING) LanternClient.LOGGER.info("GI tile stop ns={} tile={}", now, pending.key);
-        pending.result.cancel(false);
-        pending = null;
+        // A free worker takes the edit; with none free the solve started last gives up its own.
+        if (running.size() < jobs) return;
+        for (int i = running.size() - 1; i >= 0; i--) {
+            Job job = running.get(i);
+            if (job.result.isDone() || leads(job.key)
+                && (job.edit || leading.generation() != shown.generation())) continue;
+            if (job.edit) edited.add(job.key);
+            long started = job.started;
+            if (started != 0) editNs += Math.max(0, System.nanoTime() - started);
+            if (TIMING) LanternClient.LOGGER.info("GI tile stop ns={} tile={}", now, job.key);
+            job.result.cancel(false);
+            running.remove(i);
+            return;
+        }
     }
 
     private enum Step { STARTED, WAITING, SHOWN, SETTLED, CHECKED }
 
-    private void schedule(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading, long now) {
+    /** @return whether a solve was started */
+    private boolean schedule(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading, long now) {
         // A coming Sun waits for the tiles around the camera and for nothing else.
         if (leading.generation() != shown.generation())
             for (Key key : order)
-                if (leads(key) && consider(key, capture, captured, shown, leading, now, false) == Step.STARTED) return;
-        if (startEdited(capture, captured, shown, leading, now)) return;
+                if (leads(key) && consider(key, capture, captured, shown, leading, now, false) == Step.STARTED) return true;
+        if (startEdited(capture, captured, shown, leading, now)) return true;
         if (walkShown != shown.generation()) { walkShown = shown.generation(); walkFrom(0); }
         if (retry < cursor && capture.quiet()) { walkFrom(retry); retry = Integer.MAX_VALUE; }
         long deadline = System.nanoTime() + WALK_NS;
@@ -657,20 +710,21 @@ final class CoarseTiles {
             // Its turn is above.
             if (edited.contains(key)) continue;
             Step step = consider(key, capture, captured, shown, leading, now, !refresh);
-            if (step == Step.STARTED) { lapStarts++; return; }
+            if (step == Step.STARTED) { lapStarts++; return true; }
             if (step == Step.WAITING) retry = Math.min(retry, cursor - 1);
             if (step == Step.SHOWN) shownWaiting = Math.min(shownWaiting, cursor - 1);
             if (step != Step.CHECKED && System.nanoTime() >= deadline) break;
         }
-        if (cursor < order.size()) return;
+        if (cursor < order.size()) return false;
         if (!refresh && shownWaiting != Integer.MAX_VALUE) {
             cursor = shownWaiting; refresh = true; shownWaiting = Integer.MAX_VALUE;
-            return;
+            return false;
         }
         // Nothing else was waiting.
         if (lapStarts == 0) editNs = 0;
         lapStarts = 0;
         walkFrom(0);
+        return false;
     }
 
     /** Starts the tile whose edit has waited longest and may lead. One that cannot start yet
@@ -688,7 +742,7 @@ final class CoarseTiles {
                 Step step = consider(key, capture, captured, shown, leading, now, false);
                 if (step == Step.WAITING) retry = 0;
                 if (step != Step.STARTED) continue;
-                pending.edit = true;
+                lastStarted.edit = true;
                 return true;
             }
         }
@@ -707,6 +761,8 @@ final class CoarseTiles {
             ? leading : shown;
         long generation = target.generation();
         if (tile.checked && tile.checkedGeneration == generation) return Step.CHECKED;
+        // Its solve is under way: the walk goes on to the next tile.
+        if (runningFor(key) != null) return Step.CHECKED;
         if (uploading != null && uploading.tile == tile) return Step.WAITING;
         Box core = plan.core;
         if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) {
@@ -731,9 +787,11 @@ final class CoarseTiles {
         if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} level={} tile={} need={} generation={} solve={}",
             now, level, key, need, generation, plan.solve);
         started++;
-        pending = new Job(key, plan, captured, generation);
-        pending.tile = tile;
-        pending.submit(WORKER, prior, target.sun(), quality);
+        var job = new Job(key, plan, captured, generation);
+        job.tile = tile;
+        running.add(job);
+        lastStarted = job;
+        job.submit(WORKER, prior, target.sun(), quality);
         return Step.STARTED;
     }
 
@@ -757,7 +815,8 @@ final class CoarseTiles {
 
     /** Forget every tile and give back its rows; the store keeps its textures. */
     void reset() {
-        if (pending != null) { pending.result.cancel(false); pending = null; }
+        for (Job job : running) job.result.cancel(false);
+        running.clear(); lastStarted = null;
         if (store.directory != null && epoch == store.epoch) {
             for (Tile tile : tiles.values()) release(tile);
             if (uploading != null) store.directory.free(uploading.row, uploading.done.atlas().height());

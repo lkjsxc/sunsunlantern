@@ -54,14 +54,14 @@ public final class CoarseTerrain {
     private static CoarseScene.Snapshot captured;
     private static ByteBuffer staging;
     private static final CoarseTiles.Store STORE = new CoarseTiles.Store();
-    private static final CoarseTiles TILES = new CoarseTiles(0, STORE);
+    private static final CoarseTiles TILES = new CoarseTiles(0, STORE, CoarseTiles.WORKERS);
     // Distant Horizons' merged cells past block detail: level one, two blocks on a side.
     private static final boolean LEVELS = Boolean.parseBoolean(System.getProperty("sunsunlantern.dhLevels", "true"));
     /** Debugging: faces lit from the level tiles are tinted magenta. */
     private static final boolean LEVEL_TINT = Boolean.getBoolean("sunsunlantern.dhLevelTint");
     private static final int LEVEL = 1, LEVEL_ROWS = 2048;
     private static final CoarseScene LEVEL_CAPTURE = new CoarseScene(LEVEL);
-    private static final CoarseTiles LEVEL_TILES = new CoarseTiles(LEVEL, STORE);
+    private static final CoarseTiles LEVEL_TILES = new CoarseTiles(LEVEL, STORE, 1);
     private static CoarseScene.Snapshot levelCaptured;
     private static boolean levelFailed, levelShown;
     /** Block-detail solves between two level solves while the block-detail tiles stay busy. */
