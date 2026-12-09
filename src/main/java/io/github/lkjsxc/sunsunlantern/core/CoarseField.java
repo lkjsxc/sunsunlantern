@@ -206,6 +206,7 @@ public final class CoarseField {
     public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality, int level) {
         if (level < 0 || level > 4) throw new IllegalArgumentException("detail level " + level);
         cellBlocks = 1 << level;
+        ray.cellBlocks = cellBlocks;
         gatherReach = (double) quality.transportReach() / (1 << level);
         sunReach = (double) VoxelTransport.SUN_REACH / (1 << level);
         this.scene = Objects.requireNonNull(scene);

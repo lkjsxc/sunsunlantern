@@ -14,6 +14,12 @@ public final class VoxelTransport {
     /** A block that is not a full cube (stairs, a fence, a wall, an upper slab). Absorbs incoming rays like
      * BLOCKER; the faces of its cube sample lighting for display. */
     public static final int SHAPED = 3;
+    /** Leaves: a cube of foliage with gaps. Each ray finds its own way through: whether it passes depends
+     * on where it enters the cell and how far it runs inside, so a canopy throws broken shade and lets sky
+     * light through. Everything else treats it as BLOCKER. */
+    public static final int LEAVES = 4;
+    /** The share of rays that pass one block of leaves. */
+    static final double LEAF_PASS = 0.55;
     public static final int DIFFUSE = 1 << 24;
     public static final int[] DX = {0, 0, 0, 0, -1, 1};
     public static final int[] DY = {-1, 1, 0, 0, 0, 0};
@@ -160,6 +166,8 @@ public final class VoxelTransport {
         long casts;
         // Classification only: the transport return values and DDA hit order stay unchanged.
         boolean fullCubeHit;
+        /** Blocks to a side of one of the scene's cells: the path through a merged cell of leaves is longer. */
+        double cellBlocks = 1;
         SectionDependencies.Recorder dependencies;
         final Primary primary = new Primary();
         // How far along the last ray that reached the sky it left the captured cells, or ended.
@@ -224,7 +232,8 @@ public final class VoxelTransport {
                 for (int side = (mask - 1) & mask; side > 0; side = (side - 1) & mask) {
                     int contact = cell(scene, cx + ((side & 1) != 0 ? sx : 0),
                         cy + ((side & 2) != 0 ? sy : 0), cz + ((side & 4) != 0 ? sz : 0));
-                    if (contact != AIR) {
+                    // A ray along the edge of leaves passes between them.
+                    if (contact != AIR && contact != LEAVES) {
                         fullCubeHit = diffuse(contact);
                         return OCCLUDED;
                     }
@@ -235,6 +244,18 @@ public final class VoxelTransport {
                 if (crossZ) { cz += sz; tz += iz; }
                 material = cell(scene, cx, cy, cz);
                 if (material == AIR) continue;
+                if (material == LEAVES) {
+                    double exit = Math.min(tx, Math.min(ty, tz));
+                    if (passesLeaves(cx, cy, cz, ox + dx * t, oy + dy * t, oz + dz * t,
+                        (Math.min(exit, end) - t) * cellBlocks)) continue;
+                    x = cx;
+                    y = cy;
+                    z = cz;
+                    normal = crossX ? (sx > 0 ? 4 : 5) : crossY ? (sy > 0 ? 0 : 1) : (sz > 0 ? 2 : 3);
+                    // Stopped by a whole cube: the ray's own answer stands, not its face centre's.
+                    fullCubeHit = true;
+                    return OCCLUDED;
+                }
                 if (material == UNKNOWN && sky && dy > 0
                     && (crossY && openSky(scene, previousX, previousY, previousZ)
                         || !crossY && scene.openSkyEdge(previousX, previousY, previousZ, cx, cz))) {
@@ -249,6 +270,22 @@ public final class VoxelTransport {
                 return diffuse(material) ? material : OCCLUDED;
             }
         }
+    }
+
+    /**
+     * Whether a ray entering a cell of leaves at the given point gets through a path of {@code blocks}.
+     * The answer is fixed by the cell and the entry point to a quarter of a cell, so it is the same on
+     * every solve, and rays a third of a face apart find different gaps.
+     */
+    static boolean passesLeaves(int cx, int cy, int cz, double ex, double ey, double ez, double blocks) {
+        long h = cx * 0x9E3779B97F4A7C15L ^ cy * 0xC2B2AE3D27D4EB4FL ^ cz * 0x165667B19E3779F9L;
+        h ^= (long) Math.floor(ex * 4) * 0x27D4EB2F165667C5L ^ (long) Math.floor(ey * 4) * 0x94D049BB133111EBL
+            ^ (long) Math.floor(ez * 4) * 0xBF58476D1CE4E5B9L;
+        h = (h ^ (h >>> 31)) * 0xBF58476D1CE4E5B9L;
+        h = (h ^ (h >>> 29)) * 0x94D049BB133111EBL;
+        h ^= h >>> 32;
+        double unit = (h >>> 11) * 0x1.0p-53;
+        return unit < Math.pow(LEAF_PASS, Math.max(blocks, 0));
     }
 
     /** Resumable primary injection: one directional ray, then at most one point

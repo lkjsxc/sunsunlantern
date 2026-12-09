@@ -45,7 +45,8 @@ final class SunFootprint implements Scene {
     @Override public int cell(int x, int y, int z) {
         int value = scene.cell(x, y, z);
         if (!uniform) return value;
-        uniform = uniformCell(x, y, z, value);
+        // Each lane finds its own gaps through leaves.
+        uniform = value != LEAVES && uniformCell(x, y, z, value);
         return value;
     }
 

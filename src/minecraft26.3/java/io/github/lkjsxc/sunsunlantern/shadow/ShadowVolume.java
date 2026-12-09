@@ -543,7 +543,8 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
             int blue = MAP_REFLECTANCE[rgb & 255];
             return VoxelTransport.DIFFUSE | (red << 16) | (green << 8) | blue;
         }
-        if (type == LEAVES || !state.getFluidState().isEmpty()) return VoxelTransport.BLOCKER;
+        if (!state.getFluidState().isEmpty()) return VoxelTransport.BLOCKER;
+        if (type == LEAVES) return VoxelTransport.LEAVES;
         if (!state.canOcclude()) return VoxelTransport.AIR;
         return insets.computeIfAbsent(state, ShadowVolume::insetTop) ? VoxelTransport.INSET_TOP : VoxelTransport.SHAPED;
     }
