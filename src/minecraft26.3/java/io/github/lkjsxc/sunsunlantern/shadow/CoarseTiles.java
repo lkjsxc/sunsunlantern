@@ -409,7 +409,8 @@ final class CoarseTiles {
             if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) continue;
             wanted++;
             Tile tile = tiles.get(key);
-            if (tile != null && tile.row >= 0) shown++;
+            // A solve that found no face has nothing to show and is not waited for.
+            if (tile != null && (tile.row >= 0 || tile.solved != null)) shown++;
         }
         LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={}",
             now, level, wanted, shown, running.size(), jobs);

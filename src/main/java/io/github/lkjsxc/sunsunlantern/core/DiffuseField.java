@@ -663,8 +663,12 @@ public final class DiffuseField {
             detailMask = 0;
             detailSample = 9;
             if (detail && (ray.primary.sunlit() || ray.fullCubeHit)) {
-                if (certify && sunFootprint.uniform) detailCertified++;
-                else {
+                if (certify && sunFootprint.uniform) {
+                    detailCertified++;
+                    // Every lane passes the captured blocks as the centre did. Over far terrain each
+                    // ends at its own point, and the edge of a far shadow may lie between them.
+                    if (sun.far() != null && ray.sunPastCells()) detailMask = farDetail(normal, ray.sunSkyAt());
+                } else {
                     detailMask = ray.primary.sunlit() ? SunDetail.MASK : 0;
                     detailSample = 0;
                 }
@@ -698,6 +702,18 @@ public final class DiffuseField {
         }
     }
 
+    private int farDetail(int normal, double along) {
+        int mask = 0;
+        for (int sample = 0; sample < 9; sample++) {
+            double u = (sample % 3 - 1) / 3.0, v = (sample / 3 - 1) / 3.0;
+            double x = px + (VoxelTransport.DX[normal] == 0 ? u : 0);
+            double y = py + (VoxelTransport.DY[normal] != 0 ? 0 : VoxelTransport.DX[normal] != 0 ? u : v);
+            double z = pz + (VoxelTransport.DZ[normal] == 0 ? v : 0);
+            if (sun.far().lit(x + sun.x() * along, y + sun.y() * along, z + sun.z() * along)) mask |= 1 << sample;
+        }
+        return mask;
+    }
+
     private void traceSunDetail(int normal) {
         double u = (detailSample % 3 - 1) / 3.0, v = (detailSample / 3 - 1) / 3.0;
         double x = px + (VoxelTransport.DX[normal] == 0 ? u : 0);
@@ -705,7 +721,7 @@ public final class DiffuseField {
         double z = pz + (VoxelTransport.DZ[normal] == 0 ? v : 0);
         // Like the center primary, these 56-block rays are re-traced on every ticket.
         // The cached donor recorder only covers 12/18 blocks and is intentionally not attached.
-        int hit = ray.cast(scene, x, y, z, sun.x(), sun.y(), sun.z(), 56, true);
+        int hit = ray.castSun(scene, sun, x, y, z, 56, 1);
         boolean lit = hit == VoxelTransport.SKY || !ray.fullCubeHit && ray.primary.sunlit();
         if (lit) detailMask |= 1 << detailSample;
         else detailMask &= ~(1 << detailSample);

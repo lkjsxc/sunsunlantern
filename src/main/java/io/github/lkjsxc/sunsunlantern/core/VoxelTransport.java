@@ -75,7 +75,7 @@ public final class VoxelTransport {
     /** Directional caster and independent diffuse sky irradiance, in linear RGB.
      * The legacy constructors retain the original power-scaled sky exactly. */
     public record Sun(double x, double y, double z, float power, float red, float green, float blue,
-                      float skyPower, float skyRed, float skyGreen, float skyBlue) {
+                      float skyPower, float skyRed, float skyGreen, float skyBlue, FarSun far) {
         public static final Spectrum BEAM = new Spectrum(1, 0.96f, 0.87f);
         public static final Spectrum SKY = new Spectrum(0.65f, 0.81f, 1);
         public static final float SKY_FILL = 0.11f;
@@ -88,6 +88,21 @@ public final class VoxelTransport {
             float brightness = Math.clamp((float) sunY / 0.18f, 0, 1) * weatherBrightness;
             return Math.round(brightness * 8) / 8.0f;
         }
+
+        public Sun(double x, double y, double z, float power, float red, float green, float blue,
+                   float skyPower, float skyRed, float skyGreen, float skyBlue) {
+            this(x, y, z, power, red, green, blue, skyPower, skyRed, skyGreen, skyBlue, null);
+        }
+
+        /**
+         * This Sun over other far terrain, or over none. The far terrain is part of what the Sun is:
+         * a solve for one is not a solve for the other, so a change is admitted as a new Sun is.
+         */
+        public Sun withFar(FarSun far) {
+            return far == this.far ? this : new Sun(x, y, z, power, red, green, blue, skyPower, skyRed, skyGreen, skyBlue, far);
+        }
+
+        public boolean sameDirection(Sun other) { return x == other.x && y == other.y && z == other.z; }
 
         public Sun(double x, double y, double z, float power, float red, float green, float blue) {
             this(x, y, z, power, red, green, blue, SKY_FILL * power, SKY.r, SKY.g, SKY.b);
@@ -147,6 +162,31 @@ public final class VoxelTransport {
         boolean fullCubeHit;
         SectionDependencies.Recorder dependencies;
         final Primary primary = new Primary();
+        // How far along the last ray that reached the sky it left the captured cells, or ended.
+        private double skyAt;
+        // The last Sun ray passed every captured cell: the far terrain alone decided.
+        private boolean pastCells;
+
+        boolean sunPastCells() { return pastCells; }
+        double sunSkyAt() { return skyAt; }
+
+        /**
+         * The Sun's ray: followed through the scene's cells to {@code end}, and from where it leaves them
+         * over the heights of the far terrain (see {@link FarSun}). Without far terrain this is
+         * {@link #cast} toward the Sun.
+         *
+         * @param cellBlocks blocks to a side of one of the scene's cells
+         */
+        int castSun(Scene scene, Sun sun, double ox, double oy, double oz, double end, double cellBlocks) {
+            int hit = cast(scene, ox, oy, oz, sun.x, sun.y, sun.z, end, true);
+            pastCells = hit == SKY;
+            if (hit != SKY || sun.far == null) return hit;
+            if (sun.far.lit((ox + sun.x * skyAt) * cellBlocks, (oy + sun.y * skyAt) * cellBlocks,
+                (oz + sun.z * skyAt) * cellBlocks)) return SKY;
+            // Terrain is whole blocks.
+            fullCubeHit = true;
+            return OCCLUDED;
+        }
 
         private int cell(Scene scene, int x, int y, int z) {
             if (dependencies != null) dependencies.visit(x, y, z);
@@ -176,6 +216,7 @@ public final class VoxelTransport {
             while (true) {
                 double t = Math.min(tx, Math.min(ty, tz));
                 if (t >= end) {
+                    skyAt = end;
                     return sky ? (dy > 0 && openSky(scene, cx, cy, cz) ? SKY : OCCLUDED) : AIR;
                 }
                 boolean crossX = tx <= t + 1e-10, crossY = ty <= t + 1e-10, crossZ = tz <= t + 1e-10;
@@ -197,6 +238,7 @@ public final class VoxelTransport {
                 if (material == UNKNOWN && sky && dy > 0
                     && (crossY && openSky(scene, previousX, previousY, previousZ)
                         || !crossY && scene.openSkyEdge(previousX, previousY, previousZ, cx, cz))) {
+                    skyAt = t;
                     return SKY;
                 }
                 x = cx;
@@ -246,7 +288,7 @@ public final class VoxelTransport {
             nz = DZ[normal];
             double cosine = nx * sun.x + ny * sun.y + nz * sun.z;
             sunlit = sun.power > 0 && cosine > 0
-                && ray.cast(scene, px, py, pz, sun.x, sun.y, sun.z, sunReach, true) == SKY;
+                && ray.castSun(scene, sun, px, py, pz, sunReach, cellBlocks) == SKY;
             float solar = sunlit ? (float) cosine * sun.power : 0;
             float sky = sun.skyPower * skyVisibility;
             red = solar * sun.red + sky * sun.skyRed;

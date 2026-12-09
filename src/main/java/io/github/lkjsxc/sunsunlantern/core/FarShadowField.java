@@ -51,6 +51,39 @@ public final class FarShadowField {
         }
     }
 
+    /** A gap under something this high or less is no gap: leaves over the ground they grow from. */
+    private static final int JOINED = 4;
+    /** A gap of more than this, and of more than twice what lies over it, has a floating thing over it. */
+    private static final int FLOATING = 16;
+
+    /**
+     * The top of what stands on the ground in a column of solid spans. One height stands for the whole
+     * column, as if it were solid under that height, so a platform in the air would shade the ground
+     * between itself and its real shadow, hundreds of blocks at a low Sun. What floats is left out
+     * and casts no far shadow. A cave's roof is as thick as the cave is high or thicker and stays;
+     * a thin roof over a deep hall is taken for a floating thing, and the hill is then that much lower.
+     *
+     * @param spans bottom and top of each span, in any order; the array is sorted in place
+     * @return the top, or {@link Integer#MIN_VALUE} for no span
+     */
+    public static int standingTop(int[] spans, int count) {
+        if (count == 0) return Integer.MIN_VALUE;
+        // By top, highest first: columns hold a handful of spans.
+        for (int i = 1; i < count; i++) {
+            int bottom = spans[2 * i], top = spans[2 * i + 1], j = i - 1;
+            for (; j >= 0 && spans[2 * j + 1] < top; j--) { spans[2 * j + 2] = spans[2 * j]; spans[2 * j + 3] = spans[2 * j + 1]; }
+            spans[2 * j + 2] = bottom; spans[2 * j + 3] = top;
+        }
+        int top = spans[1], bottom = spans[0];
+        for (int i = 1; i < count; i++) {
+            int gap = bottom - spans[2 * i + 1];
+            if (gap > FLOATING && gap > 2 * (top - bottom)) top = spans[2 * i + 1];
+            else if (gap > JOINED) break;
+            bottom = Math.min(bottom, spans[2 * i]);
+        }
+        return top;
+    }
+
     /** What stands toward the Sun: the cell's own top or the shadow already lying over it. */
     private static float caster(float[] tops, float[] out, int size, boolean alongX, int a, int b) {
         if (b < 0 || b >= size) return NONE;

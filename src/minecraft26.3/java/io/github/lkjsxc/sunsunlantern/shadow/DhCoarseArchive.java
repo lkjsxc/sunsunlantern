@@ -468,7 +468,8 @@ final class DhCoarseArchive {
 
     /**
      * The tops of one stored section of merged cells, for far shadows: for each of its 64 by 64 columns the
-     * height above the world's floor of the highest surface that stops the Sun, x + 64 * z, or
+     * height above the world's floor of the highest surface that stops the Sun and stands on the ground
+     * ({@link io.github.lkjsxc.sunsunlantern.core.FarShadowField#standingTop}), x + 64 * z, or
      * {@link io.github.lkjsxc.sunsunlantern.core.FarShadowField#NONE}.
      *
      * @return null when Distant Horizons refused the read, and all NONE when it holds nothing there
@@ -488,10 +489,12 @@ final class DhCoarseArchive {
             var blocksHeight = Heightmap.Types.MOTION_BLOCKING.isOpaque();
             // 0 not looked at, 1 stops the Sun, 2 does not.
             byte[] stops = new byte[source.mapping.getMaxValidId() + 1];
+            int[] spans = new int[32];
             for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {
                 var column = source.tryGetColumnAtRelPos(x, z);
                 if (column == null) continue;
-                int top = Integer.MIN_VALUE;
+                int count = 0;
+                if (spans.length < 2 * column.size()) spans = new int[2 * column.size()];
                 for (int i = 0; i < column.size(); i++) {
                     long point = column.getLong(i);
                     int id = FullDataPointUtil.getId(point), height = FullDataPointUtil.getHeight(point);
@@ -501,8 +504,11 @@ final class DhCoarseArchive {
                         stops[id] = block != null && !block.isAir() && block.getWrappedMcObject() instanceof BlockState state
                             && blocksHeight.test(state) ? (byte) 1 : 2;
                     }
-                    if (stops[id] == 1) top = Math.max(top, FullDataPointUtil.getBottomY(point) + height);
+                    if (stops[id] != 1) continue;
+                    spans[2 * count] = FullDataPointUtil.getBottomY(point);
+                    spans[2 * count++ + 1] = FullDataPointUtil.getBottomY(point) + height;
                 }
+                int top = io.github.lkjsxc.sunsunlantern.core.FarShadowField.standingTop(spans, count);
                 if (top != Integer.MIN_VALUE) tops[x + 64 * z] = top;
             }
             return tops;

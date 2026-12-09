@@ -645,10 +645,33 @@ over the whole of its render distance into a square of 512 cells that follows
 the camera in steps of a stored section; a cell is two blocks at 24 chunks and
 sixteen at 256. One pass over the square for each Sun (FarShadowField) gives the
 height under which a cell is shaded, a fragment compares its own height with
-it, and a change is written whole to a second texture and faded to. A shadow
-here can be longer than the 56 blocks a tile's Sun ray reads, so a tall
-landmark's long shadow at a low Sun gives way to the tile's answer when the
-tile arrives. `-Dsunsunlantern.farShadows=false` turns it off.
+it, and a change is written whole to a second texture and faded to.
+`-Dsunsunlantern.farShadows=false` turns it off. One height stands for a whole
+column, as if the column were solid under it, so the height taken is the top
+of what stands on the ground: a platform in the air would otherwise shade all
+the ground between itself and its real shadow. What floats over a gap of more
+than 16 blocks and more than twice its own thickness is left out and casts no
+far shadow; leaves within four blocks of the ground and a hill over a cave
+are kept.
+
+The solver reads the same heights. Its Sun ray is followed through captured
+blocks for 56 blocks; where it ends, or leaves the capture into open sky, the
+far terrain decides (FarSun, Ray.castSun): the point is lit when it stands
+above the shade height there. The near field, the tiles and the terrain that
+shows no tile therefore agree about a shadow longer than the ray, which
+without this ended 56 blocks from the hill that cast it and returned past the
+tiles. A face the edge of such a shadow crosses takes it in thirds, as any
+shadow's edge. The heights are part of the Sun a solve is made for. Heights
+made for a new direction, or heights that shade otherwise within the tiles'
+reach, are admitted as a new Sun is: the tiles re-light with their links kept
+and the near field fades to its next publication. A square that only moved,
+terrain read beyond reach, and shade that stays under the top of the cell it
+lies over make no new Sun; where nothing is shaded the Sun has no far terrain
+at all. Until the heights for a new direction are made, at most two seconds,
+the Sun before it stays. The shade is made on a thread of its own, since a
+read can wait seconds on Distant Horizons. Heights are coarse: a cell's top is
+the highest of its blocks, a point is lifted by three quarters of a cell
+before it is compared, and no shade is invented under that.
 
 The worker takes tiles in this order. First the tiles within one tile of the
 camera that do not yet hold a proposed Sun. Then a tile that holds a block

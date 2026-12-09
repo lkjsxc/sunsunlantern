@@ -88,6 +88,13 @@ public final class CoarseTerrain {
         if (!unavailable && LEVELS && !levelFailed && captured != null && captured.archiveReach() > 0)
             levelCaptured = LEVEL_CAPTURE.updateLevel(level, block, captured);
         else levelCaptured = null;
+        // The far terrain's heights belong to the Sun: a solve's Sun ray goes on over them.
+        if (DISTANT && captured != null) {
+            int reach = 8 * Math.max(captured.sectionWidth(), captured.sectionDepth());
+            if (levelCaptured != null)
+                reach = Math.max(reach, 8 * Math.max(levelCaptured.sectionWidth(), levelCaptured.sectionDepth()) << LEVEL);
+            desired = FarShadows.attach(level, block, desired, reach);
+        }
         Source before = SOURCES.admitted();
         var release = before == null ? null : RELEASES.get(before.generation());
         SOURCES.request(desired, release != null && release.weight(clock) >= 1);
@@ -145,7 +152,7 @@ public final class CoarseTerrain {
         requestedSource = SOURCES.proposal() == null ? SOURCES.admitted() : SOURCES.proposal();
         displayClock = clock;
         if (unavailable) { end(); return; }
-        if (DISTANT) FarShadows.update(level, camera, sun);
+        if (DISTANT) FarShadows.update(level);
         if (staging == null) staging = MemoryUtil.memAlloc(UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
         Source admitted = SOURCES.admitted();
         if (tileShown == null || RELEASES.containsKey(admitted.generation())) tileShown = admitted;

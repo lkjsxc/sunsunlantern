@@ -64,4 +64,21 @@ class FarShadowFieldTest {
         FarShadowField.shadow(tops, SIZE, 4, 1, 0, 0, shadow);
         for (float value : shadow) assertEquals(FarShadowField.NONE, value);
     }
+
+    @Test
+    void whatFloatsIsLeftOutOfAColumnAndWhatStandsIsKept() {
+        // Ground to 62, a platform with a house on it from 148 to 160.
+        assertEquals(62, FarShadowField.standingTop(new int[] {148, 160, -64, 62}, 2));
+        assertEquals(62, FarShadowField.standingTop(new int[] {-64, 62, 148, 152, 152, 160}, 3));
+        // Leaves four blocks over the ground, and a canopy ten blocks over it.
+        assertEquals(72, FarShadowField.standingTop(new int[] {-64, 64, 68, 72}, 2));
+        assertEquals(80, FarShadowField.standingTop(new int[] {-64, 64, 74, 80}, 2));
+        // A hill over a cave eight blocks high, and over a hall thirty high under a roof of twenty.
+        assertEquals(90, FarShadowField.standingTop(new int[] {-64, 20, 28, 90}, 2));
+        assertEquals(90, FarShadowField.standingTop(new int[] {-64, 40, 70, 90}, 2));
+        // A platform over a hill over a cave.
+        assertEquals(90, FarShadowField.standingTop(new int[] {28, 90, 200, 204, -64, 20}, 3));
+        assertEquals(70, FarShadowField.standingTop(new int[] {-64, 70}, 1));
+        assertEquals(Integer.MIN_VALUE, FarShadowField.standingTop(new int[0], 0));
+    }
 }

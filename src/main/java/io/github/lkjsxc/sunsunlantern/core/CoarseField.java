@@ -458,7 +458,7 @@ public final class CoarseField {
                 double x = px + (VoxelTransport.DX[normal] == 0 ? u : 0);
                 double y = py + (VoxelTransport.DY[normal] != 0 ? 0 : VoxelTransport.DX[normal] != 0 ? u : v);
                 double z = pz + (VoxelTransport.DZ[normal] == 0 ? v : 0);
-                int hit = ray.cast(scene, x, y, z, sun.x(), sun.y(), sun.z(), sunReach, true);
+                int hit = ray.castSun(scene, sun, x, y, z, sunReach, cellBlocks);
                 visibilityRays++;
                 // Past a blocker that is not a cube the centre's answer stands, as in the near field.
                 if (hit == VoxelTransport.SKY || !ray.fullCubeHit && member.sunlit) mask |= 1 << sample;

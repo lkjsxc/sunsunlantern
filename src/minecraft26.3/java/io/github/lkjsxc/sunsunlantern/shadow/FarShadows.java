@@ -11,6 +11,7 @@ import com.seibel.distanthorizons.core.config.Config;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.FarShadowField;
+import io.github.lkjsxc.sunsunlantern.core.FarSun;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -20,8 +21,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.core.BlockPos;
 import org.lwjgl.system.MemoryUtil;
 
 /**
@@ -35,6 +37,10 @@ import org.lwjgl.system.MemoryUtil;
  * <p>The square is {@link #SIZE} cells wide and follows the camera in steps of a stored section, 64
  * cells. A cell is as many blocks as it takes for the square to hold the render distance: two at the
  * pack's 24 chunks, sixteen at 256. Each change is written whole to the texture not shown and faded to.
+ *
+ * <p>The same heights go to the solver with the Sun they were made for ({@link #attach}, {@link FarSun}):
+ * its Sun ray ends after 56 blocks, and from there the far terrain decides, so a hill's long shadow lies
+ * on near faces and tiles as it does on the terrain past them.
  */
 public final class FarShadows {
     public static final int SIZE = 512;
@@ -65,11 +71,33 @@ public final class FarShadows {
                 ((int) Math.floor(eyeZ) + half >> section) * 64 - SIZE / 2, shift);
         }
     }
-    private record Request(ClientLevel client, IDhApiLevelWrapper world, Window window, Sun sun) {}
-    private record Result(ClientLevel client, Window window, float band, byte[] heights) {}
+    /** @param reach blocks around the square's centre in which a solve may ask for the Sun */
+    private record Request(ClientLevel client, IDhApiLevelWrapper world, Window window, Sun sun, float floor, int reach) {}
+    private record Result(ClientLevel client, Window window, float band, byte[] heights, Sun sun, FarSun far) {}
+    /** How long a Sun may wait for its heights before it goes on without them. */
+    private static final long ATTACH_NS = TimeUnit.SECONDS.toNanos(2);
+
+    /** The square's tops as last read, never written again. */
+    private record Tops(ClientLevel client, Window window, float[] cells) {}
+    // A read can wait on Distant Horizons for seconds while it makes terrain, and a new Sun must not wait
+    // with it for its shadows: they are made on a thread of their own from the tops read so far.
+    private static final ScheduledExecutorService SHADER = Executors.newSingleThreadScheduledExecutor(task -> {
+        var thread = new Thread(task, "Sunsun Lantern far shadow Sun");
+        thread.setDaemon(true);
+        thread.setPriority(Thread.MIN_PRIORITY);
+        return thread;
+    });
 
     private static volatile Request wanted;
-    private static volatile Result ready;
+    private static volatile Tops heights;
+    // The newest result; and the newest whose heights the render thread has not written yet.
+    private static volatile Result latest;
+    private static final AtomicReference<Result> READY = new AtomicReference<>();
+    private static Future<?> shading;
+    private static final Shader SHADOWS = new Shader();
+    // Render thread: the Sun last handed to the solver, and when the wanted direction last changed.
+    private static Sun attached;
+    private static long directionSince;
     private static Future<?> pending;
     private static final Reader READER = new Reader();
     // Render thread.
@@ -94,24 +122,41 @@ public final class FarShadows {
         return shift;
     }
 
-    /** Each frame the far terrain may be drawn. */
-    static void update(ClientLevel level, Vec3 eye, Sun sun) {
+    /**
+     * The Sun the solver may be given for {@code raw}: with the far terrain's heights for its direction.
+     * Until those are made, a step of the worker later, it is the Sun given before, so that no solve
+     * pairs one Sun's direction with another's shadows.
+     *
+     * @param reach blocks from the camera within which solves are made
+     */
+    static Sun attach(ClientLevel level, BlockPos camera, Sun raw, int reach) {
         // Only where Distant Horizons is installed is this class loaded at all.
-        if (!ENABLED || failed || !DhCoarseArchive.renderingEnabled()) { clear(); return; }
+        if (!ENABLED || failed || !DhCoarseArchive.renderingEnabled()) { clear(); return raw; }
         if (world != level) { clear(); world = level; }
         var before = wanted;
         IDhApiLevelWrapper dh = before != null && before.client == level ? before.world : DhCoarseArchive.findLevel(level);
-        if (dh == null) return;
+        if (dh == null) return raw;
         minY = dh.getMinHeight();
         int radius = Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get() * 16;
-        var window = Window.around(eye.x, eye.z, shift(radius));
-        if (before == null || !window.equals(before.window) || !sun.equals(before.sun))
-            wanted = new Request(level, dh, window, sun);
-        if (pending == null) pending = WORKER.scheduleWithFixedDelay(READER::step, 0, 40, TimeUnit.MILLISECONDS);
-        var result = ready;
+        var window = Window.around(camera.getX(), camera.getZ(), shift(radius));
         long now = System.nanoTime();
-        if (result == null || result.client != level || now - fadeStart < (long) (FADE * 1e9)) return;
-        ready = null;
+        if (before == null || !raw.sameDirection(before.sun)) directionSince = now;
+        if (before == null || !window.equals(before.window) || !raw.sameDirection(before.sun) || reach != before.reach)
+            wanted = new Request(level, dh, window, raw, minY, reach);
+        if (pending == null) pending = WORKER.scheduleWithFixedDelay(READER::step, 0, 40, TimeUnit.MILLISECONDS);
+        if (shading == null) shading = SHADER.scheduleWithFixedDelay(SHADOWS::step, 0, 40, TimeUnit.MILLISECONDS);
+        var held = latest;
+        if (held != null && held.client == level && held.sun.sameDirection(raw)) return attached = raw.withFar(held.far);
+        return attached != null && now - directionSince < ATTACH_NS ? attached : raw;
+    }
+
+    /** Each frame the far terrain may be drawn: writes heights that have been made since. */
+    static void update(ClientLevel level) {
+        if (!ENABLED || failed || world != level) return;
+        long now = System.nanoTime();
+        if (now - fadeStart < (long) (FADE * 1e9)) return;
+        var result = READY.getAndSet(null);
+        if (result == null || result.client != level) return;
         try {
             int target = 1 - current;
             resources();
@@ -159,9 +204,11 @@ public final class FarShadows {
     }
 
     static void clear() {
-        world = null; wanted = null; ready = null;
+        world = null; wanted = null; heights = null; latest = null; attached = null;
+        READY.set(null);
         WINDOWS[0] = WINDOWS[1] = null; fadeStart = 0;
         if (pending != null) { pending.cancel(false); pending = null; }
+        if (shading != null) { shading.cancel(false); shading = null; }
     }
 
     static void close() {
@@ -175,7 +222,67 @@ public final class FarShadows {
         failed = false;
     }
 
-    /** Worker only: the tops of the square, the sections read into it, and what was last published. */
+    /** Its own thread: the shadows of the tops last read, for the Sun last wanted. */
+    private static final class Shader {
+        private Tops done;
+        private Sun doneSun;
+        // The far terrain last handed out and its Sun: handed out again while it shades the same.
+        private FarSun held;
+        private Sun heldSun;
+        private final float[] shadow = new float[SIZE * SIZE];
+        private boolean reported;
+
+        void step() {
+            var request = wanted;
+            var tops = heights;
+            if (request == null) { done = null; doneSun = null; held = null; heldSun = null; return; }
+            if (tops == null || tops.client != request.client) return;
+            var sun = request.sun;
+            if (tops == done && doneSun.sameDirection(sun)) return;
+            try {
+                long start = System.nanoTime();
+                var window = tops.window;
+                float cell = 1 << window.shift;
+                FarShadowField.shadow(tops.cells, SIZE, cell, sun.x(), sun.y(), sun.z(), shadow);
+                byte[] packed = new byte[SIZE * SIZE * 2];
+                for (int i = 0; i < shadow.length; i++) {
+                    // Sixteenths of a block above the world's floor; zero where nothing shades.
+                    int height = shadow[i] <= 0 ? 0 : Math.min(65535, Math.round(shadow[i] * 16));
+                    packed[2 * i] = (byte) (height >> 8); packed[2 * i + 1] = (byte) height;
+                }
+                double flat = Math.hypot(sun.x(), sun.z());
+                // The height a shadow loses over one cell: its edge is that soft.
+                float drop = flat < 1e-6 ? 2 : (float) (cell * sun.y() / flat);
+                var far = new FarSun(window.x, window.z, window.shift, SIZE, request.floor, tops.cells, shadow.clone());
+                // A square that has moved, or terrain read since, is a new Sun to the solver only if it shades
+                // otherwise where solves are made; a slack of a section covers the camera's place in the square.
+                // Far terrain that shades nothing there is none: level country and a high Sun make no new Sun at all.
+                int centerX = window.x + SIZE / 2, centerZ = window.z + SIZE / 2, radius = (request.reach >> window.shift) + 64;
+                if (!far.shades(centerX, centerZ, radius)) far = null;
+                else if (held != null && heldSun.sameDirection(sun) && held.sameShade(far, centerX, centerZ, radius)) far = held;
+                held = far; heldSun = sun;
+                var result = new Result(request.client, window, Math.clamp(drop, 0.25f, 2f), packed, sun, far);
+                done = tops; doneSun = sun;
+                // The world may have been left meanwhile.
+                if (wanted == null || wanted.client != request.client) return;
+                latest = result; READY.set(result);
+                if (TIMING) {
+                    int known = 0;
+                    for (float top : tops.cells) if (top != FarShadowField.NONE) known++;
+                    LanternClient.LOGGER.info("GI far shadows ns={} window={} known={} far={} computeNs={}", start, window,
+                        known, far == null ? "none" : Integer.toHexString(System.identityHashCode(far)), System.nanoTime() - start);
+                }
+            } catch (Throwable failure) {
+                // An error would end the schedule without a word.
+                if (!reported) {
+                    LanternClient.LOGGER.warn("Far shadows could not be made; far terrain keeps open-sky light", failure);
+                    reported = true;
+                }
+            }
+        }
+    }
+
+    /** Worker only: the tops of the square, the sections read into it, and what was last handed to the shadows. */
     private static final class Reader {
         private record Section(int x, int z) {}
         private Request applied;
@@ -190,22 +297,25 @@ public final class FarShadows {
             var request = wanted;
             if (request == null) { applied = null; return; }
             try {
-                if (applied == null || applied.client != request.client || !applied.window.equals(request.window)) move(request);
-                else if (!applied.sun.equals(request.sun)) dirty = true;
+                if (applied == null || applied.client != request.client || !applied.window.equals(request.window)) {
+                    move(request);
+                    // The cells both squares hold go on shading while the others are read.
+                    hand(request, System.nanoTime());
+                }
                 applied = request;
                 long start = System.nanoTime();
                 boolean waiting = false;
                 for (var section : order) {
                     if (read[section.x + SECTIONS * section.z]) continue;
                     if (System.nanoTime() - start > STEP_NS || !readSection(request, section)) { waiting = true; break; }
+                    if (dirty && System.nanoTime() - published >= PARTIAL_INTERVAL) hand(request, System.nanoTime());
                 }
                 if (!waiting && start - backgroundDue >= 0 && !order.isEmpty()) {
                     backgroundDue = start + BACKGROUND_INTERVAL;
                     readSection(request, order.get(nextBackground));
                     nextBackground = (nextBackground + 1) % order.size();
                 }
-                // One result waits at a time; a newer one is made when the render thread has taken it.
-                if (dirty && ready == null && (!waiting || start - published >= PARTIAL_INTERVAL)) publish(request, start);
+                if (dirty && (!waiting || System.nanoTime() - published >= PARTIAL_INTERVAL)) hand(request, System.nanoTime());
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } catch (Throwable failure) {
@@ -260,27 +370,9 @@ public final class FarShadows {
             return true;
         }
 
-        private void publish(Request request, long now) {
-            var sun = request.sun;
-            float cell = 1 << request.window.shift;
-            FarShadowField.shadow(tops, SIZE, cell, sun.x(), sun.y(), sun.z(), shadow);
-            byte[] heights = new byte[SIZE * SIZE * 2];
-            for (int i = 0; i < shadow.length; i++) {
-                // Sixteenths of a block above the world's floor; zero where nothing shades.
-                int packed = shadow[i] <= 0 ? 0 : Math.min(65535, Math.round(shadow[i] * 16));
-                heights[2 * i] = (byte) (packed >> 8); heights[2 * i + 1] = (byte) packed;
-            }
-            double flat = Math.hypot(sun.x(), sun.z());
-            // The height a shadow loses over one cell: its edge is that soft.
-            float drop = flat < 1e-6 ? 2 : (float) (cell * sun.y() / flat);
-            ready = new Result(request.client, request.window, Math.clamp(drop, 0.25f, 2f), heights);
+        private void hand(Request request, long now) {
+            heights = new Tops(request.client, request.window, tops.clone());
             dirty = false; published = now;
-            if (TIMING) {
-                int known = 0;
-                for (float top : tops) if (top != FarShadowField.NONE) known++;
-                LanternClient.LOGGER.info("GI far shadows ns={} window={} known={} computeNs={}", now, request.window, known,
-                    System.nanoTime() - now);
-            }
         }
     }
 }
