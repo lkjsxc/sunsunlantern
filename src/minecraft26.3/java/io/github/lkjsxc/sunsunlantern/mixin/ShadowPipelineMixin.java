@@ -3,6 +3,7 @@ package io.github.lkjsxc.sunsunlantern.mixin;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.atmosphere.CloudTintPipelines;
+import io.github.lkjsxc.sunsunlantern.view.TemporalResolve;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
 import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
@@ -35,6 +36,7 @@ abstract class ShadowPipelineMixin {
         registerOptional(AtmosphereRenderer.PREMULTIPLIED_HAZE);
         registerOptional(AtmosphereRenderer.PREMULTIPLIED_INSPECTION);
         CloudTintPipelines.register(ShadowPipelineMixin::register);
+        TemporalResolve.register(ShadowPipelineMixin::registerOptional);
         WaterPipelines.registerStock(ShadowPipelineMixin::registerOptional);
         GiTerrain.registerStock(ShadowPipelineMixin::registerOptional);
     }

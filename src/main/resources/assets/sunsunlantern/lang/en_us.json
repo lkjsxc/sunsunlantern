@@ -6,7 +6,7 @@
   "sunsunlantern.settings.group.light": "Light",
   "sunsunlantern.settings.group.light.hint": "Bounced light, sunlight shadows and torch light on nearby terrain.",
   "sunsunlantern.settings.group.sky_water": "Sky and water",
-  "sunsunlantern.settings.group.sky_water.hint": "Sky colour, haze, water and rain on the ground.",
+  "sunsunlantern.settings.group.sky_water.hint": "Sky colour, haze, water, rain on the ground and smooth edges.",
   "sunsunlantern.settings.preset.full": "Full",
   "sunsunlantern.settings.preset.fast": "Fast",
   "sunsunlantern.settings.preset.off": "Off",
@@ -45,6 +45,8 @@
   "sunsunlantern.settings.water.tooltip.full": "Reflects the sky, the sun and the land and trees on screen, with moving ripples, rain rings, depth colour and clear shallows.",
   "sunsunlantern.settings.wet_ground": "Wet ground",
   "sunsunlantern.settings.wet_ground.tooltip": "Rain darkens open ground, leaves puddles and gives stone a soft shine. It dries slowly after the rain stops.",
+  "sunsunlantern.settings.anti_aliasing": "Smooth edges",
+  "sunsunlantern.settings.anti_aliasing.tooltip": "Anti-aliasing. Gathers many frames into one image so that the edges of blocks and distant land are smooth and fine detail does not shimmer as you move. The hand and the interface stay as they are.",
   "sunsunlantern.settings.disabled.shader": "Off because %s is installed: shader packs replace Lantern's lighting.",
   "sunsunlantern.settings.disabled.advanced": "This is Minecraft 26.2, where only Bounced sunlight works. The other effects need Minecraft 26.3.",
   "sunsunlantern.settings.reset": "Reset to defaults"

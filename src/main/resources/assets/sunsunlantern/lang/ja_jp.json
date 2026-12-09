@@ -6,7 +6,7 @@
   "sunsunlantern.settings.group.light": "光",
   "sunsunlantern.settings.group.light.hint": "近くの地形に当たる照り返し、日光の影、たいまつの光。",
   "sunsunlantern.settings.group.sky_water": "空と水",
-  "sunsunlantern.settings.group.sky_water.hint": "空の色、かすみ、水、雨に濡れた地面。",
+  "sunsunlantern.settings.group.sky_water.hint": "空の色、かすみ、水、雨に濡れた地面、なめらかな輪郭。",
   "sunsunlantern.settings.preset.full": "フル",
   "sunsunlantern.settings.preset.fast": "軽量",
   "sunsunlantern.settings.preset.off": "オフ",
@@ -45,6 +45,8 @@
   "sunsunlantern.settings.water.tooltip.full": "空と太陽に加えて、画面に見えている地形や木も映し、さざ波、雨の波紋、深さによる色、澄んだ浅瀬を描きます。",
   "sunsunlantern.settings.wet_ground": "濡れた地面",
   "sunsunlantern.settings.wet_ground.tooltip": "雨が開けた地面を暗くし、水たまりを残し、石にほのかなつやを出します。雨がやむとゆっくり乾きます。",
+  "sunsunlantern.settings.anti_aliasing": "なめらかな輪郭",
+  "sunsunlantern.settings.anti_aliasing.tooltip": "アンチエイリアス。何フレームもの画を一枚に重ねて、ブロックや遠くの地形の輪郭をなめらかにし、動いたときの細かいちらつきを抑えます。手とメニューはそのままです。",
   "sunsunlantern.settings.disabled.shader": "%s が入っているためオフです。シェーダーパックが Lantern のライティングを置き換えます。",
   "sunsunlantern.settings.disabled.advanced": "Minecraft 26.2 では「日光の照り返し」だけが使えます。ほかの効果には Minecraft 26.3 が必要です。",
   "sunsunlantern.settings.reset": "初期設定に戻す"

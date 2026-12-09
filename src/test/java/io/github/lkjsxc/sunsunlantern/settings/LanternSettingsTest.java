@@ -22,9 +22,9 @@ final class LanternSettingsTest {
         Files.writeString(legacy, "sunShadows=false\n");
 
         var migrated = LanternSettings.load(directory);
-        assertEquals(new LanternSettings(false, false, true, WaterMode.OFF, true, TorchLightMode.FAST), migrated);
+        assertEquals(new LanternSettings(false, false, true, WaterMode.OFF, true, TorchLightMode.FAST, true), migrated);
         assertEquals(BouncePath.OFF, migrated.bouncePath(true, false, false));
-        assertEquals("bouncedSunlight=false\nsunShadows=false\nskyAndHaze=true\nwater=off\nwetGround=true\ntorchLight=fast\n",
+        assertEquals("bouncedSunlight=false\nsunShadows=false\nskyAndHaze=true\nwater=off\nwetGround=true\ntorchLight=fast\nantiAliasing=true\n",
             Files.readString(current));
 
         LanternSettings.DEFAULTS.save(directory);
@@ -39,10 +39,10 @@ final class LanternSettingsTest {
         var fresh = LanternSettings.load(directory);
         assertEquals(LanternSettings.DEFAULTS, fresh);
         assertEquals(BouncePath.MULTI_BOUNCE, fresh.bouncePath(true, false, false));
-        assertEquals("bouncedSunlight=true\nsunShadows=true\nskyAndHaze=true\nwater=full\nwetGround=true\ntorchLight=full\n",
+        assertEquals("bouncedSunlight=true\nsunShadows=true\nskyAndHaze=true\nwater=full\nwetGround=true\ntorchLight=full\nantiAliasing=true\n",
             Files.readString(current));
 
-        var light = new LanternSettings(true, false, false, WaterMode.FAST, false, TorchLightMode.OFF);
+        var light = new LanternSettings(true, false, false, WaterMode.FAST, false, TorchLightMode.OFF, false);
         light.save(directory);
         assertEquals(light, LanternSettings.load(directory));
     }
@@ -53,7 +53,7 @@ final class LanternSettingsTest {
         Files.writeString(current, "bouncedSunlight=false\nsunShadows=false\nskyAndHaze=false\nwater=off\n");
 
         var off = LanternSettings.load(directory);
-        assertEquals(new LanternSettings(false, false, false, WaterMode.OFF, false, TorchLightMode.OFF), off);
+        assertEquals(new LanternSettings(false, false, false, WaterMode.OFF, false, TorchLightMode.OFF, true), off);
         assertEquals(BouncePath.OFF, off.bouncePath(true, false, false));
     }
 

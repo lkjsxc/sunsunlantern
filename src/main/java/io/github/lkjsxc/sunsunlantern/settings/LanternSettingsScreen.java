@@ -105,6 +105,8 @@ final class LanternSettingsScreen extends Screen {
             reverse -> LanternOptions.setWater(next(WaterMode.values(), LanternOptions.water(), reverse))));
         rows.add(toggle(Group.SKY_WATER, "wet_ground", "needs.rain", true, LanternOptions::wetGroundEnabled,
             LanternOptions::setWetGround));
+        rows.add(toggle(Group.SKY_WATER, "anti_aliasing", "needs.frame", true, LanternOptions::antiAliasingEnabled,
+            LanternOptions::setAntiAliasing));
         rows.forEach(this::addRenderableWidget);
 
         reset = addRenderableWidget(Button.builder(text("reset"), button -> LanternOptions.reset())

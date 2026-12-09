@@ -243,6 +243,40 @@ ambient baseline, since the terrain mesh contains no light from the held item.
 Full traces visibility through the block atlas, which has no entity casters. The
 held pipeline binds its own two-source uniform only while a supported item is held.
 
+## Smooth edges
+
+Anti-aliasing on 26.3 is temporal and covers the whole level view: vanilla or
+Sodium terrain, entities, the sky, the mod's own passes and Distant Horizons
+terrain. `ViewJitterMixin` moves the frame's projection by a part of a pixel,
+one of eight Halton offsets, just before `GameRenderer.renderLevel` hands it
+to the projection buffer. Every pass reads the projection after that point,
+so all of them move together; a fixed shift of 64 by 36 pixels
+(`-Dsunsunlantern.viewShiftProbe=64,36`) moves a whole captured frame as one
+image. Culling uses a separate matrix and is not moved.
+
+After the level is drawn and before the hand, `TemporalResolve` gathers the
+frame into a kept image and shows the kept image:
+
+- Each pixel finds where it was in the previous frame from the depth nearest
+  the camera among its 3x3 neighbours, the previous view-projection and the
+  camera's move. Taking the nearest depth lets an edge carry its outline.
+  Distant Horizons terrain is not in this depth and is taken as far away.
+- The kept image is read there with a Catmull-Rom curve in five readings, so
+  it does not soften a little more with every frame of motion.
+- What was kept is held to the range and spread of the 3x3 neighbours in the
+  new frame. This removes trails behind anything the reprojection does not
+  describe: entities, particles, clouds, water and changing light.
+- The result is one part new frame to nine parts kept. It is stored in 16-bit
+  float so that the slow mix does not stall on 8-bit steps.
+- The kept image is written to the main colour through a light sharpening
+  held to the four neighbours. The stored image is not sharpened.
+
+The kept image starts again after a change of window size, half a second
+without a frame, or a camera jump of more than 32 blocks. The cost is two
+full-screen passes and two colour images of the window's size. The setting is
+**Smooth edges**, on by default, outside the presets, and off with a shader
+pack; `-Dsunsunlantern.antiAliasing=false` forces it off.
+
 ## Direction
 
 Extend the incremental GPU representation with face materials and versioned dirty regions. Use one shared world-space radiance cache or a

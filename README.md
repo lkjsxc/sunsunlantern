@@ -48,6 +48,10 @@ on flat stone, wood, and dirt. Puddles reflect the sky in Fast and can reflect v
 in Full. Solid roofs keep puddles out, and leaves let some rain through. Puddles recede as the
 ground dries over about a minute.
 
+**Smooth edges** is the mod's anti-aliasing, on by default on 26.3 and outside the presets. It
+gathers many frames into one image, so the edges of blocks and of distant land are smooth and
+fine detail does not shimmer as you move. The hand and the interface are left as they are.
+
 **Torch light** gives nearby opaque terrain smooth, directional light in each source's colour.
 Both tiers let placed torches and lanterns cast light onto outdoor ground through doorways and
 windows, with solid walls blocking the spill. Lantern light softens where it passes a sill or jamb,

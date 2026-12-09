@@ -119,27 +119,27 @@ public final class LanternOptions {
     /** Changes the persisted bounce choice and refreshes legacy meshes when that path changes. */
     static void setBounce(boolean enabled) {
         update(new LanternSettings(enabled, settings.sunShadows(), settings.skyAndHaze(), settings.water(),
-            settings.wetGround(), settings.torchLight()));
+            settings.wetGround(), settings.torchLight(), settings.antiAliasing()));
     }
 
     static void setDirect(boolean enabled) {
         update(new LanternSettings(settings.bouncedSunlight(), enabled, settings.skyAndHaze(), settings.water(),
-            settings.wetGround(), settings.torchLight()));
+            settings.wetGround(), settings.torchLight(), settings.antiAliasing()));
     }
 
     static void setSky(boolean enabled) {
         update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), enabled, settings.water(),
-            settings.wetGround(), settings.torchLight()));
+            settings.wetGround(), settings.torchLight(), settings.antiAliasing()));
     }
 
     static void setWater(WaterMode water) {
         update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), settings.skyAndHaze(), water,
-            settings.wetGround(), settings.torchLight()));
+            settings.wetGround(), settings.torchLight(), settings.antiAliasing()));
     }
 
     static void setWetGround(boolean enabled) {
         update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), settings.skyAndHaze(),
-            settings.water(), enabled, settings.torchLight()));
+            settings.water(), enabled, settings.torchLight(), settings.antiAliasing()));
     }
 
     public static TorchLightMode torchLight() {
@@ -148,7 +148,17 @@ public final class LanternOptions {
 
     static void setTorchLight(TorchLightMode mode) {
         update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), settings.skyAndHaze(),
-            settings.water(), settings.wetGround(), mode));
+            settings.water(), settings.wetGround(), mode, settings.antiAliasing()));
+    }
+
+    /** Smooth edges gathered over frames; its own choice, outside the presets. */
+    public static boolean antiAliasingEnabled() {
+        return !shadersInstalled() && advancedLightingSupported() && settings.antiAliasing();
+    }
+
+    static void setAntiAliasing(boolean enabled) {
+        update(new LanternSettings(settings.bouncedSunlight(), settings.sunShadows(), settings.skyAndHaze(),
+            settings.water(), settings.wetGround(), settings.torchLight(), enabled));
     }
 
     static Preset preset() {
