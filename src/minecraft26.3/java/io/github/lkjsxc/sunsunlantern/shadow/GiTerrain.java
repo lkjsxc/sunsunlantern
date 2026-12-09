@@ -47,11 +47,13 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.function.BiConsumer;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -80,6 +82,11 @@ public final class GiTerrain extends RenderPipeline {
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final Map<RenderPipeline, Variants> VARIANTS = new IdentityHashMap<>();
     private static final Map<RenderPipeline, Variants> TINT_VARIANTS = new IdentityHashMap<>();
+    /** The entity shader with the terrain's receivers in place of the lightmap. */
+    public static final Identifier ENTITY = Identifier.fromNamespaceAndPath("sunsunlantern", "core/gi_entity");
+    public static final Identifier ENTITY_SOURCE = Identifier.withDefaultNamespace("core/entity");
+    private static final Map<RenderPipeline, Optional<Variants>> ENTITY_VARIANTS = new IdentityHashMap<>();
+    private static final ShaderDefines ENTITY_DEFINES = ShaderDefines.builder().define("LANTERN_GI_ENTITY").build();
     private static final BindGroupLayout LAYOUT = BindGroupLayout.builder()
         .withUniform("LanternGi", UniformType.UNIFORM_BUFFER)
         .withUniform("LanternRadiance", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -148,7 +155,8 @@ public final class GiTerrain extends RenderPipeline {
                 + (settled ? "/settled/" : "/changing/") + original.getLocation().getNamespace()
                 + "/" + original.getLocation().getPath()),
             Map.of(ShaderType.VERTEX, shader, ShaderType.FRAGMENT, shader),
-            original.getShaderDefines().withOverrides(settled ? DiffuseShaderDefines.SETTLED : DiffuseShaderDefines.LIGHT),
+            original.getShaderDefines().withOverrides(settled ? DiffuseShaderDefines.SETTLED : DiffuseShaderDefines.LIGHT)
+                .withOverrides(shader.equals(ENTITY) ? ENTITY_DEFINES : ShaderDefines.EMPTY),
             layouts(original), original.getColorTargetStates().toArray(ColorTargetState[]::new),
             original.getDepthStencilState(), original.getPolygonMode(), original.isCull(),
             original.getVertexFormatBindings().toArray(VertexFormat[]::new), original.getPrimitiveTopology(),
@@ -301,6 +309,34 @@ public final class GiTerrain extends RenderPipeline {
             LanternClient.LOGGER.info("Diffuse terrain ready on {} ({})",
                 RenderSystem.getDevice().getDeviceInfo().backendName(), shader.equals(STOCK) ? "stock" : "Sodium");
         }
+        pass.setPipeline(compiled);
+        var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        pass.setUniform("LanternGi", frame);
+        pass.setUniform("LanternRadiance", fieldView, nearest);
+        pass.setUniform("LanternRadianceValid", validityView, nearest);
+        CoarseTerrain.bind(pass);
+        return true;
+    }
+
+    /** An entity or block entity drawn into the level takes the light of the receivers around it. The
+     * emissive layers keep their own light, and the layers of order-independent transparency their shaders. */
+    private static Optional<Variants> entityVariants(RenderPipeline original) {
+        var defines = original.getShaderDefines();
+        boolean plain = !defines.flags().contains("EMISSIVE")
+            && defines.flags().stream().noneMatch(flag -> flag.startsWith("OIT_"))
+            && defines.values().keySet().stream().noneMatch(name -> name.startsWith("OIT_"));
+        return plain && ENTITY_SOURCE.equals(original.getShaders().get(ShaderType.VERTEX))
+            && ENTITY_SOURCE.equals(original.getShaders().get(ShaderType.FRAGMENT))
+            && DiffuseShaderDefines.sdrTarget(original) ? Optional.of(new Variants(original, ENTITY)) : Optional.empty();
+    }
+
+    public static boolean bindEntity(RenderPass pass, RenderPipeline original) {
+        if (frame == null || !CoarseTerrain.ready() || original == null) return false;
+        var pair = ENTITY_VARIANTS.computeIfAbsent(original, GiTerrain::entityVariants);
+        if (pair.isEmpty()) return false;
+        var variants = pair.get();
+        var compiled = RenderSystem.getCompiledPipelineNullable(history.transitioning() ? variants.changing() : variants.settled());
+        if (compiled == null) return false;
         pass.setPipeline(compiled);
         var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         pass.setUniform("LanternGi", frame);
