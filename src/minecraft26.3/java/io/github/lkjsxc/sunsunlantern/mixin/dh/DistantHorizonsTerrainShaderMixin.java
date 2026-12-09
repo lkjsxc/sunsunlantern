@@ -31,7 +31,7 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     layout(location = 7) in vec3 lanternCoarseAlbedo;
                     layout(location = 8) in vec2 lanternCoarseBlockSky;
                     layout(location = 9) in vec3 lanternCoarsePosition;
-                    #include <sunsunlantern:coarse_diffuse.glsl>
+                    #include <sunsunlantern:far_shadow.glsl>
                     #include <sunsunlantern:dh_normal.glsl>
                     void main()""")
                     // Sampling a large LOD quad at its vertices can interpolate light
@@ -50,8 +50,8 @@ abstract class DistantHorizonsTerrainShaderMixin {
                         float lanternNightWeight = lanternShown < 1.0 ? lanternMeshFarWeight(lanternCoarseBlockSky) : 0.0;
                         vec3 lanternNightMesh = vec3(0.0);
                         if (lanternNightWeight > 0.0) {
-                            lanternNightMesh = lanternMeshFar(lanternCoarseAlbedo, dhNormal(vNormalIndex),
-                                lanternCoarseBlockSky.y);
+                            lanternNightMesh = lanternMeshFarShadowed(lanternCoarseAlbedo, dhNormal(vNormalIndex),
+                                lanternCoarseBlockSky.y, lanternCoarsePosition + CoarseFraction.xyz);
                         }""")
                     .replace("if (vTextureTileId != 0u)", "if (CoarseGrid.w <= 1 && vTextureTileId != 0u)")
                     .replace(tiled, tiled + """
@@ -84,6 +84,9 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     layout(std140) uniform LanternDistantMaterial {
                         vec4 DistantShade0;
                         vec4 DistantShade1;
+                        ivec4 FarShadowWindow0;
+                        ivec4 FarShadowWindow1;
+                        vec4 FarShadowState;
                     };
                     void main()""").replace("uint lights = meta & 0xFFu;", """
                         uint lights = meta & 0xFFu;

@@ -17,6 +17,7 @@ import com.mojang.renderpearl.api.vertex.VertexFormat;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.shadow.DiffuseShaderDefines;
 import io.github.lkjsxc.sunsunlantern.shadow.CoarseTerrain;
+import io.github.lkjsxc.sunsunlantern.shadow.FarShadows;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -40,7 +41,9 @@ public final class DistantTerrainPipelines {
         .withUniform("LanternDistantColor", UniformType.COMBINED_IMAGE_SAMPLER)
         .build();
     private static final BindGroupLayout MATERIAL_LAYOUT = BindGroupLayout.builder()
-        .withUniform("LanternDistantMaterial", UniformType.UNIFORM_BUFFER).build();
+        .withUniform("LanternDistantMaterial", UniformType.UNIFORM_BUFFER)
+        .withUniform("LanternFarShadow0", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("LanternFarShadow1", UniformType.COMBINED_IMAGE_SAMPLER).build();
     private static final EDhDirection[] FACES = {
         EDhDirection.DOWN, EDhDirection.UP, EDhDirection.NORTH,
         EDhDirection.SOUTH, EDhDirection.WEST, EDhDirection.EAST
@@ -80,7 +83,7 @@ public final class DistantTerrainPipelines {
         var wrapped = ClientLevelWrapper.getWrapper(level);
         var device = RenderSystem.getDevice();
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(32);
+            var bytes = stack.malloc(32 + FarShadows.UNIFORM_BYTES);
             for (var face : FACES) {
                 float shade = wrapped.getShade(face);
                 if (!(shade > 0) || !Float.isFinite(shade)) {
@@ -89,7 +92,9 @@ public final class DistantTerrainPipelines {
                 }
                 bytes.putFloat(shade);
             }
-            bytes.putFloat(0).putFloat(0).flip();
+            bytes.putFloat(0).putFloat(0);
+            FarShadows.uniforms(bytes);
+            bytes.flip();
             material = device.createCommandEncoder().transientMemory().uploadGpu(bytes,
                 device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
         }
@@ -106,6 +111,7 @@ public final class DistantTerrainPipelines {
         if (opaque) {
             CoarseTerrain.bind(pass);
             pass.setUniform("LanternDistantMaterial", material);
+            FarShadows.bind(pass);
             if (!loggedOpaque) {
                 loggedOpaque = true;
                 LanternClient.LOGGER.info("Far terrain samples the shared voxel transport; uncaptured sections use mesh fallback");

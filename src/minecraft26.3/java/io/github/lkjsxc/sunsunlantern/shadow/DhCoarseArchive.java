@@ -466,6 +466,51 @@ final class DhCoarseArchive {
         return lights;
     }
 
+    /**
+     * The tops of one stored section of merged cells, for far shadows: for each of its 64 by 64 columns the
+     * height above the world's floor of the highest surface that stops the Sun, x + 64 * z, or
+     * {@link io.github.lkjsxc.sunsunlantern.core.FarShadowField#NONE}.
+     *
+     * @return null when Distant Horizons refused the read, and all NONE when it holds nothing there
+     */
+    static float[] readTops(IDhApiLevelWrapper apiLevel, int level, int sectionX, int sectionZ)
+            throws InterruptedException, ExecutionException {
+        var world = SharedApi.getAbstractDhWorld();
+        if (world == null || !(apiLevel instanceof ILevelWrapper wrapper)) return null;
+        var dhLevel = world.getLevel(wrapper);
+        if (dhLevel == null) return null;
+        var source = dhLevel.getFullDataProvider().getAsync(DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ)).get();
+        float[] tops = new float[64 * 64];
+        Arrays.fill(tops, io.github.lkjsxc.sunsunlantern.core.FarShadowField.NONE);
+        if (source == null) return tops;
+        try {
+            if (source.isEmpty) return tops;
+            var blocksHeight = Heightmap.Types.MOTION_BLOCKING.isOpaque();
+            // 0 not looked at, 1 stops the Sun, 2 does not.
+            byte[] stops = new byte[source.mapping.getMaxValidId() + 1];
+            for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {
+                var column = source.tryGetColumnAtRelPos(x, z);
+                if (column == null) continue;
+                int top = Integer.MIN_VALUE;
+                for (int i = 0; i < column.size(); i++) {
+                    long point = column.getLong(i);
+                    int id = FullDataPointUtil.getId(point), height = FullDataPointUtil.getHeight(point);
+                    if (height <= 0 || id < 0 || id >= stops.length) continue;
+                    if (stops[id] == 0) {
+                        var block = source.mapping.getBlockStateWrapper(id);
+                        stops[id] = block != null && !block.isAir() && block.getWrappedMcObject() instanceof BlockState state
+                            && blocksHeight.test(state) ? (byte) 1 : 2;
+                    }
+                    if (stops[id] == 1) top = Math.max(top, FullDataPointUtil.getBottomY(point) + height);
+                }
+                if (top != Integer.MIN_VALUE) tops[x + 64 * z] = top;
+            }
+            return tops;
+        } finally {
+            source.close();
+        }
+    }
+
     /** Development check of readLevel: level 1 sections around a section of 128 blocks, counted to the log. */
     private static void probeLevel(IDhApiLevelWrapper world, int centerX, int centerZ, int cellMin, int cellMax) {
         for (int dz = -3; dz <= 3; dz++) for (int dx = -3; dx <= 3; dx++) {

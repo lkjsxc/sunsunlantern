@@ -34,10 +34,13 @@ public final class CoarseTerrain {
         .withUniform("LanternCoarseKeys", UniformType.COMBINED_IMAGE_SAMPLER)
         .withUniform("LanternCoarseLight", UniformType.COMBINED_IMAGE_SAMPLER).build();
     private static final CoarseScene CAPTURE = new CoarseScene();
+    private static final boolean DISTANT = io.github.lkjsxc.sunsunlantern.far.DistantHorizonsSupport.available();
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final int UPLOAD_ROWS = 8;
     /** Blocks over which Distant Horizons terrain gives up the tiles' light for its own before the tiles end. */
     private static final int REACH_FADE = 32;
+    /** For captures: Distant Horizons terrain shows no tile, only the light it has without one. */
+    private static final boolean TILES_HIDDEN = Boolean.getBoolean("sunsunlantern.dhTilesHidden");
     private static ClientLevel world;
     private static double displayClock;
     private static final GiCelestialAdmission SOURCES = new GiCelestialAdmission();
@@ -142,6 +145,7 @@ public final class CoarseTerrain {
         requestedSource = SOURCES.proposal() == null ? SOURCES.admitted() : SOURCES.proposal();
         displayClock = clock;
         if (unavailable) { end(); return; }
+        if (DISTANT) FarShadows.update(level, camera, sun);
         if (staging == null) staging = MemoryUtil.memAlloc(UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
         Source admitted = SOURCES.admitted();
         if (tileShown == null || RELEASES.containsKey(admitted.generation())) tileShown = admitted;
@@ -200,8 +204,9 @@ public final class CoarseTerrain {
             // The reach fade ends the outermost tile set. Distant Horizons' mesh past the tiles takes
             // the same open-sky model by day.
             var level = levelShown ? levelCaptured : null;
-            bytes.putFloat(level != null ? level.archiveReach() << LEVEL : captured.archiveReach())
-                .putFloat(REACH_FADE).putFloat(ViewCelestial.active() ? 1 - night : 0);
+            float reach = level != null ? level.archiveReach() << LEVEL : captured.archiveReach();
+            bytes.putFloat(TILES_HIDDEN ? 1 : reach).putFloat(TILES_HIDDEN ? 0.5f : REACH_FADE)
+                .putFloat(ViewCelestial.active() ? 1 - night : 0);
             if (level != null) {
                 bytes.putInt(level.sectionWidth()).putInt(level.sectionHeight()).putInt(level.sectionDepth())
                     .putInt(LEVEL_TINT ? 1 : 0);
@@ -223,9 +228,11 @@ public final class CoarseTerrain {
         world = null; requestedQuality = null; viewSun = null; eye = null;
         captured = null; unavailable = false; requestedSource = null; tileShown = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
+        if (DISTANT) FarShadows.clear();
     }
     static void close() {
         clear();
+        if (DISTANT) FarShadows.close();
         STORE.close();
         if (staging != null) { MemoryUtil.memFree(staging); staging = null; }
     }
