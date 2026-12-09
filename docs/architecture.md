@@ -587,7 +587,10 @@ CoarseTiles solves the far field in world-anchored tiles of four by four chunks
 and four sections of height on its own low-priority workers: a quarter of the
 processors, four at most (`-Dsunsunlantern.tileWorkers`). A tile's solve reads
 only the capture it was given and publishes its own core, so several run at
-once; tables are still uploaded one at a time. A
+once; tables are still uploaded one at a time. Only one of them at a time
+solves again, whole, a tile away from the camera that already shows a table:
+flowing water or lava in a cave asks for such solves without end, and they
+would otherwise take every worker from the tiles that show nothing yet. A
 single solve over render distance 8 has about 230,000 faces, needs about 20 s
 and would start again whenever its bounds moved, a section was captured or a
 block changed, so a walking player left it behind; it was removed for that

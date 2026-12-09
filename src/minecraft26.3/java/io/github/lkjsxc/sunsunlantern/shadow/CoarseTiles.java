@@ -155,6 +155,8 @@ final class CoarseTiles {
         Tile tile;
         // Started ahead of the walk outward, for an edit.
         boolean edit;
+        // A whole solve of a tile away from the camera that already shows a table.
+        boolean again;
         // When the worker took it, or zero.
         volatile long started;
 
@@ -695,6 +697,19 @@ final class CoarseTiles {
 
     private enum Step { STARTED, WAITING, SHOWN, SETTLED, CHECKED }
 
+    /**
+     * Whether a tile away from the camera that already shows a table is being solved whole again. One
+     * worker's time goes to such solves and the rest to tiles that show nothing yet, to the Sun and
+     * to the tiles around the camera. Water or lava that keeps flowing in a cave changes a section
+     * every second or two for as long as the world is loaded, and every tile within its rays' reach
+     * is then solved again: on a Radeon 780M host with four workers that took 395 s of worker time
+     * in a run whose first solves took 65 s, three workers' worth while the camera stood still.
+     */
+    private boolean solvingAgain() {
+        for (Job job : running) if (job.again && !job.result.isDone()) return true;
+        return false;
+    }
+
     /** @return whether a solve was started */
     private boolean schedule(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading, long now) {
         // A coming Sun waits for the tiles around the camera and for nothing else.
@@ -781,6 +796,8 @@ final class CoarseTiles {
         if (!capture.capturedAround(sunBox.minX, sunBox.minY, sunBox.minZ, sunBox.maxX, sunBox.maxY, sunBox.maxZ))
             return Step.WAITING;
         if (firstOnly && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0)) return Step.SHOWN;
+        boolean again = need == Need.FRESH && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0);
+        if (again && solvingAgain()) return Step.SHOWN;
         CoarseField prior = need == Need.RELIGHT ? tile.field : null;
         if (need == Need.RELIGHT) plan = tile.solved;
         tile.field = null; tile.fieldBytes = 0;
@@ -788,7 +805,7 @@ final class CoarseTiles {
             now, level, key, need, generation, plan.solve);
         started++;
         var job = new Job(key, plan, captured, generation);
-        job.tile = tile;
+        job.tile = tile; job.again = again;
         running.add(job);
         lastStarted = job;
         job.submit(WORKER, prior, target.sun(), quality);
