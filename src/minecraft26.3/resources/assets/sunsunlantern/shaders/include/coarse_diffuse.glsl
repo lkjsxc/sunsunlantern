@@ -41,7 +41,12 @@ uint lanternCoarseHash(ivec3 cell, int face) {
 
 // Alpha is zero for missing faces, one for faces excluded from filtering, and
 // the face's class plus one for eligible faces: [2, 3] in shade, [4, 5] in the beam.
+// The 3 by 3 Sun mask of the face lanternCoarseTable last found, or zero: bit x + 3 y across the face is
+// set where the Sun reaches it, and bit 4 is the centre, whose light the table holds.
+int lanternCoarseSunMask = 0;
+
 vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albedo, int mode) {
+    lanternCoarseSunMask = 0;
     uint slot = lanternCoarseHash(cell, face) & uint(mask);
     for (int probe = 0; probe < 32; probe++) {
         ivec2 at = ivec2(int(slot & 511u), firstRow + int(slot >> 9u));
@@ -61,6 +66,7 @@ vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albed
             }
             int layer = mode >= 1 && mode <= 4 ? max(1, mode - 1) : 0;
             bool emissive = (key.w & 8) != 0;
+            lanternCoarseSunMask = (key.w >> 4) & 511;
             vec3 value = layer == 0 ? incident.rgb : texelFetch(LanternCoarseLight, base + ivec2(layer, 0), 0).rgb;
             if (mode == 0 || mode == 1) {
                 value = giToLinear(albedo) * value;
@@ -95,11 +101,14 @@ vec4 lanternCoarseCompleted(int level, ivec3 cell, int face, vec3 albedo, int mo
     if (entry.y == 0) return vec4(0.0);
     vec4 solved = lanternCoarseTable(entry.y - 1, entry.x, cell, face, albedo, mode);
     if (solved.a <= 0.0) return solved;
+    // The shadow's edge is where the table being shown puts it, also while that table fades in.
+    int sunMask = lanternCoarseSunMask;
     ivec4 prior = texelFetch(LanternCoarseKeys, at + ivec2(0, 32), 0);
     if (prior.y == 0) return solved;
     float weight = clamp(float(CoarseOrigin.w - prior.z) / float(prior.w), 0.0, 1.0);
     if (weight >= 1.0) return solved;
     vec4 before = lanternCoarseTable(prior.y - 1, prior.x, cell, face, albedo, mode);
+    lanternCoarseSunMask = sunMask;
     if (before.a <= 0.0) return solved;
     return vec4(mix(before.rgb, solved.rgb, weight), solved.a == before.a ? solved.a : 1.0);
 }
@@ -184,8 +193,23 @@ vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, 
     vec3 scaled = (local + vec3(CoarseCamera.xyz & ((1 << level) - 1))) / float(1 << level);
     for (int depth = 0; depth < 2; depth++) {
         vec4 completed = lanternCoarseCompleted(level, at, face, albedo, mode);
-        if (completed.a > 0.0) return vec4(fullFace && completed.a > 1.0
-            ? lanternCoarseInterpolate(level, completed, scaled, axis, at, face, albedo) : completed.rgb, completed.a);
+        if (completed.a > 0.0) {
+            int sunMask = lanternCoarseSunMask;
+            vec3 value = fullFace && completed.a > 1.0
+                ? lanternCoarseInterpolate(level, completed, scaled, axis, at, face, albedo) : completed.rgb;
+            // A face the shadow's edge crosses: the beam is put where the Sun reaches the face, in thirds
+            // of it, as lanternSunDetail does around the camera.
+            if (sunMask != 0 && fullFace && mode == 0) {
+                vec2 plane = face >= 4 ? scaled.yz : face >= 2 ? scaled.xy : scaled.xz;
+                ivec2 subcell = clamp(ivec2(floor(fract(plane) * 3.0)), ivec2(0), ivec2(2));
+                int difference = ((sunMask >> (subcell.x + 3 * subcell.y)) & 1) - ((sunMask >> 4) & 1);
+                float cosine = face < 2 ? CoarsePrimary.y : face < 4 ? CoarsePrimary.z : CoarsePrimary.x;
+                cosine *= (face & 1) == 0 ? -1.0 : 1.0;
+                value = max(vec3(0.0), value + giToLinear(albedo)
+                    * (float(difference) * max(0.0, cosine) * CoarsePrimary.w) * CoarseBeam.rgb);
+            }
+            return vec4(value, completed.a);
+        }
         if (!crossed) break;
         at.y--;
     }
