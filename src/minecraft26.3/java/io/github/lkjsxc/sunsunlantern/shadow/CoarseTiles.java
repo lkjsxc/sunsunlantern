@@ -416,8 +416,8 @@ final class CoarseTiles {
             now, level, wanted, shown, running.size(), jobs);
     }
 
-    /** Whether a solve is running or waiting on the worker. */
-    boolean busy() { return !running.isEmpty(); }
+    /** Solves running or waiting on the worker. */
+    int running() { return running.size(); }
 
     /** Solves started since the world loaded. */
     int started() { return started; }

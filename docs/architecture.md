@@ -624,7 +624,13 @@ only the capture it was given and publishes its own core, so several run at
 once; tables are still uploaded one at a time. Only one of them at a time
 solves again, whole, a tile away from the camera that already shows a table:
 flowing water or lava in a cave asks for such solves without end, and they
-would otherwise take every worker from the tiles that show nothing yet. A
+would otherwise take every worker from the tiles that show nothing yet. The
+tiles of Distant Horizons' two-block cells are a second set with one solve at
+a time on the same workers: it starts one whenever the block tiles leave a
+worker free, and after three of their starts while they use them all. Waiting
+instead until the block tiles were idle, as it first did, left the two-block
+tiles behind the one worker that solves again: on the Radeon host they were
+whole 24 s after a teleport, 12 s after the block tiles. A
 single solve over render distance 8 has about 230,000 faces, needs about 20 s
 and would start again whenever its bounds moved, a section was captured or a
 block changed, so a walking player left it behind; it was removed for that

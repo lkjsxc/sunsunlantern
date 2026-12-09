@@ -171,11 +171,12 @@ public final class CoarseTerrain {
             return;
         }
         if (levelCaptured != null) {
-            // The block-detail tiles have the worker first. A level solve starts while they wait for nothing,
-            // or after LEVEL_TURN of theirs: at a wide render distance a moving camera keeps them solving,
+            // The block-detail tiles have the workers first. A level solve starts while they leave a worker
+            // free, or after LEVEL_TURN of theirs: at a wide render distance a moving camera keeps them solving,
             // and merged cells inside their reach would otherwise keep Distant Horizons' own light.
             int levelBefore = LEVEL_TILES.started();
-            boolean turn = !TILES.busy() || TILES.started() - blockStartedAtLevelTurn >= LEVEL_TURN;
+            boolean turn = TILES.running() < CoarseTiles.WORKERS
+                || TILES.started() - blockStartedAtLevelTurn >= LEVEL_TURN;
             if (!LEVEL_TILES.update(LEVEL_CAPTURE, levelCaptured, eye, tileShown, requestedSource, RELEASES::get,
                 displayClock, requestedQuality, staging, now, turn)) {
                 LEVEL_TILES.reset(); levelFailed = true; levelCaptured = null;
