@@ -584,7 +584,10 @@ radiance bytes and fully covered pixels are unchanged. Pixels already partly
 using the former coarse estimate intentionally inherit the new transport.
 
 CoarseTiles solves the far field in world-anchored tiles of four by four chunks
-and four sections of height, one at a time on its own low-priority worker. A
+and four sections of height on its own low-priority workers: a quarter of the
+processors, four at most (`-Dsunsunlantern.tileWorkers`). A tile's solve reads
+only the capture it was given and publishes its own core, so several run at
+once; tables are still uploaded one at a time. A
 single solve over render distance 8 has about 230,000 faces, needs about 20 s
 and would start again whenever its bounds moved, a section was captured or a
 block changed, so a walking player left it behind; it was removed for that
@@ -630,6 +633,19 @@ outside the reach, such as that cave far below the surface, do not disturb a
 tile. Tiles carry no held light, whose reach ends inside the near field's
 taper. Light bounced more than once from beyond the collar is slightly low at
 a tile's edge.
+
+Distant Horizons terrain that shows no tile, past the tiles' reach or before a
+tile is solved, takes the open-sky model: sky light by the mesh's own sky value
+and the Sun's cosine on faces open to the sky. FarShadows cuts that beam where
+other terrain stands in it. It reads the tops of Distant Horizons' merged cells
+over the whole of its render distance into a square of 512 cells that follows
+the camera in steps of a stored section; a cell is two blocks at 24 chunks and
+sixteen at 256. One pass over the square for each Sun (FarShadowField) gives the
+height under which a cell is shaded, a fragment compares its own height with
+it, and a change is written whole to a second texture and faded to. A shadow
+here can be longer than the 56 blocks a tile's Sun ray reads, so a tall
+landmark's long shadow at a low Sun gives way to the tile's answer when the
+tile arrives. `-Dsunsunlantern.farShadows=false` turns it off.
 
 The worker takes tiles in this order. First the tiles within one tile of the
 camera that do not yet hold a proposed Sun. Then a tile that holds a block
