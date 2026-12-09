@@ -19,6 +19,8 @@ import java.util.function.LongSupplier;
  * Geometry is never downsampled: sky/donor rays use one real face in each connected
  * 2x2 tangent patch; directional and point-source primary are evaluated at every
  * member face. Only sky and indirect radiance are shared within a patch.
+ * A snapshot shows each patch's indirect radiance averaged with the patches it touches
+ * on its own plane: see {@link #prepareSnapshot(long)}.
  */
 public final class CoarseField {
     public record Bounds(int x, int y, int z, int width, int height, int depth) {
@@ -142,6 +144,9 @@ public final class CoarseField {
         final double[][] directions;
         final int[] hits, materials;
         final float[] indirect, celestial;
+        // The groups this one touches along -U, +U, -V and +V on its own plane, or -1, and how alike they are.
+        int[] beside;
+        float[] alike;
 
         Group(Patch patch, int mask, double[][] directions, int sweeps) {
             this.patch = patch;
@@ -181,7 +186,9 @@ public final class CoarseField {
     private long visibilityRays, knownCells, unknownCells;
     private Snapshot snapshot;
     private List<Sample> snapshotSamples;
-    private int snapshotCursor;
+    private int snapshotCursor, smoothCursor;
+    // Each group's first and final indirect order, twice when emitters add a second copy, while a snapshot is built.
+    private float[] smooth, smoothNext;
 
     /** The field records no dependencies: its owner revalidates whole regions itself. */
     public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality) {
@@ -229,7 +236,8 @@ public final class CoarseField {
         this.scene = Objects.requireNonNull(scene);
         this.sun = Objects.requireNonNull(sun);
         held = VoxelTransport.snapshotHeldLights(scene);
-        snapshot = null; snapshotSamples = null; snapshotCursor = 0;
+        snapshot = null; snapshotSamples = null; snapshotCursor = smoothCursor = 0;
+        smooth = smoothNext = null;
         primaryCursor = bounceCursor = 0;
         hasEmitterLight = false;
         primaryStarted = false;
@@ -511,18 +519,64 @@ public final class CoarseField {
         return snapshot;
     }
 
-    /** Freeze at most one small patch between clock checks, just like the solve. */
+    /**
+     * Freeze at most one small patch between clock checks, just like the solve.
+     *
+     * <p>A patch gathers its indirect light along 24 rays from one face, so on a wall beside sunlit
+     * ground a single ray carries a fifth of it, and one fence post or bush in that ray's way darkened
+     * a whole patch: shaded walls showed as blotches. The snapshot therefore shows each patch's indirect
+     * light averaged with the patches it touches on its own plane, weights 1-2-1 along each tangent
+     * axis. Two patches exchange light only where a face of one lies edge to edge with a face of the
+     * other, so nothing crosses a wall, and in proportion to how alike their sky classes are, so a
+     * roof's edge stays. Sun, sky and emitter light at each face are exact and are not averaged;
+     * {@link #incident} keeps the solved values.
+     */
     public boolean prepareSnapshot(long budgetNs) { return prepareSnapshot(budgetNs, System::nanoTime); }
     boolean prepareSnapshot(long budgetNs, LongSupplier clock) {
         if (!complete()) throw new IllegalStateException("coarse solve is not complete");
         if (budgetNs < 0) throw new IllegalArgumentException("negative snapshot budget");
         if (snapshot != null) return true;
         long start = clock.getAsLong();
+        int finalOrder = (quality.finalSweep() - 1) * 3;
+        int width = hasEmitterLight ? 12 : 6, count = groups.size();
+        if (smooth == null) {
+            smooth = new float[width * count];
+            smoothNext = new float[width * count];
+        }
+        // Three passes over the groups: copy the solved orders, average along U, average along V.
+        while (smoothCursor < 3 * count) {
+            int pass = smoothCursor / count, index = smoothCursor % count, at = index * width;
+            Group group = groups.get(index);
+            if (pass == 0) {
+                if (group.beside == null) touch(group);
+                for (int c = 0; c < 3; c++) {
+                    smooth[at + c] = group.indirect[c];
+                    smooth[at + 3 + c] = group.indirect[finalOrder + c];
+                    if (hasEmitterLight) {
+                        smooth[at + 6 + c] = group.celestial[c];
+                        smooth[at + 9 + c] = group.celestial[finalOrder + c];
+                    }
+                }
+            } else {
+                int a = group.beside[2 * pass - 2], b = group.beside[2 * pass - 1];
+                float wa = a < 0 ? 0 : group.alike[2 * pass - 2], wb = b < 0 ? 0 : group.alike[2 * pass - 1];
+                for (int c = 0; c < width; c++) {
+                    float sum = 2 * smooth[at + c];
+                    if (wa > 0) sum += wa * smooth[a * width + c];
+                    if (wb > 0) sum += wb * smooth[b * width + c];
+                    smoothNext[at + c] = sum / (2 + wa + wb);
+                }
+            }
+            if (++smoothCursor % count == 0 && pass > 0) {
+                float[] swap = smooth; smooth = smoothNext; smoothNext = swap;
+            }
+            if ((index & 63) == 63 && clock.getAsLong() - start >= budgetNs) return false;
+        }
         if (snapshotSamples == null) {
             snapshotSamples = new ArrayList<>(groups.size());
         }
-        int finalOrder = (quality.finalSweep() - 1) * 3;
         while (snapshotCursor < groups.size()) {
+            int at = snapshotCursor * width;
             Group group = groups.get(snapshotCursor++);
             List<Member> values = new ArrayList<>(Integer.bitCount(group.mask));
             for (int lane = 0; lane < 4; lane++) {
@@ -534,9 +588,9 @@ public final class CoarseField {
             }
             var representative = group.representative;
             Key key = group.patch.key;
-            Spectrum first = spectrum(group.indirect, 0), higher = higher(group.indirect, finalOrder);
-            Spectrum celestialFirst = hasEmitterLight ? spectrum(group.celestial, 0) : first;
-            Spectrum celestialHigher = hasEmitterLight ? higher(group.celestial, finalOrder) : higher;
+            Spectrum first = spectrum(smooth, at), higher = higher(smooth, at);
+            Spectrum celestialFirst = hasEmitterLight ? spectrum(smooth, at + 6) : first;
+            Spectrum celestialHigher = hasEmitterLight ? higher(smooth, at + 6) : higher;
             snapshotSamples.add(new Sample(key.x, key.y, key.z, key.normal, group.mask,
                 representative.x, representative.y, representative.z, spectrum(representative.primary, 0),
                 representative.skyVisibility, representative.skyClass, representative.sunlit,
@@ -545,18 +599,51 @@ public final class CoarseField {
         }
         snapshot = new Snapshot(bounds, sun, quality, snapshotSamples, knownCells, unknownCells);
         snapshotSamples = null;
+        smooth = smoothNext = null;
         return true;
     }
 
-    private static Spectrum higher(float[] indirect, int finalOrder) {
-        return new Spectrum(Math.max(0, indirect[finalOrder] - indirect[0]),
-            Math.max(0, indirect[finalOrder + 1] - indirect[1]),
-            Math.max(0, indirect[finalOrder + 2] - indirect[2]));
+    /** Finds the groups that lie edge to edge with this one on its plane. Geometry and sky classes outlive a restart. */
+    private void touch(Group group) {
+        group.beside = new int[] {-1, -1, -1, -1};
+        group.alike = new float[4];
+        Key key = group.patch.key;
+        int axis = key.normal / 2;
+        for (int side = 0; side < 4; side++) {
+            boolean alongV = side >= 2;
+            int step = (side & 1) == 0 ? -2 : 2;
+            // U is X on Y/Z faces and Y on X faces; V is Z except on Z faces.
+            int dx = !alongV && axis != 2 ? step : 0;
+            int dy = !alongV && axis == 2 || alongV && axis == 1 ? step : 0;
+            int dz = alongV && axis != 1 ? step : 0;
+            Patch other = patches.get(new Key(key.x + dx, key.y + dy, key.z + dz, key.normal));
+            if (other == null) continue;
+            for (int across = 0; across < 2 && group.beside[side] < 0; across++) {
+                // The lane on this side of the patch, and the one facing it.
+                int near = (side & 1) == 0 ? 0 : 1, far = 1 - near;
+                int mine = alongV ? across | near << 1 : near | across << 1;
+                int theirs = alongV ? across | far << 1 : far | across << 1;
+                MemberState member = other.members[theirs];
+                if ((group.mask & (1 << mine)) == 0 || member == null) continue;
+                group.beside[side] = member.group;
+                float apart = Math.abs(groups.get(member.group).representative.skyClass - group.representative.skyClass);
+                // The far shader's rule for faces: fully alike up to two rays in 24 apart, not at all from a quarter of the sky.
+                float t = Math.clamp((apart - 1 / 12f) / (0.25f - 1 / 12f), 0f, 1f);
+                group.alike[side] = 1 - t * t * (3 - 2 * t);
+            }
+        }
+    }
+
+    /** The orders past the first: three values of the first order, then three of the final one. */
+    private static Spectrum higher(float[] orders, int at) {
+        return new Spectrum(Math.max(0, orders[at + 3] - orders[at]),
+            Math.max(0, orders[at + 4] - orders[at + 1]),
+            Math.max(0, orders[at + 5] - orders[at + 2]));
     }
 
     /** Drops the frozen copy once its consumer is done; the solve and its links stay for a restart. */
     public void releaseSnapshot() {
-        snapshot = null; snapshotCursor = 0;
+        snapshot = null; snapshotCursor = smoothCursor = 0;
     }
 
     private static Spectrum spectrum(float[] values, int offset) {
@@ -567,7 +654,7 @@ public final class CoarseField {
     public long approximateBytes() {
         long bytes = 256L + 144L * patches.size() + 104L * members.size();
         for (Group group : groups)
-            bytes += 104L + 8L * group.hits.length + 8L * group.indirect.length;
+            bytes += 104L + 8L * group.hits.length + 8L * group.indirect.length + (group.beside == null ? 0 : 64);
         if (snapshot != null) bytes += 256L * groups.size() + 104L * members.size();
         return bytes;
     }

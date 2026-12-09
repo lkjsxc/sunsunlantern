@@ -237,14 +237,83 @@ final class CoarseFieldTest {
             for (var patch : coarse.snapshot().samples()) {
                 float[] expected = exact.incident(patch.representativeX(), patch.representativeY(),
                     patch.representativeZ(), patch.normal());
-                assertEquals(expected[3], patch.firstBounce().r());
-                assertEquals(expected[4], patch.firstBounce().g());
-                assertEquals(expected[5], patch.firstBounce().b());
+                // The solved bounce; the snapshot shows it averaged with the patches beside it.
+                float[] solved = coarse.incident(patch.representativeX(), patch.representativeY(),
+                    patch.representativeZ(), patch.normal());
+                assertEquals(expected[3], solved[3]);
+                assertEquals(expected[4], solved[4]);
+                assertEquals(expected[5], solved[5]);
                 bounce += patch.firstBounce().r();
             }
             assertTrue(bounce > 0);
             assertArrayEquals(new float[9], coarse.incident(25, 3, 23, 1));
         }
+    }
+
+    /** A wall in shade beside sunlit ground, with or without a post standing in the way of one bounce ray. */
+    private static final class Yard implements Scene {
+        boolean post, sealed;
+        @Override public int cell(int x, int y, int z) {
+            if (x < -24 || x >= 16 || z < -24 || z >= 24 || y < -2 || y >= 30) return VoxelTransport.UNKNOWN;
+            if (y == 0 || x == 8 && y >= 1 && y <= 6) return WHITE;
+            if (post && y >= 1 && y <= 3 && x >= 2 && x <= 3 && (z == 0 || z == 1)) return WHITE;
+            // A closed box whose floor is the yard's floor: the wall stands on the cells between.
+            if (sealed && x >= -20 && x <= -14 && z >= -3 && z <= 3 && y <= 5
+                && (x == -20 || x == -14 || z == -3 || z == 3 || y == 5)) return WHITE;
+            return VoxelTransport.AIR;
+        }
+        @Override public boolean openSky(int x, int y, int z) {
+            for (int h = y; h < 30; h++) if (cell(x, h, z) != VoxelTransport.AIR) return false;
+            return true;
+        }
+        @Override public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+    }
+
+    private static float shownBounce(CoarseField field, int x, int y, int z, int normal) {
+        Sample sample = sample(field, x, y, z, normal);
+        return sample.firstBounce().g() + sample.higherBounce().g();
+    }
+
+    @Test void snapshotAveragesBounceAcrossTouchingPatchesOfAPlane() {
+        var bounds = new Bounds(-24, -2, -24, 40, 12, 48);
+        var low = new Sun(0.5, 0.866, 0, 1, 1, 0.96f, 0.87f, 0.11f, 0.65f, 0.81f, 1);
+        var yard = new Yard();
+        var open = solve(yard, bounds, low, Quality.FULL);
+        yard.post = true;
+        var blocked = solve(yard, bounds, low, Quality.FULL);
+        // The solve loses most of a patch's bounce to the post, and its neighbours lose none.
+        float worstSolved = 1, worstShown = 1;
+        for (int y = 2; y <= 6; y++) for (int z = -12; z < 12; z++) {
+            float[] with = blocked.incident(8, y, z, 4), without = open.incident(8, y, z, 4);
+            worstSolved = Math.min(worstSolved, (with[4] + with[7]) / (without[4] + without[7]));
+            worstShown = Math.min(worstShown, shownBounce(blocked, 8, y, z, 4) / shownBounce(open, 8, y, z, 4));
+        }
+        assertTrue(worstSolved < 0.45, "solved " + worstSolved);
+        assertTrue(worstShown > 0.5, "shown " + worstShown);
+        // Sun, sky and emitter light at a face are not averaged.
+        for (var s : blocked.snapshot().samples()) for (var m : s.members()) {
+            float[] solved = blocked.incident(m.x(), m.y(), m.z(), m.normal());
+            assertEquals(solved[1], m.primary().g());
+        }
+    }
+
+    @Test void snapshotAveragingDoesNotCarryLightIntoASealedRoom() {
+        var yard = new Yard();
+        yard.sealed = true;
+        var field = solve(yard, new Bounds(-24, -2, -24, 40, 12, 48),
+            new Sun(0.5, 0.866, 0, 1, 1, 0.96f, 0.87f, 0.11f, 0.65f, 0.81f, 1), Quality.FULL);
+        int inside = 0;
+        for (var s : field.snapshot().samples()) for (var m : s.members()) {
+            if (m.x() <= -20 || m.x() >= -14 || m.z() <= -3 || m.z() >= 3 || m.y() > 5) continue;
+            if (m.x() + VoxelTransport.DX[m.normal()] <= -20 || m.x() + VoxelTransport.DX[m.normal()] >= -14) continue;
+            if (m.z() + VoxelTransport.DZ[m.normal()] <= -3 || m.z() + VoxelTransport.DZ[m.normal()] >= 3) continue;
+            if (m.y() + VoxelTransport.DY[m.normal()] >= 5 || m.y() + VoxelTransport.DY[m.normal()] <= 0) continue;
+            inside++;
+            assertEquals(0, s.firstBounce().g() + s.higherBounce().g() + m.primary().g(), m.toString());
+        }
+        assertTrue(inside > 20);
+        // The floor just outside the box is lit, so there was light to carry.
+        assertTrue(shownBounce(field, -22, 0, 0, 1) > 0);
     }
 
     @Test void warmRestartRetainsTopologyAndMatchesAColdSolve() {

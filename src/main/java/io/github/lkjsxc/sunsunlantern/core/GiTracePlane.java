@@ -176,10 +176,13 @@ public final class GiTracePlane {
         return a + w * (b - a);
     }
 
-    /** A shaded face matches its own sky class. A face in the beam matches every face in the beam. */
-    private static boolean matches(short candidate, short owner) {
-        if (Float.float16ToFloat(owner) < 3) return candidate == owner;
-        return Float.float16ToFloat(candidate) >= 3;
+    /** The shader's lanternGiMatches: faces in the beam share fully, shaded faces by how alike their sky classes are. */
+    private static float matches(short candidate, short owner) {
+        float c = Float.float16ToFloat(candidate), o = Float.float16ToFloat(owner);
+        if (c < 1 || (c >= 3) != (o >= 3)) return 0;
+        if (o >= 3) return 1;
+        float t = Math.clamp((Math.abs(c - o) - 1 / 12f) / (0.25f - 1 / 12f), 0f, 1f);
+        return 1 - t * t * (3 - 2 * t);
     }
 
     private Neighbor neighbor(Domain domain, int x, int z, short visibility, float phase, boolean target) {
@@ -189,13 +192,13 @@ public final class GiTracePlane {
         int code = Byte.toUnsignedInt(validity[slot]);
         if (code < 2) return Neighbor.NONE;
         float targetY = luminance(at);
-        boolean acceptsTarget = matches(faces[at + 3], visibility);
-        if (target) return acceptsTarget ? new Neighbor(targetY, 1) : Neighbor.NONE;
+        float acceptsTarget = matches(faces[at + 3], visibility);
+        if (target) return acceptsTarget > 0 ? new Neighbor(targetY, acceptsTarget) : Neighbor.NONE;
 
         float w = weight(at, code, phase);
         float priorY = luminance(at + HISTORY);
-        float a = matches(faces[at + 7], visibility) ? (1 - w) * priorCoverage(at) : 0;
-        float b = acceptsTarget ? w : 0;
+        float a = matches(faces[at + 7], visibility) * (1 - w) * priorCoverage(at);
+        float b = acceptsTarget * w;
         float eligible = a + b;
         return eligible > 0 ? new Neighbor((a * priorY + b * targetY) / eligible, eligible) : Neighbor.NONE;
     }

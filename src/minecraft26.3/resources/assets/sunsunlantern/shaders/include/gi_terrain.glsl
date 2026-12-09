@@ -70,8 +70,15 @@ vec3 lanternSunDetail(float encoded, vec3 world, int face) {
     return float(difference) * max(0.0, cosine) * source.direction.w * source.beam.rgb;
 }
 
-bool lanternGiMatches(float candidate, float owner, bool matchBeamOnly) {
-    return matchBeamOnly ? candidate >= 1.0 && (candidate >= 3.0) == (owner >= 3.0) : candidate == owner;
+// How far a face of the same direction shares its light with this one. Faces in the beam share fully.
+// In shade a face's class is the share of its rays that reach the sky, counted over 24 rays on an open
+// wall and over 60 beside a corner, so one wall reports 12/24 next to 31/60: asking for equal classes
+// left those rows as separate squares. Shaded faces share fully up to two rays in 24 apart and not at
+// all from a quarter of the sky, where a roof edge really begins, as the far tiles do. A face in the
+// beam and a face in shade never share: the shadow edge stays sharp.
+float lanternGiMatches(float candidate, float owner, bool matchBeamOnly) {
+    if (candidate < 1.0 || (candidate >= 3.0) != (owner >= 3.0)) return 0.0;
+    return matchBeamOnly ? 1.0 : 1.0 - smoothstep(1.0 / 12.0, 0.25, abs(candidate - owner));
 }
 
 vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility, bool matchBeamOnly, int layer) {
@@ -82,7 +89,7 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility, bool ma
     if (validity < 1.5 / 255.0) return vec4(0.0);
     ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
     vec4 target = texelFetch(LanternRadiance, texel, 0);
-    float eligible = float(lanternGiMatches(target.a, visibility, matchBeamOnly));
+    float eligible = lanternGiMatches(target.a, visibility, matchBeamOnly);
     // Inspection layers describe the accepted target's component decomposition.
     if (layer != 0) {
         return eligible > 0.0 ? vec4(texelFetch(LanternRadiance, texel + ivec2(layer, 0), 0).rgb, 1.0) : vec4(0.0);
@@ -94,14 +101,15 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility, bool ma
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
     float t = lanternProgress(validity, prior.a);
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
-    float a = lanternGiMatches(oldVisibility, visibility, matchBeamOnly) ? (1.0 - t) * prior.a : 0.0;
+    float a = lanternGiMatches(oldVisibility, visibility, matchBeamOnly) * (1.0 - t) * prior.a;
     float b = t * eligible;
     return a + b > 0.0 ? vec4((a * prior.rgb + b * target.rgb) / (a + b), a + b) : vec4(0.0);
 #endif
 }
 
 vec3 lanternGiInterpolate(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int face, int size) {
-    // Shaded faces borrow only from published faces with the same orientation and sky visibility.
+    // Shaded faces borrow from published faces of the same orientation in proportion to how alike
+    // their sky visibility is.
     // Faces in the beam borrow from every face of their orientation in the beam: the beam is one
     // value on all of them, so it stays exact and its shadow edge stays sharp, while torch, sky
     // and bounced light vary smoothly across the floor.
