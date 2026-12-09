@@ -192,12 +192,18 @@ ivec3 lanternFaceNormal(int face) {
 }
 
 // The block cell's face at block detail, or in the merged cells past it; alpha zero when neither holds it.
+// One call of lanternCoarseLevel in a loop: a driver inlines every call, and each copy of the tile lookup
+// adds to the time the pipeline takes to build on the frame the world appears.
 vec4 lanternCoarseFind(ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed, vec3 albedo, int mode) {
-    vec4 found = lanternCoarseLevel(0, cell, local, axis, face, fullFace, crossed, albedo, mode);
-    if (found.a > 0.0 || CoarseLevelOrigin.w <= 0) return found;
-    found = lanternCoarseLevel(CoarseLevelOrigin.w, cell, local, axis, face, fullFace, crossed, albedo, mode);
-    if (found.a > 0.0 && (CoarseLevelGrid.w & 1) != 0) found.rgb *= vec3(1.0, 0.35, 1.0);
-    return found;
+    int levels = CoarseLevelOrigin.w > 0 ? 2 : 1;
+    for (int pass = 0; pass < levels; pass++) {
+        vec4 found = lanternCoarseLevel(pass * CoarseLevelOrigin.w, cell, local, axis, face, fullFace, crossed, albedo, mode);
+        if (found.a > 0.0) {
+            if (pass > 0 && (CoarseLevelGrid.w & 1) != 0) found.rgb *= vec3(1.0, 0.35, 1.0);
+            return found;
+        }
+    }
+    return vec4(0.0);
 }
 
 // Normal terrain and DH both sample the same world-space completed faces. Past
@@ -230,37 +236,50 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
 #else
     bool emitter = false;
 #endif
-    vec4 found;
+    // The receivers in order, read by one call in a loop (see lanternCoarseFind).
+    // - A crossed quad: the ground it stands on.
+    // - A cube face: its own, then the same face of the block covering it. On normal terrain a face
+    //   of a cell with no solved top (a door, a trapdoor, a cauldron) then reads the ground below; a
+    //   cube with a solved top keeps its mesh light. Distant Horizons draws cubes only and keeps its
+    //   own fallback.
+    // - An inset top: its own upward receiver, then the ground it lies on.
+    // - A face inside a cell: the cell's face of its direction, the cell's top, the block it is fixed
+    //   to, the ground below as for a crossed quad, and the ground three below.
+    ivec3 outward = lanternFaceNormal(face < 0 ? 1 : face);
+    ivec3 cells[5];
+    int faces[5];
+    int count;
     if (crossed) {
-        found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
+        cells[0] = cell + down; faces[0] = 1; count = 1;
     } else if (fullFace) {
-        found = lanternCoarseFind(cell, local, axis, face, true, false, albedo, mode);
-        if (found.a == 0.0) found = lanternCoarseFind(cell + lanternFaceNormal(face), local, axis, face, false, false, albedo, mode);
+        cells[0] = cell; cells[1] = cell + outward; faces[0] = faces[1] = face;
+        cells[2] = cell; cells[3] = cell + down; faces[2] = faces[3] = 1;
 #ifdef LANTERN_GI_TERRAIN
-        // A door, a trapdoor, a cauldron: a cell with no solved top. A cube with one keeps its mesh light.
-        // Distant Horizons draws cubes only and keeps its own fallback.
-        if (found.a == 0.0 && !emitter
-            && lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode).a == 0.0) {
-            found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
-            turned = face != 1;
-        }
+        count = emitter ? 2 : 4;
+#else
+        count = 2;
 #endif
     } else if (insetTop) {
-        found = lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode);
-        if (found.a == 0.0) found = lanternCoarseFind(cell + down, local, axis, 1, false, false, albedo, mode);
+        cells[0] = cell; cells[1] = cell + down; faces[0] = faces[1] = 1; count = 2;
     } else {
-        found = lanternCoarseFind(cell, local, axis, face, false, false, albedo, mode);
-        if (found.a == 0.0 && !emitter) {
-            found = lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode);
-            turned = face != 1;
-            if (found.a == 0.0) {
-                found = lanternCoarseFind(cell - lanternFaceNormal(face), local, axis, face, false, false, albedo, mode);
-                if (found.a > 0.0) turned = false;
-            }
-            // The ground below, as for a crossed quad.
-            if (found.a == 0.0) found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
-            if (found.a == 0.0) found = lanternCoarseFind(cell + 3 * down, local, axis, 1, false, false, albedo, mode);
-        }
+        cells[0] = cell; faces[0] = face;
+        cells[1] = cell; faces[1] = 1;
+        cells[2] = cell - outward; faces[2] = face;
+        cells[3] = cell + down; faces[3] = 1;
+        cells[4] = cell + 3 * down; faces[4] = 1;
+        count = emitter ? 1 : 5;
+    }
+    vec4 found = vec4(0.0);
+    for (int i = 0; i < count; i++) {
+        // The fourth receiver of a cube face or of a face inside a cell is the ground below.
+        vec4 candidate = lanternCoarseFind(cells[i], local, axis, faces[i], fullFace && i == 0, crossed || i == 3,
+            albedo, mode);
+        if (candidate.a == 0.0) continue;
+        // A cube face whose cell has a solved top keeps its mesh light.
+        if (fullFace && i == 2) break;
+        found = candidate;
+        turned = !crossed && faces[i] != face;
+        break;
     }
     // As lanternDiffuse does: in the top's beam the face takes the Sun at its own angle. A class of four
     // or more is a face in the beam.
