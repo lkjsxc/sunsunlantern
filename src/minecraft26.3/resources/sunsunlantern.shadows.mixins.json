@@ -6,7 +6,8 @@
   "client": [
     "ShadowPipelineMixin", "ShadowPassMixin", "ShadowBlocksMixin", "ShadowSkylightMixin", "ShadowFrameTimingMixin",
     "ViewJitterMixin", "AtmosphereFrameMixin", "AtmosphereSkyMixin", "AtmosphereCloudMixin",
-    "EntityLightMixin", "WaterShaderSourceMixin", "WaterStockTerrainMixin", "WaterSodiumTerrainMixin", "SodiumCompactTintMixin",
+    "EntityLightMixin", "PipelineCacheAccessor", "PipelineCachesAccessor",
+    "WaterShaderSourceMixin", "WaterStockTerrainMixin", "WaterSodiumTerrainMixin", "SodiumCompactTintMixin",
     "dh.DistantHorizonsAtmosphereMixin", "dh.DistantHorizonsFogMixin",
     "dh.DistantHorizonsTerrainMixin", "dh.DistantHorizonsTerrainPassMixin", "dh.DistantHorizonsTerrainShaderMixin"
   ],

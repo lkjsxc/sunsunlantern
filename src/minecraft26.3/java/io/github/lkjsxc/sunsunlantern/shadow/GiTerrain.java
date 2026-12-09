@@ -15,6 +15,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.api.vertex.VertexFormat;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.view.BackgroundPipelines;
 import io.github.lkjsxc.sunsunlantern.InspectionLayer;
 import io.github.lkjsxc.sunsunlantern.atmosphere.CameraSkylight;
 import io.github.lkjsxc.sunsunlantern.atmosphere.ViewCelestial;
@@ -301,7 +302,9 @@ public final class GiTerrain extends RenderPipeline {
             pair = new Variants(original, shader);
             variants.put(original, pair);
         }
-        var compiled = RenderSystem.getCompiledPipelineNullable(history.transitioning() ? pair.changing() : pair.settled());
+        // Either look is right for a moment: a frame must not wait a second for the other to be built.
+        var compiled = history.transitioning() ? BackgroundPipelines.either(pair.changing(), pair.settled())
+            : BackgroundPipelines.either(pair.settled(), pair.changing());
         if (compiled == null) return false;
         bound = true;
         if (!loggedPipeline) {
@@ -335,7 +338,8 @@ public final class GiTerrain extends RenderPipeline {
         var pair = ENTITY_VARIANTS.computeIfAbsent(original, GiTerrain::entityVariants);
         if (pair.isEmpty()) return false;
         var variants = pair.get();
-        var compiled = RenderSystem.getCompiledPipelineNullable(history.transitioning() ? variants.changing() : variants.settled());
+        var compiled = history.transitioning() ? BackgroundPipelines.either(variants.changing(), variants.settled())
+            : BackgroundPipelines.either(variants.settled(), variants.changing());
         if (compiled == null) return false;
         pass.setPipeline(compiled);
         var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);

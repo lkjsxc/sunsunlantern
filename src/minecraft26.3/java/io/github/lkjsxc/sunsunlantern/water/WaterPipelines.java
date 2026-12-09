@@ -1,5 +1,6 @@
 package io.github.lkjsxc.sunsunlantern.water;
 
+import io.github.lkjsxc.sunsunlantern.view.BackgroundPipelines;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
@@ -77,7 +78,7 @@ public final class WaterPipelines extends RenderPipeline {
         if (water == null) {
             return false;
         }
-        var compiled = RenderSystem.getCompiledPipelineNullable(water);
+        var compiled = BackgroundPipelines.get(water);
         if (compiled == null) {
             return false;
         }

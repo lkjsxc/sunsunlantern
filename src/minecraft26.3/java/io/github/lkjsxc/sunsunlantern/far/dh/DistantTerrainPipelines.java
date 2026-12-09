@@ -1,5 +1,6 @@
 package io.github.lkjsxc.sunsunlantern.far.dh;
 
+import io.github.lkjsxc.sunsunlantern.view.BackgroundPipelines;
 import io.github.lkjsxc.sunsunlantern.water.WaterRenderer;
 import io.github.lkjsxc.sunsunlantern.far.FarFrameView;
 
@@ -105,7 +106,7 @@ public final class DistantTerrainPipelines {
             && DiffuseShaderDefines.sdrTarget(original);
         if (!opaque && (frame == null || !original.getLocation().getPath().endsWith("transparent_terrain"))) return false;
         var variant = VARIANTS.computeIfAbsent(original, Variant::new);
-        var compiled = RenderSystem.getCompiledPipelineNullable(variant);
+        var compiled = BackgroundPipelines.get(variant);
         if (compiled == null) return false;
         pass.setPipeline(compiled);
         if (opaque) {
