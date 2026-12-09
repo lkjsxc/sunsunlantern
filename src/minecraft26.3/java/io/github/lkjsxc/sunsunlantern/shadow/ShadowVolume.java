@@ -133,6 +133,17 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         OpenAirSections.copyColumn(this, x, y, z, height, min, max, OPEN_AIR, target, offset, stride);
     }
 
+    /** A section the volume has a place for once its tick has followed this camera, as against
+     * one outside it or outside the world. While copyTransportColumn gives null for such a
+     * section it is still to be read. The volume moves on the client tick; a frame drawn after
+     * a teleport and before that tick sees the old box, and must not take the new one for empty. */
+    static boolean followsTransport(ClientLevel level, BlockPos camera, int x, int y, int z) {
+        int dx = x - (camera.getX() >> 4) + WIDTH / 2, dy = y - (camera.getY() >> 4) + HEIGHT / 2;
+        int dz = z - (camera.getZ() >> 4) + WIDTH / 2;
+        return dx >= 0 && dx < WIDTH && dy >= 0 && dy < HEIGHT && dz >= 0 && dz < WIDTH
+            && y >= level.getMinSectionY() && y <= level.getMaxSectionY();
+    }
+
     /** Borrow only an actual current captured coordinate, never a toroidal alias.
      * The caller seals transport edits before publishing these references. */
     TransportSection sharedTransport(ClientLevel expected, int x, int y, int z) {

@@ -21,6 +21,7 @@ public final class GiPublication {
     private final Source[] cells;
     private final BitSet revoked = new BitSet(), dark = new BitSet(), absent = new BitSet();
     private final BitSet localRevocations = new BitSet();
+    private final BitSet withheld = new BitSet();
     private boolean selectivePending;
     private Domain domain;
     private long visibility;
@@ -30,7 +31,7 @@ public final class GiPublication {
     private Ticket ticket, reopening;
     private int reopeningFinal;
     private final BitSet earlySlots = new BitSet(), earlyWritten = new BitSet();
-    private boolean capturePending;
+    private boolean capturePending, arrivalPending;
     private boolean maskDirty;
     private int coverage;
 
@@ -136,8 +137,12 @@ public final class GiPublication {
         domain = next;
     }
 
-    public void captureChanged() {
+    public void captureChanged() { captureChanged(false); }
+
+    /** @param arrived sections the capture was waiting for have come */
+    public void captureChanged(boolean arrived) {
         capturePending = true;
+        arrivalPending |= arrived;
     }
 
     /** A source-only successor must follow exactly one issued source revision without a
@@ -177,17 +182,35 @@ public final class GiPublication {
         latest = new Source(latest.revision + 1, false, latest.lifetime);
     }
 
-    /** A compatible source update waits for the current solve to finish. */
+    /** A compatible source update waits for the current solve to finish. So does a capture
+     * update, unless this solve withholds cells for sections that have now come and shows
+     * nothing yet: then nothing is lost by starting again on the fuller capture. */
     public Ticket solve(boolean complete) {
         if (ticket == null || ticket.visibility != visibility || !ticket.domain.equals(domain)
-            || complete && (solving != latest || capturePending)) {
-            capturePending = false;
+            || complete && (solving != latest || capturePending)
+            || arrivalPending && !withheld.isEmpty() && coverage == absent.cardinality()) {
+            capturePending = arrivalPending = false;
             reopening = null;
+            withheld.clear();
             solving = latest;
             ticket = new Ticket(domain, visibility, latest.revision, selectivePending);
             selectivePending = false;
         }
         return ticket;
+    }
+
+    /** The solve of this ticket read a capture with sections still to come, and a Sun ray that
+     * stops in one reads as shade. Nothing it finds for these cells is shown: each keeps what it
+     * shows now, or the far table, until a ticket issued on a fuller capture. Indices are
+     * relative to the ticket's domain in y,z,x order. */
+    public void withhold(Ticket issued, BitSet localCells) {
+        if (issued != ticket || localCells.length() > cells.length) {
+            throw new IllegalArgumentException("withheld cells do not match the issued ticket");
+        }
+        withheld.clear();
+        for (int cell = localCells.nextSetBit(0); cell >= 0; cell = localCells.nextSetBit(cell + 1)) {
+            withheld.set(worldSlot(issued.domain(), cell));
+        }
     }
 
     /** Select only receivers that actually drew black before a passage reopened. A cell owns
@@ -282,6 +305,7 @@ public final class GiPublication {
     }
 
     boolean acceptsCell(int slot, int sweep) {
+        if (withheld.get(slot)) return false;
         if (reopeningPass(sweep)) return earlySlots.get(slot) && !earlyWritten.get(slot)
             && (revoked.get(slot) || cells[slot] != null && dark.get(slot) && !absent.get(slot));
         return sweep > 0 || acceptsPrimary(slot);

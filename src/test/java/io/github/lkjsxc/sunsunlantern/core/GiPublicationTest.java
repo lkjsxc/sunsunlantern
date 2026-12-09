@@ -38,6 +38,60 @@ final class GiPublicationTest {
     }
 
     @Test
+    void withheldCellsShowNothingFromTheirTicketAndAreFilledByTheNext() {
+        var publication = new GiPublication(SIZE);
+        var domain = new Domain(0, 0, 0, SIZE);
+        publication.domain(domain);
+        var first = publication.solve(false);
+        var doubtful = new BitSet();
+        doubtful.set(2, 5);
+        publication.withhold(first, doubtful);
+
+        var widths = new ArrayList<Integer>();
+        assertEquals(SIZE - 3, publication.publish(first, 0, 0, 0, 1L, (offset, x, y, width) -> widths.add(width)));
+        assertEquals(List.of(2, SIZE - 5), widths);
+        assertEquals(SIZE - 3, publication.publish(first, 0, 0, 1, 2L, NO_UPLOAD));
+        for (int x = 0; x < SIZE; x++) assertEquals(x >= 2 && x < 5 ? 0 : 255, publication.validity(x));
+        assertEquals(SIZE - 3, publication.coverage());
+
+        // The missing sections arrive: the next ticket owes nothing to the first one's mask.
+        publication.captureChanged();
+        assertSame(first, publication.solve(false));
+        var second = publication.solve(true);
+        assertNotSame(first, second);
+        assertThrows(IllegalArgumentException.class, () -> publication.withhold(first, doubtful));
+        assertEquals(SIZE, publication.publish(second, 0, 0, 1, 3L, NO_UPLOAD));
+        assertEquals(SIZE, publication.coverage());
+        assertEquals(255, publication.validity(3));
+    }
+
+    @Test
+    void aSolveThatShowsNothingStartsAgainWhenItsMissingSectionsCome() {
+        var publication = new GiPublication(SIZE);
+        publication.domain(new Domain(0, 0, 0, SIZE));
+        var first = publication.solve(false);
+        var doubtful = new BitSet();
+        doubtful.set(0, SIZE);
+        publication.withhold(first, doubtful);
+        assertEquals(0, publication.publish(first, 0, 0, 0, 1L, NO_UPLOAD));
+
+        // A capture change that brings nothing the solve waits for does not restart it.
+        publication.captureChanged(false);
+        assertSame(first, publication.solve(false));
+        publication.captureChanged(true);
+        var second = publication.solve(false);
+        assertNotSame(first, second);
+        assertFalse(publication.accepts(first));
+        assertEquals(SIZE, publication.publish(second, 0, 0, 0, 2L, NO_UPLOAD));
+
+        // Once cells are shown, a later arrival waits for the solve to finish as before.
+        publication.withhold(second, doubtful);
+        publication.captureChanged(true);
+        assertSame(second, publication.solve(false));
+        assertNotSame(second, publication.solve(true));
+    }
+
+    @Test
     void coalescesCaptureRefreshesWithoutAgingUnchangedLightSources() {
         var publication = new GiPublication(SIZE);
         publication.domain(new Domain(0, 0, 0, SIZE));

@@ -341,7 +341,7 @@ public final class GiTerrain extends RenderPipeline {
         var nextSun = celestialKey.transport();
         Quality nextQuality = tier == FarOptics.DiffuseTier.FULL ? Quality.FULL : Quality.FAST;
         var held = ShadowClient.heldLights().snapshot(Minecraft.getInstance().player, state.worldPartialTicks);
-        var nextScene = GiScene.capture(volume, (next.x() >> 4) - 2, (next.y() >> 4) - 1, (next.z() >> 4) - 2,
+        var nextScene = GiScene.capture(volume, level, pos, (next.x() >> 4) - 2, (next.y() >> 4) - 1, (next.z() >> 4) - 2,
             level == world ? scene : null, held);
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
@@ -436,7 +436,7 @@ public final class GiTerrain extends RenderPipeline {
                 EDITS.size(), removal, editMask.cells() == null ? SIZE * SIZE * SIZE : editMask.cells().cardinality(),
                 editMask.fallback() == null ? "none" : editMask.fallback());
         }
-        if (changedScene) PUBLICATION.captureChanged();
+        if (changedScene) PUBLICATION.captureChanged(scene != null && nextScene.unread() < scene.unread());
         if (emitterChange == GiScene.SourceChange.ADDED) {
             PUBLICATION.sourceAdded(now);
             if (!reset && !unlocated && !edited && !EDITS.isEmpty()) {
@@ -456,6 +456,7 @@ public final class GiTerrain extends RenderPipeline {
             LanternClient.LOGGER.info("GI transition ns={} reset={} recenter={} geometry={} sun={} capture={} emitter={} removedEmitter={} before={} retained={}",
                 now, reset, recenter, visibilityChanged, changedSun, changedScene, changedEmitters, removedEmitter,
                 before, PUBLICATION.coverage());
+            LanternClient.LOGGER.info("GI capture ns={} {}", now, nextScene.describeChange(scene));
         }
         world = level;
         domain = next;
@@ -704,8 +705,12 @@ public final class GiTerrain extends RenderPipeline {
             complete = false;
             revokeMeter();
             captured.rememberColumns(CAPTURED_COLUMNS);
-            if (TIMING) LanternClient.LOGGER.info("GI solve ns={} visibility={} source={}",
-                System.nanoTime(), ticket.visibility(), ticket.source());
+            // Sections arrive over several frames after a teleport. This solve reads the Sun as
+            // blocked wherever its ray enters one that is still missing; those cells wait.
+            var unread = captured.unreadSun(ticket.domain(), lighting);
+            PUBLICATION.withhold(ticket, unread);
+            if (TIMING) LanternClient.LOGGER.info("GI solve ns={} visibility={} source={} withheld={}",
+                System.nanoTime(), ticket.visibility(), ticket.source(), unread.cardinality());
         }
         var passes = workerPasses;
         var editEvidence = evidenceRows;

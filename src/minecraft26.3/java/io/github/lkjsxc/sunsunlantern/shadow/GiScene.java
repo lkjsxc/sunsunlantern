@@ -4,14 +4,19 @@ import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.DirtyRegions;
 import io.github.lkjsxc.sunsunlantern.core.GiCaptureDelta;
+import io.github.lkjsxc.sunsunlantern.core.UnreadSun;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.HeldLight;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 
 /** Immutable references to staged client captures. The worker never reads Minecraft state. */
@@ -23,28 +28,41 @@ final class GiScene implements VoxelTransport.Scene {
     // Only the render thread writes this scratch capture; published scenes own
     // immutable arrays. An unchanged capture needs no new scene or array.
     private static final ShadowVolume.TransportSection[] STAGING = new ShadowVolume.TransportSection[WIDTH * WIDTH * HEIGHT];
+    private static final BitSet UNREAD = new BitSet(), NONE = new BitSet();
     private final List<List<Emitter>> nearby;
     private final List<HeldLight> held;
+    // Missing sections the volume will still read. The others lie outside it or the world.
+    private final BitSet unread;
 
-    private GiScene(int x, int y, int z, ShadowVolume.TransportSection[] sections,
+    private GiScene(int x, int y, int z, ShadowVolume.TransportSection[] sections, BitSet unread,
                     List<HeldLight> held, List<List<Emitter>> nearby) {
         this.x = x;
         this.y = y;
         this.z = z;
         this.sections = sections;
+        this.unread = unread;
         this.held = held;
         this.nearby = nearby;
     }
 
-    static GiScene capture(ShadowVolume volume, int x, int y, int z, GiScene prior, List<HeldLight> held) {
+    static GiScene capture(ShadowVolume volume, ClientLevel level, BlockPos camera, int x, int y, int z, GiScene prior,
+                           List<HeldLight> held) {
         volume.sealTransportEdits();
         for (int dz = 0; dz < WIDTH; dz++) {
             for (int dx = 0; dx < WIDTH; dx++) {
                 volume.copyTransportColumn(x + dx, y, z + dz, HEIGHT, STAGING, dx + WIDTH * dz, WIDTH * WIDTH);
             }
         }
+        UNREAD.clear();
+        for (int i = 0; i < STAGING.length; i++) {
+            if (STAGING[i] == null && ShadowVolume.followsTransport(level, camera,
+                x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH)) {
+                UNREAD.set(i);
+            }
+        }
         GiScene capture = prior != null && x == prior.x && y == prior.y && z == prior.z
-            && Arrays.equals(STAGING, prior.sections) ? prior : new GiScene(x, y, z, STAGING.clone(), List.of(), null);
+            && Arrays.equals(STAGING, prior.sections) && UNREAD.equals(prior.unread) ? prior
+            : new GiScene(x, y, z, STAGING.clone(), (BitSet) UNREAD.clone(), List.of(), null);
         if (!held.isEmpty()) {
             HeldLight first = validHeld(capture, held.getFirst()) ? held.getFirst() : null;
             HeldLight second = held.size() == 2 && validHeld(capture, held.get(1)) ? held.get(1) : null;
@@ -52,7 +70,40 @@ final class GiScene implements VoxelTransport.Scene {
             else if (held.size() == 2 && second == null) held = List.of(first);
         }
         return capture.held.equals(held) ? capture
-            : new GiScene(x, y, z, capture.sections, held, capture.nearby);
+            : new GiScene(x, y, z, capture.sections, capture.unread, held, capture.nearby);
+    }
+
+    /** The domain's cells, in y,z,x order, whose Sun ray may enter a section still to be read. */
+    BitSet unreadSun(Domain domain, Sun sun) {
+        if (unread.isEmpty() || !(sun.power() > 0)) return NONE;
+        return UnreadSun.cells(domain, sun.x(), sun.y(), sun.z(), (sx, sy, sz) -> {
+            int i = index(sx, sy, sz);
+            return i >= 0 && unread.get(i);
+        });
+    }
+
+    /** Sections still to be read. */
+    int unread() { return unread.cardinality(); }
+
+    /** For the timing log: what differs from the capture before. */
+    String describeChange(GiScene prior) {
+        int nulls = 0, arrived = 0, arrivedUnheld = 0, lost = 0, cellsDiffer = 0, topsDiffer = 0, sameContent = 0;
+        for (int i = 0; i < sections.length; i++) {
+            var a = sections[i];
+            if (a == null) nulls++;
+            if (prior == null) continue;
+            var b = prior.section(x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH);
+            if (a == b) continue;
+            if (b == null) {
+                int pi = prior.index(x + i % WIDTH, y + i / (WIDTH * WIDTH), z + i / WIDTH % WIDTH);
+                if (pi >= 0 && prior.unread.get(pi)) arrived++; else arrivedUnheld++;
+            } else if (a == null) lost++;
+            else if (!Arrays.equals(a.cells(), b.cells())) cellsDiffer++;
+            else if (!Arrays.equals(a.tops(), b.tops())) topsDiffer++;
+            else sameContent++;
+        }
+        return "origin=" + x + "," + y + "," + z + " nulls=" + nulls + " unread=" + unread.cardinality() + " arrived=" + arrived
+            + " arrivedUnheld=" + arrivedUnheld + " lost=" + lost + " cells=" + cellsDiffer + " tops=" + topsDiffer + " same=" + sameContent;
     }
 
     static void clearCapture() { Arrays.fill(STAGING, null); }
@@ -91,13 +142,13 @@ final class GiScene implements VoxelTransport.Scene {
 
     GiScene prepare(GiScene prior) {
         if (nearby != null) return this;
-        return new GiScene(x, y, z, sections, held,
+        return new GiScene(x, y, z, sections, unread, held,
             sameCapture(prior) && prior.nearby != null ? prior.nearby : buildNearby());
     }
 
     boolean sameCapture(GiScene other) {
         return other != null && x == other.x && y == other.y && z == other.z
-            && Arrays.equals(sections, other.sections);
+            && Arrays.equals(sections, other.sections) && unread.equals(other.unread);
     }
 
     record Edit(int before, int after, boolean oldHorizon, boolean raised, Source oldSource, Source source) {
