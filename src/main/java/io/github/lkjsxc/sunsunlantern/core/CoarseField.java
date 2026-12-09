@@ -79,7 +79,7 @@ public final class CoarseField {
 
     /** Primary combines the member's sky sample with exact sun and emitter visibility. */
     public record Member(int x, int y, int z, int normal, int lane, Spectrum primary, Spectrum celestialPrimary,
-                         float skyVisibility, float skyClass, boolean sunlit, int emission) {
+                         float skyVisibility, float skyClass, boolean sunlit, int emission, int sunDetail) {
         public Spectrum emitted() { return CoarseField.emitted(emission); }
     }
 
@@ -119,6 +119,8 @@ public final class CoarseField {
         int group, emission;
         float skyVisibility, skyClass;
         boolean sunlit;
+        // The Sun on a 3 by 3 grid across a face the shadow's edge crosses (SunDetail's mask), or zero.
+        int sunDetail;
 
         MemberState(int id, int x, int y, int z, int normal, boolean openSky) {
             this.id = id;
@@ -161,7 +163,7 @@ public final class CoarseField {
         }
     }
 
-    private enum Phase { SCAN, GROUPS, LINKS, PRIMARY, BOUNCE, COMPLETE }
+    private enum Phase { SCAN, GROUPS, LINKS, PRIMARY, DETAIL, BOUNCE, COMPLETE }
 
     private final Bounds bounds;
     private final Quality quality;
@@ -181,7 +183,7 @@ public final class CoarseField {
     private int regionCursor, scan, patchCursor, linkGroup, linkSample, skyHits;
     private int remainingSkyLanes;
     private double[][] linkDirections;
-    private int primaryCursor, bounceCursor, sweep = 1;
+    private int primaryCursor, detailCursor, bounceCursor, sweep = 1;
     private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight;
     private long visibilityRays, knownCells, unknownCells;
     private Snapshot snapshot;
@@ -238,7 +240,7 @@ public final class CoarseField {
         held = VoxelTransport.snapshotHeldLights(scene);
         snapshot = null; snapshotSamples = null; snapshotCursor = smoothCursor = 0;
         smooth = smoothNext = null;
-        primaryCursor = bounceCursor = 0;
+        primaryCursor = detailCursor = bounceCursor = 0;
         hasEmitterLight = false;
         primaryStarted = false;
         sweep = 1;
@@ -257,6 +259,7 @@ public final class CoarseField {
                 case GROUPS -> groupStep();
                 case LINKS -> linkStep();
                 case PRIMARY -> primaryStep();
+                case DETAIL -> detailStep();
                 case BOUNCE -> bounceStep();
                 case COMPLETE -> { }
             }
@@ -428,7 +431,54 @@ public final class CoarseField {
         member.sunlit = ray.primary.sunlit();
         member.emission = scene.emission(member.x, member.y, member.z);
         primaryStarted = false;
-        if (++primaryCursor == members.size()) phase = Phase.BOUNCE;
+        if (++primaryCursor == members.size()) phase = Phase.DETAIL;
+    }
+
+    /**
+     * A face in the beam beside a face of its plane in shade, or the reverse, has the shadow's edge
+     * across it or close by. Eight more Sun rays on a 3 by 3 grid find where: the edge is then drawn
+     * in thirds of a face and not as a step a face wide. The face's light and what it passes on stay
+     * those of its centre; the mask only moves the beam where the face is drawn.
+     */
+    private void detailStep() {
+        MemberState member = members.get(detailCursor);
+        member.sunDetail = 0;
+        int normal = member.normal;
+        double cosine = VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y()
+            + VoxelTransport.DZ[normal] * sun.z();
+        if (sun.power() > 0 && cosine > 0 && besideShadowEdge(member)) {
+            double px = VoxelTransport.point(member.x, VoxelTransport.DX[normal]);
+            double py = VoxelTransport.point(member.y, VoxelTransport.DY[normal]);
+            double pz = VoxelTransport.point(member.z, VoxelTransport.DZ[normal]);
+            int mask = member.sunlit ? 1 << SunDetail.CENTER : 0;
+            for (int sample = 0; sample < 9; sample++) {
+                if (sample == SunDetail.CENTER) continue;
+                // SunDetail's tangents: XZ on a Y face, XY on a Z face, YZ on an X face.
+                double u = (sample % 3 - 1) / 3.0, v = (sample / 3 - 1) / 3.0;
+                double x = px + (VoxelTransport.DX[normal] == 0 ? u : 0);
+                double y = py + (VoxelTransport.DY[normal] != 0 ? 0 : VoxelTransport.DX[normal] != 0 ? u : v);
+                double z = pz + (VoxelTransport.DZ[normal] == 0 ? v : 0);
+                int hit = ray.cast(scene, x, y, z, sun.x(), sun.y(), sun.z(), sunReach, true);
+                visibilityRays++;
+                // Past a blocker that is not a cube the centre's answer stands, as in the near field.
+                if (hit == VoxelTransport.SKY || !ray.fullCubeHit && member.sunlit) mask |= 1 << sample;
+            }
+            if (mask != 0 && mask != SunDetail.MASK) member.sunDetail = mask;
+        }
+        if (++detailCursor == members.size()) phase = Phase.BOUNCE;
+    }
+
+    private boolean besideShadowEdge(MemberState member) {
+        int axis = member.normal / 2;
+        for (int side = 0; side < 6; side++) {
+            if (side / 2 == axis) continue;
+            int x = member.x + VoxelTransport.DX[side], y = member.y + VoxelTransport.DY[side];
+            int z = member.z + VoxelTransport.DZ[side];
+            Patch patch = patches.get(key(x, y, z, member.normal));
+            MemberState beside = patch == null ? null : patch.members[lane(x, y, z, member.normal)];
+            if (beside != null && beside.sunlit != member.sunlit) return true;
+        }
+        return false;
     }
 
     private void bounceStep() {
@@ -584,7 +634,7 @@ public final class CoarseField {
                 MemberState member = group.patch.members[lane];
                 values.add(new Member(member.x, member.y, member.z, member.normal, member.lane,
                     spectrum(member.primary, 0), spectrum(member.primary, 3), member.skyVisibility, member.skyClass,
-                    member.sunlit, member.emission));
+                    member.sunlit, member.emission, member.sunDetail));
             }
             var representative = group.representative;
             Key key = group.patch.key;

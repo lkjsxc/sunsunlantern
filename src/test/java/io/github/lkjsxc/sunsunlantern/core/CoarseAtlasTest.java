@@ -13,6 +13,18 @@ class CoarseAtlasTest {
             new float[]{.125f, .25f, .5f}, new float[]{.0625f, .03125f, 0}, .25f, primary > 0, 0, false);
     }
 
+    @Test void aFaceKeepsItsSunMaskBesideItsNormalAndGlow() {
+        var plain = face(1, 2, 3, 1, 1);
+        var edge = new CoarseAtlas.Face(2, 2, 3, 5, plain.primary(), plain.first(), plain.higher(), .25f, true, 14,
+            false, new float[3], 0b100100100);
+        var atlas = new CoarseAtlas(java.util.List.of(plain, edge));
+        assertEquals(0, atlas.sunDetail(atlas.slot(1, 2, 3, 1)));
+        assertEquals(0b100100100, atlas.sunDetail(atlas.slot(2, 2, 3, 5)));
+        assertThrows(IllegalArgumentException.class, () -> new CoarseAtlas(java.util.List.of(
+            new CoarseAtlas.Face(2, 2, 3, 5, plain.primary(), plain.first(), plain.higher(), .25f, true, 0, false,
+                new float[3], 512))));
+    }
+
     @Test void worldAddressesSeparatePlanesNormalsNegativeAndLargeCoordinates() {
         var faces = new ArrayList<CoarseAtlas.Face>();
         for (int x : new int[]{-30_000_000, -3, -1, 0, 1, 30_000_000}) {

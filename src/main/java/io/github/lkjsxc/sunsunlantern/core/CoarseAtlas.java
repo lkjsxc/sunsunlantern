@@ -11,10 +11,15 @@ public final class CoarseAtlas {
     public static final int WIDTH = 512, LAYERS = 5, MAX_PROBES = 32;
     public static final int ROW_BYTES = WIDTH * (16 + LAYERS * 8);
     // Matches coarse_diffuse.glsl. An empty slot still has a zero fourth component.
-    private static final int FACE_MASK = 7, EMISSIVE = 8;
+    private static final int FACE_MASK = 7, EMISSIVE = 8, DETAIL_SHIFT = 4;
+    /** @param sunDetail the Sun on a 3 by 3 grid across the face (SunDetail's mask), or zero for one value */
     public record Face(int x, int y, int z, int normal, float[] primary,
                        float[] first, float[] higher, float sky, boolean sunlit,
-                       int emission, boolean inset, float[] celestial) {
+                       int emission, boolean inset, float[] celestial, int sunDetail) {
+        public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
+                    float sky, boolean sunlit, int emission, boolean inset, float[] celestial) {
+            this(x, y, z, normal, primary, first, higher, sky, sunlit, emission, inset, celestial, 0);
+        }
         public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
                     float sky, boolean sunlit, int emission, boolean inset) {
             this(x, y, z, normal, primary, first, higher, sky, sunlit, emission, inset, new float[3]);
@@ -98,7 +103,7 @@ public final class CoarseAtlas {
                     return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
                         m.skyClass(), m.sunlit(), side ? 0 : m.emission(),
                         m.normal() == 1 && material == VoxelTransport.INSET_TOP,
-                        celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher()));
+                        celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher()), m.sunDetail());
                 }
             };
         }
@@ -142,6 +147,8 @@ public final class CoarseAtlas {
             int[] key = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
             key[at] = face.x; key[at + 1] = face.y; key[at + 2] = face.z; key[at + 3] = face.normal + 1;
             if ((face.emission & 15) != 0) key[at + 3] |= EMISSIVE;
+            if ((face.sunDetail & ~SunDetail.MASK) != 0) throw new IllegalArgumentException("sun detail");
+            key[at + 3] |= face.sunDetail << DETAIL_SHIFT;
             short[] values = light[slot / WIDTH]; int to = slot % WIDTH * LAYERS * 4;
             for (int c = 0; c < 3; c++) {
                 float direct = face.primary[c], first = face.first[c], higher = face.higher[c];
@@ -183,6 +190,8 @@ public final class CoarseAtlas {
     public float component(int slot, int layer, int channel) {
         return Float.float16ToFloat(light[slot / WIDTH][(slot % WIDTH * LAYERS + layer) * 4 + channel]);
     }
+    /** The face's 3 by 3 Sun mask, or zero. */
+    public int sunDetail(int slot) { return keys[slot / WIDTH][slot % WIDTH * 4 + 3] >>> DETAIL_SHIFT & SunDetail.MASK; }
     public int mask() { return mask; }
     public int height() { return keys.length; }
     public int faces() { return faces; }

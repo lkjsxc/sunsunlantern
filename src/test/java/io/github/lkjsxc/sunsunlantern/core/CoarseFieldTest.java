@@ -464,6 +464,40 @@ final class CoarseFieldTest {
         assertTrue(floorLight(cells, 0, 0) > 2 * block);
     }
 
+    private static int sunDetail(CoarseField field, int x, int y, int z, int normal) {
+        return sample(field, x, y, z, normal).members().stream()
+            .filter(m -> m.x() == x && m.y() == y && m.z() == z).findFirst().orElseThrow().sunDetail();
+    }
+
+    @Test void aFaceTheShadowEdgeCrossesHoldsWhereTheSunReachesIt() {
+        var world = new World();
+        for (int z = -8; z < 16; z++) {
+            for (int x = -8; x < 16; x++) world.set(x, 0, z, WHITE);
+            world.set(2, 1, z, WHITE);
+            world.set(2, 2, z, WHITE);
+        }
+        // The wall's top edge at x = 3, y = 3 shades the floor out to x = 3 + 2 / 1.25 = 4.6.
+        double length = Math.sqrt(1 + 1.25 * 1.25);
+        var sun = new Sun(-1 / length, 1.25 / length, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+        var field = solve(world, new Bounds(-4, -4, -4, 16, 12, 16), sun, Quality.FULL);
+        var edge = sample(field, 4, 0, 3, 1).members().stream().filter(m -> m.x() == 4 && m.z() == 3).findFirst().orElseThrow();
+        assertFalse(edge.sunlit());
+        // Its centre, x = 4.5, is in shade; the third of the face from x = 4.67 is in the Sun.
+        assertEquals(1 << 2 | 1 << 5 | 1 << 8, edge.sunDetail());
+        // The lit face beside it is lit all over, and a face with no edge beside it is not traced.
+        assertEquals(0, sunDetail(field, 5, 0, 3, 1));
+        assertEquals(0, sunDetail(field, 3, 0, 3, 1));
+        assertEquals(0, sunDetail(field, 8, 0, 3, 1));
+        // A warm restart under another Sun traces the edge again.
+        double low = Math.sqrt(1 + 1.5 * 1.5);
+        field.restart(world, new Sun(-1.5 / low, 1 / low, 0, 1, 1, 1, 1, 0, 0, 0, 0));
+        finish(field);
+        // Shade now reaches x = 3 + 2 * 1.5 = 6: face 5 is whole in shade and face 6 whole in the Sun.
+        assertEquals(0, sunDetail(field, 4, 0, 3, 1));
+        assertEquals(0, sunDetail(field, 5, 0, 3, 1));
+        assertEquals(0, sunDetail(field, 6, 0, 3, 1));
+    }
+
     @Test void lowSunLeavingTheCaptureSidewaysNeedsACertifiedOpenEdge() {
         // 13 degrees above the horizon: the ray leaves the 64-block capture after 33 of its 56 blocks.
         var low = new Sun(0.9686, 0.2254, 0.1051, 1);
