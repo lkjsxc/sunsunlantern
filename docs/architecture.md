@@ -707,6 +707,15 @@ read can wait seconds on Distant Horizons. Heights are coarse: a cell's top is
 the highest of its blocks, a point is lifted by three quarters of a cell
 before it is compared, and no shade is invented under that.
 
+Every read of Distant Horizons' stored terrain, for the ring of chunks past the
+render distance, for the merged cells and for these heights, is made on the
+mod's own threads of the lowest priority (DhCoarseArchive.stored). Distant
+Horizons' asynchronous read, which its public terrain calls wait on as well, is
+queued behind the loading of the terrain it draws, and of its thread allowance
+that loading takes every thread that comes free while any is queued. After a
+teleport, with a software renderer and an allowance of two threads, every read
+waited for more than three minutes and no tile around the new place was solved.
+
 The worker takes tiles in this order. First the tiles within one tile of the
 camera that do not yet hold a proposed Sun. Then a tile that holds a block
 edit, the oldest edit first and those around the camera before the rest, so the

@@ -10,8 +10,10 @@ import com.seibel.distanthorizons.api.methods.events.DhApiEventRegister;
 import com.seibel.distanthorizons.api.methods.events.abstractEvents.DhApiChunkModifiedEvent;
 import com.seibel.distanthorizons.api.methods.events.sharedParameterObjects.DhApiEventParam;
 import com.seibel.distanthorizons.api.objects.data.DhApiTerrainDataPoint;
+import com.seibel.distanthorizons.core.api.external.methods.data.DhApiTerrainDataCache;
 import com.seibel.distanthorizons.core.api.internal.SharedApi;
 import com.seibel.distanthorizons.core.config.Config;
+import com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2;
 import com.seibel.distanthorizons.core.pos.DhSectionPos;
 import com.seibel.distanthorizons.core.util.DhApiTerrainDataPointUtil;
 import com.seibel.distanthorizons.core.util.FullDataPointUtil;
@@ -317,9 +319,9 @@ final class DhCoarseArchive {
             boolean first = attempted.add(pos);
             boolean reported = false, held = false;
             try {
-                var result = repo.getAllTerrainDataAtChunkPos(level, pos.x, pos.z, cache);
+                var data = readChunk(level, pos.x, pos.z, cache);
                 if (active != this) return false;
-                if (!result.success) {
+                if (data == null) {
                     refused++;
                     if (first && !answered && System.nanoTime() - began < READY_NS) { attempted.remove(pos); held = true; }
                     return false;
@@ -328,8 +330,7 @@ final class DhCoarseArchive {
                 var newest = edits.get(pos);
                 if (newest != null && (editTime == 0 || newest.observed - editTime > 0)) return false;
                 var bounds = window.bounds;
-                var decoded = result.payload == null ? NONE
-                    : decode(result.payload, pos, bounds.y(), bounds.y() + bounds.height());
+                var decoded = data == NOTHING ? NONE : decode(data, pos, bounds.y(), bounds.y() + bounds.height());
                 trace(pos, "query sections=" + decoded.sections.size() + " edit=" + (editTime != 0));
                 if (first) { if (decoded.sections.isEmpty()) firstEmpty++; else firstFull++; }
                 var previous = published.get(pos);
@@ -369,10 +370,60 @@ final class DhCoarseArchive {
     }
 
     /**
+     * A stored section of Distant Horizons' terrain, read on the calling thread; null once its level is closed.
+     * Its own asynchronous read, which the public terrain calls wait on too, is queued behind the loading of
+     * the terrain it draws: of its thread allowance that work takes every thread that comes free for as long
+     * as any is queued. After a teleport on a software renderer with an allowance of two, every read asked
+     * for here waited more than three minutes, and no tile around the new place was solved in that time. The
+     * readers here are threads of the lowest priority of their own.
+     */
+    private static FullDataSourceV2 stored(IDhLevel dhLevel, long position) {
+        return dhLevel.getFullDataProvider().get(position);
+    }
+
+    private static final DhApiTerrainDataPoint[][][] NOTHING = new DhApiTerrainDataPoint[0][][];
+
+    /**
+     * A chunk's block-detail columns, [x][z], as the public call for a chunk gives them, but read by
+     * {@link #stored}; {@link #NOTHING} when no column holds anything, null when Distant Horizons has no
+     * level open yet. The cache holds the stored sections, each 4 by 4 chunks, for the chunks read next.
+     */
+    private static DhApiTerrainDataPoint[][][] readChunk(IDhApiLevelWrapper apiLevel, int chunkX, int chunkZ,
+                                                         IDhApiTerrainDataCache cache) {
+        var world = SharedApi.getAbstractDhWorld();
+        if (world == null || !(apiLevel instanceof ILevelWrapper wrapper) || !(cache instanceof DhApiTerrainDataCache held))
+            return null;
+        var dhLevel = world.getLevel(wrapper);
+        if (dhLevel == null) return null;
+        long position = DhSectionPos.encode((byte) 6, chunkX >> 2, chunkZ >> 2);
+        var source = held.get(position);
+        if (source == null) {
+            source = stored(dhLevel, position);
+            if (source == null) return null;
+            // The cache closes what it holds.
+            held.add(position, source);
+        }
+        if (source.isEmpty) return NOTHING;
+        int minY = apiLevel.getMinHeight(), baseX = (chunkX & 3) * 16, baseZ = (chunkZ & 3) * 16;
+        var data = new DhApiTerrainDataPoint[16][16][];
+        boolean any = false;
+        for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) {
+            var column = source.tryGetColumnAtRelPos(baseX + x, baseZ + z);
+            int size = column == null ? 0 : column.size();
+            var spans = new DhApiTerrainDataPoint[size];
+            for (int i = 0; i < size; i++)
+                spans[i] = DhApiTerrainDataPointUtil.createApiDatapoint(minY, source.mapping, (byte) 0, column.getLong(i));
+            data[x][z] = spans;
+            any |= size > 0;
+        }
+        return any ? data : NOTHING;
+    }
+
+    /**
      * The merged columns Distant Horizons draws at a detail level past block detail, one stored section of
      * 64 by 64 cells at a time: the public terrain calls only return blocks. The 16 chunks of cells come
      * back row by row (index x + 4 z), each NONE when the section holds nothing; null when Distant Horizons
-     * has no level open yet. Blocks the calling thread on Distant Horizons' file executor.
+     * has no level open yet.
      *
      * @param sectionX section index in 64-cell units, @param worldMin and worldMax in sections of cells
      */
@@ -383,7 +434,7 @@ final class DhCoarseArchive {
         var dhLevel = world.getLevel(wrapper);
         if (dhLevel == null) return null;
         long position = DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ);
-        var source = dhLevel.getFullDataProvider().getAsync(position).get();
+        var source = stored(dhLevel, position);
         var chunks = new Decoded[16];
         Arrays.fill(chunks, NONE);
         if (source == null) return chunks;
@@ -426,7 +477,7 @@ final class DhCoarseArchive {
         int side = 1 << level, low = side - 1;
         for (int child = 0; child < side * side; child++) {
             int blockX = (sectionX * side + child % side) * 64, blockZ = (sectionZ * side + child / side) * 64;
-            var blocks = dhLevel.getFullDataProvider().getAsync(DhSectionPos.encode((byte) 6, blockX >> 6, blockZ >> 6)).get();
+            var blocks = stored(dhLevel, DhSectionPos.encode((byte) 6, blockX >> 6, blockZ >> 6));
             if (blocks == null) continue;
             try {
                 if (blocks.isEmpty) continue;
@@ -480,7 +531,7 @@ final class DhCoarseArchive {
         if (world == null || !(apiLevel instanceof ILevelWrapper wrapper)) return null;
         var dhLevel = world.getLevel(wrapper);
         if (dhLevel == null) return null;
-        var source = dhLevel.getFullDataProvider().getAsync(DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ)).get();
+        var source = stored(dhLevel, DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ));
         float[] tops = new float[64 * 64];
         Arrays.fill(tops, io.github.lkjsxc.sunsunlantern.core.FarShadowField.NONE);
         if (source == null) return tops;
