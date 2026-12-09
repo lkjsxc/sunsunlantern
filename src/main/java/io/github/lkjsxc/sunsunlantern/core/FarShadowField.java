@@ -51,8 +51,6 @@ public final class FarShadowField {
         }
     }
 
-    /** A gap under something this high or less is no gap: leaves over the ground they grow from. */
-    private static final int JOINED = 4;
     /** A gap of more than this, and of more than twice what lies over it, has a floating thing over it. */
     private static final int FLOATING = 16;
 
@@ -60,8 +58,10 @@ public final class FarShadowField {
      * The top of what stands on the ground in a column of solid spans. One height stands for the whole
      * column, as if it were solid under that height, so a platform in the air would shade the ground
      * between itself and its real shadow, hundreds of blocks at a low Sun. What floats is left out
-     * and casts no far shadow. A cave's roof is as thick as the cave is high or thicker and stays;
-     * a thin roof over a deep hall is taken for a floating thing, and the hill is then that much lower.
+     * and casts no far shadow: everything over a gap of more than {@link #FLOATING} blocks that is
+     * also more than twice as high as all that lies over it, rooms and smaller gaps included. Leaves
+     * over the ground, a house with its rooms and a hill over a cave stand; a thin roof over a deep
+     * hall is taken for a floating thing, and the hill is then that much lower.
      *
      * @param spans bottom and top of each span, in any order; the array is sorted in place
      * @return the top, or {@link Integer#MIN_VALUE} for no span
@@ -77,9 +77,8 @@ public final class FarShadowField {
         int top = spans[1], bottom = spans[0];
         for (int i = 1; i < count; i++) {
             int gap = bottom - spans[2 * i + 1];
-            if (gap > FLOATING && gap > 2 * (top - bottom)) top = spans[2 * i + 1];
-            else if (gap > JOINED) break;
-            bottom = Math.min(bottom, spans[2 * i]);
+            if (gap > FLOATING && gap > 2 * (top - bottom)) { top = spans[2 * i + 1]; bottom = spans[2 * i]; }
+            else bottom = Math.min(bottom, spans[2 * i]);
         }
         return top;
     }

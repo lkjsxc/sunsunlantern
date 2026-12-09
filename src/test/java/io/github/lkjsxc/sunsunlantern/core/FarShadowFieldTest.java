@@ -78,6 +78,13 @@ class FarShadowFieldTest {
         assertEquals(90, FarShadowField.standingTop(new int[] {-64, 40, 70, 90}, 2));
         // A platform over a hill over a cave.
         assertEquals(90, FarShadowField.standingTop(new int[] {28, 90, 200, 204, -64, 20}, 3));
+        // A hollow house on a platform in the air: roof, room, floor, and the sea far below.
+        assertEquals(63, FarShadowField.standingTop(new int[] {174, 175, 158, 160, -64, 63}, 3));
+        // The same house on the ground stands, and so does a thin roof on a house 16 high.
+        assertEquals(175, FarShadowField.standingTop(new int[] {174, 175, -64, 160}, 2));
+        assertEquals(81, FarShadowField.standingTop(new int[] {80, 81, -64, 64}, 2));
+        // A thin roof over a deep hall is taken for a floating thing.
+        assertEquals(40, FarShadowField.standingTop(new int[] {-64, 40, 70, 75}, 2));
         assertEquals(70, FarShadowField.standingTop(new int[] {-64, 70}, 1));
         assertEquals(Integer.MIN_VALUE, FarShadowField.standingTop(new int[0], 0));
     }

@@ -650,9 +650,9 @@ it, and a change is written whole to a second texture and faded to.
 column, as if the column were solid under it, so the height taken is the top
 of what stands on the ground: a platform in the air would otherwise shade all
 the ground between itself and its real shadow. What floats over a gap of more
-than 16 blocks and more than twice its own thickness is left out and casts no
-far shadow; leaves within four blocks of the ground and a hill over a cave
-are kept.
+than 16 blocks and more than twice the height of all that lies over the gap is
+left out and casts no far shadow; leaves over the ground, a house with its
+rooms and a hill over a cave are kept.
 
 The solver reads the same heights. Its Sun ray is followed through captured
 blocks for 56 blocks; where it ends, or leaves the capture into open sky, the
