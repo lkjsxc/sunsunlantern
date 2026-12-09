@@ -5,6 +5,7 @@ import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 
@@ -63,7 +64,9 @@ final class TorchSources {
             offY = 95;
             support = Support.DOWN;
         }
+        // Lava glows from its whole surface as a glowing full block does; its fluid cell stops rays.
+        boolean surface = state.isSolidRender() || block instanceof LiquidBlock;
         return new Source(x, y, z, offX, offY, offZ, emission, palette, torch || lantern || campfire || fire,
-            support, state.isSolidRender(), spill);
+            support, surface, spill);
     }
 }

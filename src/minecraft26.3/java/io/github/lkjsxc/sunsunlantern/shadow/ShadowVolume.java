@@ -295,7 +295,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
                     if (source.spill() == Spill.VERTICAL && enclosure.enclosed(source.x(), source.y(), source.z(), this::spillCell)) {
                         source = new Source(source.x(), source.y(), source.z(), source.offsetX(), source.offsetY(),
                             source.offsetZ(), source.emission(), source.palette(), source.flame(), source.support(),
-                            source.solid(), Spill.ENCLOSED_VERTICAL);
+                            source.surface(), Spill.ENCLOSED_VERTICAL);
                     }
                     result.add(source);
                 }

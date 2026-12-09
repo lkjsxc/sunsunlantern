@@ -248,7 +248,7 @@ final class GiScene implements VoxelTransport.Scene {
         float red = power * VoxelTransport.emitterTint(s.palette(), 0);
         float green = power * VoxelTransport.emitterTint(s.palette(), 1);
         float blue = power * VoxelTransport.emitterTint(s.palette(), 2);
-        if (!s.solid()) {
+        if (!s.surface()) {
             lights.add(new Emitter(px, py, pz, red, green, blue));
             return;
         }

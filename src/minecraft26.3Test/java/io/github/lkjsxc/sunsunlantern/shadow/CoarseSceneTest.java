@@ -211,6 +211,31 @@ class CoarseSceneTest {
         assertEquals(0, open.incident(2, 0, 15, 1)[0]);
     }
 
+    /** A lava pool sunk in the floor at x 4..5, z 8, and a wall at x 9 facing it, at night. */
+    private static CoarseField lavaPool(boolean surface) {
+        int[] cells = new int[4096], tops = new int[256];
+        Arrays.fill(cells, 0, 256, WHITE);
+        for (int y = 1; y < 4; y++) for (int z = 0; z < 16; z++) cells[9 + 16 * (z + 16 * y)] = WHITE;
+        var lights = new java.util.ArrayList<Source>();
+        for (int x = 4; x <= 5; x++) {
+            cells[x + 16 * 8] = VoxelTransport.BLOCKER;
+            lights.add(new Source(x, 0, 8, 128, 128, 128, 15, 5, false, Support.NONE, surface, Spill.NONE));
+        }
+        var scene = new CoarseScene();
+        scene.move(new CoarseScene.Bounds(0, 0, 0, 1, 1, 1), 0);
+        scene.set(0, 0, new CoarseScene.Image(new ShadowVolume.TransportSection(cells, tops, List.copyOf(lights)), true));
+        return solve(scene.publish(), new Sun(0, 1, 0, 0));
+    }
+
+    @Test void lavaLightsTheRoomFromItsSurface() {
+        // The fluid's cell stops rays, so a light at its centre lights nothing: lava shines from its open top.
+        assertEquals(0, lavaPool(false).incident(9, 1, 8, 4)[0]);
+        var lit = lavaPool(true);
+        float[] wall = lit.incident(9, 1, 8, 4);
+        assertTrue(wall[0] > 0 && wall[0] > 2 * wall[1], "warm light on the wall facing the pool");
+        assertTrue(lit.incident(6, 0, 8, 1)[0] > 0, "the floor beside the pool");
+    }
+
     @Test void aRingAtLeastATileWideEndsOnWholeTiles() {
         var wide = new CoarseScene.Bounds(-17, -4, 3, 35, 24, 35, 0, 11);
         assertEquals(-16, wide.receiverX());

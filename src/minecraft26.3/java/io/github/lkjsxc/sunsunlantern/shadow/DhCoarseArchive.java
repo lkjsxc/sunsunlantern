@@ -506,7 +506,7 @@ final class DhCoarseArchive {
                                 (((blockX + x) & low) * 256 + block.offsetX()) >> level,
                                 ((y & low) * 256 + block.offsetY()) >> level,
                                 (((blockZ + z) & low) * 256 + block.offsetZ()) >> level,
-                                block.emission(), block.palette(), block.flame(), block.support(), block.solid(), block.spill()));
+                                block.emission(), block.palette(), block.flame(), block.support(), block.surface(), block.spill()));
                         }
                     }
                 }
