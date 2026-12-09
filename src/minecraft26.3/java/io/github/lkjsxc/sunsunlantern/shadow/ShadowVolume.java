@@ -88,6 +88,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
 
     private final Section[] sections = new Section[SLOT_COUNT];
     private final boolean[] captureDirty = new boolean[SLOT_COUNT];
+    private final boolean[] awaitingLight = new boolean[SLOT_COUNT];
     private final boolean[] transportDirty = new boolean[SLOT_COUNT];
     private final java.util.BitSet editableCells = new java.util.BitSet(SLOT_COUNT);
     private final java.util.BitSet editableTops = new java.util.BitSet(SLOT_COUNT);
@@ -359,16 +360,27 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
             y = origin.y() + offsetY(offset);
             z = origin.z() + offsetZ(offset);
             int slot = slot(x, y, z);
+            if (awaitingLight[slot] && skyLightArrived(x, z)) {
+                captureDirty[slot] = true;
+            }
             if (!captureDirty[slot]) {
                 continue;
             }
             captureDirty[slot] = false;
-            setSection(slot, capture(x, y, z));
+            var section = capture(x, y, z);
+            // A chunk is announced before its light is installed, and installing it raises no light update.
+            // A section read in between holds darkness: read it again once the light is there.
+            awaitingLight[slot] = section != null && !skyLightArrived(x, z);
+            setSection(slot, section);
             transportDirty[slot] = false;
             if (++captured == 24 || System.nanoTime() >= deadline) {
                 break;
             }
         }
+    }
+
+    private boolean skyLightArrived(int x, int z) {
+        return level.getChunkSource().getLightEngine().lightOnInColumn(SectionPos.getZeroNode(x, z));
     }
 
     void chunkChanged(ClientLevel changed, int x, int z) {
