@@ -319,7 +319,7 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
             component = max(vec3(0.0), component + max(detail, -component));
         }
         if (GiOptions.y == 1) component = giToLinear(albedo) * component
-            + texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
+            + lanternGlow(texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb, giToLinear(albedo));
         return giToDisplay(component);
     }
     if (GiOptions.y == 5) return vec3(incident.a - (incident.a >= 3.0 ? 3.0 : 1.0));
@@ -339,6 +339,7 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
 #endif
     vec3 reflectance = giToLinear(albedo);
+    emitted = lanternGlow(emitted, reflectance);
     float detailWord = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
     vec3 detail = lanternSunDetail(detailWord, world, face);
 #ifdef LANTERN_GI_SETTLED

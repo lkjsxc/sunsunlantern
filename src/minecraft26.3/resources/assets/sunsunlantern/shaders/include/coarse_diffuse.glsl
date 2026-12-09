@@ -4,6 +4,12 @@
 
 // Fixed inspection transfer; no adaptive mapping.
 vec3 giToLinear(vec3 s) { return lanternSRGBToLinear(s); }
+// A glowing face shows its own texture, as bright on average as the light the solver sends out from it.
+// The solved glow is one colour a face: added as it is, it covered the texture and paled the block by day.
+// 0.4 is the mean linear luminance of a typical glowing block's texture (glowstone 0.33, shroomlight 0.44).
+vec3 lanternGlow(vec3 emitted, vec3 reflectance) {
+    return reflectance * (dot(emitted, vec3(0.2126, 0.7152, 0.0722)) / 0.4);
+}
 vec3 giToDisplay(vec3 linear) { return lanternLinearToSRGB(linear); }
 
 layout(std140) uniform LanternCoarse {
@@ -58,7 +64,7 @@ vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albed
             vec3 value = layer == 0 ? incident.rgb : texelFetch(LanternCoarseLight, base + ivec2(layer, 0), 0).rgb;
             if (mode == 0 || mode == 1) {
                 value = giToLinear(albedo) * value;
-                if (emissive) value += texelFetch(LanternCoarseLight, base + ivec2(4, 0), 0).rgb;
+                if (emissive) value += lanternGlow(texelFetch(LanternCoarseLight, base + ivec2(4, 0), 0).rgb, giToLinear(albedo));
             }
             float filterClass = mode == 0 && !emissive ? incident.a + 1.0 : 1.0;
             return vec4(value, filterClass);
