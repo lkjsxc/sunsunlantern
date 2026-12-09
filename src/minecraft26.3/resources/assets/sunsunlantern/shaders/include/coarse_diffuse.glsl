@@ -216,11 +216,19 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
     vec3 axis = abs(normal);
     int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
         : axis.x > 0.99 ? 4 + int(normal.x > 0.0) : -1;
+#ifdef LANTERN_GI_ENTITY
+    bool fullFace = false, crossed = false;
+#else
     bool fullFace = face >= 0 && dot(axis, abs(local - round(local))) <= 0.025;
     bool crossed = face < 0 && axis.y < 0.05;
+#endif
     ivec3 cell = CoarseCamera.xyz + ivec3(floor(fullFace ? local - 0.025 * normal : local));
     // The same receivers, in the same order, as lanternDiffuse reads around the camera.
+#ifdef LANTERN_GI_ENTITY
+    bool insetTop = false;
+#else
     bool insetTop = !fullFace && !crossed && normal.y >= 0.99;
+#endif
     bool shaped = !fullFace && !crossed && !insetTop;
     if (shaped && face < 0) {
         face = axis.y >= max(axis.x, axis.z) ? int(normal.y > 0.0)
@@ -230,7 +238,7 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
     const ivec3 down = ivec3(0, -1, 0);
     // Set where the face found is a top standing in for a face of another direction.
     bool turned = false;
-#ifdef LANTERN_GI_TERRAIN
+#if defined(LANTERN_GI_TERRAIN) && !defined(LANTERN_GI_ENTITY)
     // A torch or a lantern keeps the light its own mesh carries.
     bool emitter = lanternBlockSky.x > 13.5 / 15.0;
 #else

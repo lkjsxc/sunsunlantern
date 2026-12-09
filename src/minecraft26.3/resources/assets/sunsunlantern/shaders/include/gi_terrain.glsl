@@ -1,7 +1,14 @@
+// An entity's own shader already uses locations up to seven.
+#ifdef LANTERN_GI_ENTITY
+layout(location = 8) in vec3 lanternGiPosition;
+layout(location = 9) in vec2 lanternBlockSky;
+layout(location = 10) in vec3 lanternMaterialTint;
+#else
 layout(location = 5) in vec3 lanternGiPosition;
 layout(location = 6) in vec2 lanternBlockSky;
 layout(location = 7) in vec3 lanternMaterialTint;
 layout(location = 8) in float lanternAuthoredPeak;
+#endif
 
 struct LanternDetailSun { vec4 direction; vec4 beam; vec4 region; };
 
@@ -174,6 +181,7 @@ float lanternDomainCollar(vec3 world, int size) {
 // direction is kept at half strength: the solved light already depends on the direction, but with the
 // Sun behind the viewer and a pale floor it is nearly the same on a tread and a riser, and the steps
 // of a staircase ran together.
+#ifndef LANTERN_GI_ENTITY
 float lanternMeshShade(vec3 normal) {
     vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
     vec3 axis = abs(normal);
@@ -188,6 +196,7 @@ float lanternMeshShade(vec3 normal) {
     float occlusion = clamp(peak / max(lanternAuthoredPeak * directional, 0.001), 0.0, 1.0);
     return occlusion * mix(1.0, directional, 0.5);
 }
+#endif
 
 vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     coverage = 0.0;
@@ -197,9 +206,14 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 axis = abs(normal);
     int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
         : axis.x > 0.99 ? 4 + int(normal.x > 0.0) : -1;
+#ifdef LANTERN_GI_ENTITY
+    // An entity is no part of the solved scene: each of its faces reads as a face inside a cell does.
+    bool fullFace = false, crossed = false, insetTop = false;
+#else
     bool fullFace = face >= 0 && dot(axis, abs(world - round(world))) <= 0.025;
     bool crossed = face < 0 && axis.y < 0.05;
     bool insetTop = !fullFace && !crossed && normal.y >= 0.99;
+#endif
     // A face inside its cell: the riser of a stair, the side of a slab, a fence, a pane, a ladder.
     bool shaped = !fullFace && !crossed && !insetTop;
     if (shaped && face < 0) {
@@ -228,7 +242,11 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     int faces[6];
     int count;
     // A torch or a lantern keeps the light its own mesh carries.
+#ifdef LANTERN_GI_ENTITY
+    bool emitter = false;
+#else
     bool emitter = lanternBlockSky.x > 13.5 / 15.0;
+#endif
     if (crossed) {
         cells[0] = cell + down; cells[1] = cell + 2 * down; faces[0] = faces[1] = 1; count = 2;
     } else if (fullFace) {
@@ -314,7 +332,12 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     coverage *= 1.0 - smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius);
     // The revocation check above still owns newly closed geometry, even outside the handoff radius.
     if (coverage == 0.0) return vec3(0.0);
+#ifdef LANTERN_GI_ENTITY
+    // The receiver's own glow belongs to its block, not to what stands on it.
+    vec3 emitted = vec3(0.0);
+#else
     vec3 emitted = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb;
+#endif
     vec3 reflectance = giToLinear(albedo);
     float detailWord = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
     vec3 detail = lanternSunDetail(detailWord, world, face);

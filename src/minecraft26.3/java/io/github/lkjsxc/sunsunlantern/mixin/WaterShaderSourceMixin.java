@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.mixin;
 
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
+import io.github.lkjsxc.sunsunlantern.shadow.EntityShaderSource;
 import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
 import net.minecraft.resources.Identifier;
 import org.spongepowered.asm.mixin.Mixin;
@@ -16,6 +17,13 @@ abstract class WaterShaderSourceMixin {
 
     @Inject(method = "getShader", at = @At("HEAD"), cancellable = true)
     private void lantern$waterSource(Identifier id, ShaderType type, CallbackInfoReturnable<String> callback) {
+        if (id.equals(GiTerrain.ENTITY)) {
+            String entity = getShader(GiTerrain.ENTITY_SOURCE, type);
+            String patched = entity == null ? null : EntityShaderSource.patch(entity, type == ShaderType.VERTEX);
+            // Unpatched, the stages would not match the pipeline's layout: leave it unbuilt.
+            if (patched != null) callback.setReturnValue(patched);
+            return;
+        }
         boolean compactTint = id.equals(GiTerrain.SODIUM_TINT);
         boolean diffuse = id.equals(GiTerrain.STOCK) || id.equals(GiTerrain.SODIUM) || compactTint;
         boolean sodium = id.equals(WaterPipelines.SODIUM) || id.equals(GiTerrain.SODIUM) || compactTint;
