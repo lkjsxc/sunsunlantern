@@ -169,6 +169,8 @@ public final class VoxelTransport {
         long casts;
         // Classification only: the transport return values and DDA hit order stay unchanged.
         boolean fullCubeHit;
+        /** The last ray met leaves on its way, whether it found a gap through them or not. */
+        boolean crossedLeaves;
         /** Blocks to a side of one of the scene's cells: the path through a merged cell of leaves is longer. */
         double cellBlocks = 1;
         SectionDependencies.Recorder dependencies;
@@ -213,6 +215,7 @@ public final class VoxelTransport {
                  double dx, double dy, double dz, double end, boolean sky) {
             casts++;
             fullCubeHit = false;
+            crossedLeaves = false;
             int cx = (int) Math.floor(ox), cy = (int) Math.floor(oy), cz = (int) Math.floor(oz);
             int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1, sz = dz < 0 ? -1 : 1;
             double tx = dx == 0 ? Double.POSITIVE_INFINITY : (cx + (sx > 0 ? 1 : 0) - ox) / dx;
@@ -236,7 +239,8 @@ public final class VoxelTransport {
                     int contact = cell(scene, cx + ((side & 1) != 0 ? sx : 0),
                         cy + ((side & 2) != 0 ? sy : 0), cz + ((side & 4) != 0 ? sz : 0));
                     // A ray along the edge of leaves passes between them.
-                    if (contact != AIR && contact != LEAVES) {
+                    if (contact == LEAVES) crossedLeaves = true;
+                    else if (contact != AIR) {
                         fullCubeHit = diffuse(contact);
                         return OCCLUDED;
                     }
@@ -248,6 +252,7 @@ public final class VoxelTransport {
                 material = cell(scene, cx, cy, cz);
                 if (material == AIR) continue;
                 if (material == LEAVES) {
+                    crossedLeaves = true;
                     double exit = Math.min(tx, Math.min(ty, tz));
                     if (passesLeaves(cx, cy, cz, ox + dx * t, oy + dy * t, oz + dz * t,
                         (Math.min(exit, end) - t) * cellBlocks)) continue;

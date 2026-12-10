@@ -121,6 +121,8 @@ public final class CoarseField {
         int group, emission;
         float skyVisibility, skyClass;
         boolean sunlit;
+        // The Sun's ray from the centre met leaves: the face's lanes may each find their own gap.
+        boolean throughLeaves;
         // The Sun on a 3 by 3 grid across a face the shadow's edge crosses (SunDetail's mask), or zero.
         int sunDetail;
 
@@ -427,6 +429,9 @@ public final class CoarseField {
                 VoxelTransport.point(member.y, VoxelTransport.DY[member.normal]),
                 VoxelTransport.point(member.z, VoxelTransport.DZ[member.normal]),
                 member.normal, member.skyVisibility, held, sunReach, cellBlocks);
+            double cosine = VoxelTransport.DX[member.normal] * sun.x() + VoxelTransport.DY[member.normal] * sun.y()
+                + VoxelTransport.DZ[member.normal] * sun.z();
+            member.throughLeaves = sun.power() > 0 && cosine > 0 && ray.crossedLeaves;
             ray.primary.write(member.primary, 3);
             ray.primary.writeSources(sources, 0);
             System.arraycopy(sources, 0, member.primary, 6, 3);
@@ -444,7 +449,7 @@ public final class CoarseField {
 
     /**
      * A face in the beam beside a face of its plane in shade, or the reverse, has the shadow's edge
-     * across it or close by. Eight more Sun rays on a 3 by 3 grid find where: the edge is then drawn
+     * across it or close by, and a face whose Sun ray met leaves may have gaps across it. Eight more Sun rays on a 3 by 3 grid find where: the edge is then drawn
      * in thirds of a face and not as a step a face wide. The face's light and what it passes on stay
      * those of its centre; the mask only moves the beam where the face is drawn.
      */
@@ -454,7 +459,8 @@ public final class CoarseField {
         int normal = member.normal;
         double cosine = VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y()
             + VoxelTransport.DZ[normal] * sun.z();
-        if (sun.power() > 0 && cosine > 0 && besideShadowEdge(member)) {
+        // Under a canopy a face may be in shade like every face beside it and still have gaps in it.
+        if (sun.power() > 0 && cosine > 0 && (member.throughLeaves || besideShadowEdge(member))) {
             double px = VoxelTransport.point(member.x, VoxelTransport.DX[normal]);
             double py = VoxelTransport.point(member.y, VoxelTransport.DY[normal]);
             double pz = VoxelTransport.point(member.z, VoxelTransport.DZ[normal]);

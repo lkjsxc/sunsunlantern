@@ -90,11 +90,14 @@ float lanternProgress(float validity, inout float priorCoverage) {
 vec3 lanternSunDetail(float encoded, vec3 world, int face) {
     int word = int(round(encoded));
     if (word == 0) return vec3(0.0);
+    // A negative word was traced out of the Region (a shadow through leaves) and keeps its mask everywhere.
+    bool unbounded = word < 0;
+    word = abs(word);
     LanternDetailSun source = GiDetailSun[word >> 9];
     // The Region belongs to this endpoint's ticket, not the live view.
     vec3 delta = abs(world - source.region.xyz);
     float distance = max(delta.x, max(delta.y, delta.z));
-    float weight = source.region.w == 0.0 ? 1.0 : clamp((source.region.w - distance) * 0.5, 0.0, 1.0);
+    float weight = unbounded || source.region.w == 0.0 ? 1.0 : clamp((source.region.w - distance) * 0.5, 0.0, 1.0);
     if (weight == 0.0) return vec3(0.0);
     vec2 plane = face >= 4 ? world.yz : face >= 2 ? world.xy : world.xz;
     // Expand the center subcell toward the face edges instead of crossfading

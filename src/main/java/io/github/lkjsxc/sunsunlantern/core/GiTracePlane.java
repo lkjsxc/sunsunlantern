@@ -108,7 +108,7 @@ public final class GiTracePlane {
     /** Diagnostic face-average lookup weight; it does not scale the binary correction. */
     public float detailFade(int x, int z, boolean previous) {
         int word = detailWord(x, z, previous);
-        return word == 0 ? 0 : SunDetail.fadeMean(detailRegions[SunDetail.key(word)], x, worldY, z, 1);
+        return word == 0 ? 0 : SunDetail.fadeMean(SunDetail.region(word, detailRegions[SunDetail.key(word)]), x, worldY, z, 1);
     }
 
     public float detailMeanDifference(int x, int z, boolean previous) {
@@ -119,6 +119,7 @@ public final class GiTracePlane {
     private float detailDifference(int word, int x, int z) {
         if (word == 0) return 0;
         int key = SunDetail.key(word), slot = slot(x, z);
+        if (SunDetail.unbounded(word)) return SunDetail.area(null, x, worldY, z, 1).difference(word);
         var cached = detailAreas[key][slot];
         if (cached == null || cached.x() != x || cached.z() != z) {
             cached = new DetailArea(x, z, SunDetail.area(detailRegions[key], x, worldY, z, 1));

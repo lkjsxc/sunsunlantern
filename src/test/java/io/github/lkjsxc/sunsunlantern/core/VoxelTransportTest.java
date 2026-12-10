@@ -217,6 +217,38 @@ final class VoxelTransportTest {
         assertTrue(changes > samples / 6, "changes " + changes);
     }
 
+    @Test void shadeUnderLeavesBreaksInThirdsOutOfTheCamerasCube() {
+        // Ground at y = 0 and two layers of leaves at y 4..5 over x, z 2..13.
+        Scene canopy = new Scene() {
+            public int cell(int x, int y, int z) {
+                if (y == 0) return VoxelTransport.DIFFUSE | 0xffffff;
+                boolean under = x >= 2 && x < 14 && z >= 2 && z < 14;
+                return under && (y == 4 || y == 5) ? VoxelTransport.LEAVES : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return y > (x >= 2 && x < 14 && z >= 2 && z < 14 ? 5 : 0); }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        var bounds = new Domain(-8, -1, -8, 32);
+        for (Quality quality : Quality.values()) {
+            var field = new DiffuseField(canopy, bounds, detailBeam(0.4), quality);
+            // The camera is far off: every face is out of its cube.
+            field.sunDetail(200, 0, 200, 0);
+            short[] image = finishImage(field, bounds, false);
+            int broken = 0, open = 0;
+            for (int x = 4; x < 12; x++) for (int z = 4; z < 12; z++) {
+                int word = detailWord(image, bounds, x, 0, z, 1);
+                if (word != 0) {
+                    assertTrue(SunDetail.unbounded(word), "a mask out of the cube is not faded by it");
+                    broken++;
+                }
+            }
+            for (int x = -6; x < 0; x++) for (int z = -6; z < 0; z++) open += detailWord(image, bounds, x, 0, z, 1) != 0 ? 1 : 0;
+            // The shade on the ground falls in patches a third of a face across, not in whole-block squares.
+            assertTrue(broken > 16, quality + ": broken " + broken);
+            assertEquals(0, open, "open ground far from leaves needs no mask");
+        }
+    }
+
     private static final Domain DETAIL_DOMAIN = new Domain(-2, -1, -2, 6);
 
     private static Scene roof(int blocker, int top, int receiver) {
