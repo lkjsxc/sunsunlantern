@@ -181,6 +181,7 @@ public final class GiTracePlane {
     private static float matches(short candidate, short owner) {
         float c = Float.float16ToFloat(candidate), o = Float.float16ToFloat(owner);
         if (c < 1 || (c >= 3) != (o >= 3)) return 0;
+        if (c >= 5 || o >= 5) return 0;
         if (o >= 3) return 1;
         float t = Math.clamp((Math.abs(c - o) - 1 / 12f) / (0.25f - 1 / 12f), 0f, 1f);
         return 1 - t * t * (3 - 2 * t);

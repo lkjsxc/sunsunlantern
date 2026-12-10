@@ -119,9 +119,11 @@ vec3 lanternSunDetail(float encoded, vec3 world, int face) {
 // wall and over 60 beside a corner, so one wall reports 12/24 next to 31/60: asking for equal classes
 // left those rows as separate squares. Shaded faces share fully up to two rays in 24 apart and not at
 // all from a quarter of the sky, where a roof edge really begins, as the far tiles do. A face in the
-// beam and a face in shade never share: the shadow edge stays sharp.
+// beam and a face in shade never share: the shadow edge stays sharp. A face the beam reached through
+// coloured glass (5 and up) holds a beam of its own colour and shares with none.
 float lanternGiMatches(float candidate, float owner, bool matchBeamOnly) {
     if (candidate < 1.0 || (candidate >= 3.0) != (owner >= 3.0)) return 0.0;
+    if (candidate >= 5.0 || owner >= 5.0) return 0.0;
     return matchBeamOnly ? 1.0 : 1.0 - smoothstep(1.0 / 12.0, 0.25, abs(candidate - owner));
 }
 
@@ -362,7 +364,7 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
             + lanternGlow(texelFetch(LanternRadiance, texel + ivec2(4, 0), 0).rgb, giToLinear(albedo));
         return giToDisplay(component);
     }
-    if (GiOptions.y == 5) return vec3(incident.a - (incident.a >= 3.0 ? 3.0 : 1.0));
+    if (GiOptions.y == 5) return vec3(incident.a - (incident.a >= 5.0 ? 5.0 : incident.a >= 3.0 ? 3.0 : 1.0));
 
     coverage = lanternDomainCollar(world, size);
     // The existing camera taper is unchanged. Ordinary snapped movement retires

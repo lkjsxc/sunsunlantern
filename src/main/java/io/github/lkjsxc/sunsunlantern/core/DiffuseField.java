@@ -141,6 +141,8 @@ public final class DiffuseField {
         byte emission;
         short sunDetail;
         boolean topologyChanged, sunlit;
+        // The beam reached the face through coloured glass: see the radiance alpha in writeTexels.
+        boolean colouredSun;
 
         FaceState(Quality quality) {
             light = new float[3 * (quality.sweeps + 1)];
@@ -708,10 +710,11 @@ public final class DiffuseField {
             // links change. The links still drive every affected Jacobi gather.
             short word = Float.floatToFloat16(SunDetail.word(detailMask, detailKey, detailUnbounded));
             if (changed || changedMaterial || previousSkyClass != current.skyClass || current.sunlit != ray.primary.sunlit()
-                || current.emission != emission || current.sunDetail != word) changedOutput(face);
+                || current.colouredSun != ray.primary.colouredSun() || current.emission != emission || current.sunDetail != word) changedOutput(face);
             current.sunDetail = word;
             if (word != 0) mixedSunFaces++;
             current.sunlit = ray.primary.sunlit();
+            current.colouredSun = ray.primary.colouredSun();
             current.emission = emission;
             current.primaryVersion = epoch;
             current.computedLevel = 0;
@@ -972,9 +975,10 @@ public final class DiffuseField {
             int light = side ? 0 : Byte.toUnsignedInt(state.emission);
             pendingTexels[to + 16 + c] = Float.floatToFloat16(((light & 15) / 15.0f) * VoxelTransport.emitterTint(light >> 4, c));
         }
-        // Combined radiance alpha: zero for absent faces, [1, 2] for shaded
-        // faces and [3, 4] for beam-lit faces. Its coarse visibility is the filter match key.
-        pendingTexels[to + 3] = Float.floatToFloat16((state.sunlit ? 3 : 1) + state.skyClass);
+        // Combined radiance alpha: zero for absent faces, [1, 2] for shaded faces, [3, 4] for beam-lit
+        // faces and [5, 6] for faces the beam reached through coloured glass. Its coarse visibility is the
+        // filter match key: a beam the glass coloured is not the beam on the faces around it.
+        pendingTexels[to + 3] = Float.floatToFloat16((state.sunlit ? state.colouredSun ? 5 : 3 : 1) + state.skyClass);
         pendingTexels[to + 7] = Float.floatToFloat16(1);
         pendingTexels[to + 11] = state.sunDetail;
         // The emitted RGB is unchanged. Its spare alpha certifies a dry full-footprint inset top.
