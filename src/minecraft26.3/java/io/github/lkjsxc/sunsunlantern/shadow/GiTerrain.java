@@ -757,6 +757,7 @@ public final class GiTerrain extends RenderPipeline {
                 && priorTicket.domain().equals(ticket.domain());
             var detailRegion = new SunDetail.Region(camera.getX(), camera.getY(), camera.getZ(), preset == Quality.FAST ? 8 : 12);
             workerDetailKey = history.sunKey(lighting, detailRegion, PUBLICATION, retireDetail);
+            history.issue(lighting);
             history.begin(ticket, workerPasses != PublicationPasses.COLD, solar);
             complete = false;
             revokeMeter();

@@ -24,6 +24,9 @@ public final class GiDisplayHistory {
     private final BitSet fading = new BitSet(), held = new BitSet(), batch = new BitSet();
     private final byte[] progress;
     private final GiPublication.Source[] previousSources;
+    // The Sun whose strength each slot's target light is stored at, and the Sun of the ticket being packed.
+    private final Sun[] storedSuns;
+    private Sun issued;
     private GiPublication.Ticket warm;
     // A long release is at least one ordinary fade after the preceding release and lasts
     // at most 3.24 ordinary fades. Four releases therefore cover every possible overlap.
@@ -77,6 +80,7 @@ public final class GiDisplayHistory {
         tags = new short[slots];
         progress = new byte[slots];
         previousSources = new GiPublication.Source[slots];
+        storedSuns = new Sun[slots];
         previous = new short[slots * FACES * 4];
         target = new short[previous.length];
         previousVisibility = new short[slots * FACES];
@@ -278,6 +282,30 @@ public final class GiDisplayHistory {
         begin(ticket, stageFinal, false);
     }
 
+    /**
+     * The Sun the next ticket is solved for. A face's light is stored at its ticket's strength, so when a
+     * ticket brings another strength without a Sun release (a jump in time, a change of weather), what a
+     * face showed before is taken to the new strength as it is retargeted: the fade then moves shadows
+     * only, and the brightness follows the frame's own Sun as everywhere else.
+     */
+    public void issue(Sun sun) { issued = sun; }
+
+    private static boolean sameStrength(Sun a, Sun b) {
+        return a.power() == b.power() && a.red() == b.red() && a.green() == b.green() && a.blue() == b.blue()
+            && a.skyPower() == b.skyPower() && a.skyRed() == b.skyRed() && a.skyGreen() == b.skyGreen()
+            && a.skyBlue() == b.skyBlue();
+    }
+
+    /** What takes light shown under {@code old} to the strength the new words are stored at; the shader's
+     * own ratio for a Sun release. */
+    private static float restrength(short[] data, int input, int c, Sun old) {
+        float beam = old.power() * (c == 0 ? old.red() : c == 1 ? old.green() : old.blue());
+        float sky = old.skyPower() * (c == 0 ? old.skyRed() : c == 1 ? old.skyGreen() : old.skyBlue());
+        float before = beam * Float.float16ToFloat(data[input + 4 + c]) + sky * Float.float16ToFloat(data[input + 8 + c])
+            + Float.float16ToFloat(data[input + 12 + c]);
+        return Math.clamp(Float.float16ToFloat(data[input + c]) / Math.max(before, 0.00002f), 0f, 64f);
+    }
+
     public void begin(GiPublication.Ticket ticket, boolean stageFinal, boolean onlySunStep) {
         if (!ticket.domain().equals(collarDomain)) domain(ticket.domain(), false);
         collar.pending(ticket.domain());
@@ -401,7 +429,10 @@ public final class GiDisplayHistory {
                     held.set(slot);
                     batch.set(slot);
                 }
-            } else confirm(slot, synchronize);
+            } else {
+                confirm(slot, synchronize);
+                storedSuns[slot] = issued;
+            }
             boolean hasDetail = false;
             for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
                 int pos = out.position();
@@ -447,6 +478,10 @@ public final class GiDisplayHistory {
             oldest = oldTarget;
         }
         boolean transition = false;
+        // A Sun release leaves the old light at its own strength: the shader takes it across.
+        Sun old = useSun || issued == null || storedSuns[slot] == null || sameStrength(storedSuns[slot], issued)
+            ? null : storedSuns[slot];
+        storedSuns[slot] = issued;
         for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
             boolean known = state == 255 && target[base + 3] != 0;
             // A revoked cell's previous display is certified black. A hole used coarse geometry.
@@ -457,6 +492,7 @@ public final class GiDisplayHistory {
                 if (known && coverage > 0) {
                     start = (Float.float16ToFloat(previous[base+c]) * oldCoverage * (1-w)
                         + Float.float16ToFloat(target[base+c]) * w) / coverage;
+                    if (old != null && data[input + 3] != 0) start *= restrength(data, input, c, old);
                 }
                 previous[base+c] = Float.floatToFloat16(start);
                 if (data[input+3] != 0 && previous[base+c] != data[input+c]) transition = true;

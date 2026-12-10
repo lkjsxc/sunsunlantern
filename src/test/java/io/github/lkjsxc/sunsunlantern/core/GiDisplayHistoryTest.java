@@ -64,6 +64,47 @@ final class GiDisplayHistoryTest {
         assertEquals(current, value(20)*value(23), .001f);
     }
 
+    /** One face lit by the beam alone, its light for a beam of strength one and at the given strength. */
+    private void publishBeam(float unit, float strength) {
+        short[] values = new short[SIZE * 6 * DiffuseField.LAYERS * 4];
+        for (int x = 0; x < SIZE; x++) {
+            int face = x * 6 * DiffuseField.LAYERS * 4;
+            for (int c = 0; c < 3; c++) {
+                values[face + c] = Float.floatToFloat16(unit * strength);
+                values[face + 4 + c] = Float.floatToFloat16(unit);
+            }
+            values[face + 3] = Float.floatToFloat16(1);
+        }
+        var band = new DiffuseField.Band(0, 0, 1, values);
+        publications.publish(publications.solve(true), 0, 0, 1, time, band::lit, (offset, x, y, width) -> {
+            packed = ShortBuffer.allocate(width * 6 * GiDisplayHistory.LAYERS * 4);
+            history.pack(band, offset, y * SIZE + x, width, publications, packed);
+            packed.flip();
+        });
+    }
+
+    @Test void aJumpInTimeFadesShadowsAtTheNewSunsStrength() {
+        var day = new VoxelTransport.Sun(0, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1);
+        var night = new VoxelTransport.Sun(0, 1, 0, .05f, 1, 1, 1, 0, 1, 1, 1);
+        history.issue(day);
+        publishBeam(1, 1);
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        assertFalse(history.fading(0));
+        // Night falls at once and the face is now half in shade: it showed full daylight, which at the
+        // Moon's strength is .05, and fades from there to .025; it never shows the day's 1 again.
+        history.issue(night);
+        publishBeam(.5f, .05f);
+        assertTrue(history.fading(0));
+        assertEquals(.025f, value(0), .0001f);
+        assertEquals(.05f, value(20), .0005f);
+        assertEquals(1, value(23));
+        // Interrupted half way by an edit under the same Moon: nothing is rescaled twice.
+        for (int i = 0; i < 9; i++) frame(100_000_000);
+        float w = weight(), shown = value(20) * (1 - w) + value(0) * w;
+        publishBeam(.25f, .05f);
+        assertEquals(shown, value(20), .0005f);
+    }
+
     @Test void revocationDropsBothOldEndpointsAndSettledUpdatesDoNotRestart() {
         publish(8);
         for (int i = 0; i < 14; i++) frame(200_000_000);

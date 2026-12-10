@@ -60,11 +60,12 @@ vec3 lanternSourceRatio(ivec2 texel, vec3 stored, vec3 beam, vec3 sky) {
 }
 
 // The release a face fading between two Suns belongs to; four for one solved and not yet released; or -1.
+// A face on the ordinary fade has its old light at the new strength already (GiDisplayHistory.retarget).
 int lanternSunGroup(float validity, float tag) {
     if (round(validity * 255.0) != 2.0) return -1;
-    if (tag >= 0.0 && tag <= 1.0) return 4;
+    if (tag >= 0.0 && tag <= 1.0) return -1;
     for (int g = 0; g < 4; g++) if (GiSunTags[g] == tag) return g;
-    return -1;
+    return 4;
 }
 
 // The light a face showed for the Sun before was stored at that Sun's strength. This takes it to the
