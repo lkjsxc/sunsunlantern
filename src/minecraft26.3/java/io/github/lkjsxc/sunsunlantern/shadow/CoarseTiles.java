@@ -248,9 +248,9 @@ final class CoarseTiles {
         // The fade in which the first table replaced the mesh's own light, on the directory's clock.
         int appearStart, appearMs;
         int stagedRow = -1, stagedRows, stagedFaces, stagedMask;
-        // Around the camera: the rows of the table shown before this one, kept for the next. The tiles there hold
-        // two tables through every release of the near field; found anew at each step of the Sun in a texture
-        // that far tables had filled, a run of rows that long cost the farthest tiles theirs.
+        // Around the camera: the rows of the table shown before the one faded from, kept for the next. A fade
+        // there lasts past the next step of the Sun, so a tile holds three tables; a run of rows for the third,
+        // found anew at each step in a texture that far tables had filled, cost the farthest tiles theirs.
         int spareRow = -1, spareRows;
         long stagedGeneration;
 
@@ -572,7 +572,9 @@ final class CoarseTiles {
         // A fade gives up the table it is fading from, the farthest first, before any tile gives up the one it shows.
         for (int i = order.size() - 1; row < 0 && i >= 0; i--) {
             Tile far = tiles.get(order.get(i));
-            if (far == null || far.priorRow < 0) continue;
+            // The fades around the camera run with the near field's, past the next step of the Sun: their rows
+            // come back to the tile as its third table, and ending them early cost a far tile its table each step.
+            if (far == null || far.priorRow < 0 || leads(far.key)) continue;
             store.directory.free(far.priorRow, far.priorRows);
             store.directory.clearPrior(level, far.key.x, far.key.y, far.key.z);
             far.priorRow = -1;
