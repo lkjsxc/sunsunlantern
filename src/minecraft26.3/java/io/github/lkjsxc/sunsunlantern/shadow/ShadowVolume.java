@@ -597,13 +597,15 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
     }
 
     /** See-through full blocks that hold back part of the Sun, as leaves do. Plain glass stays clear and
-     * tinted glass stops it. No colour: the share passed is the same for every wavelength. */
+     * tinted glass stops it. Stained glass also colours what it passes by its dye; the others do not. */
     private static int partialMaterial(BlockState state) {
         if (state.is(Blocks.TINTED_GLASS)) return VoxelTransport.BLOCKER;
         if (state.is(Blocks.ICE) || state.is(Blocks.FROSTED_ICE)) return VoxelTransport.ICE;
         if (state.is(Blocks.HONEY_BLOCK)) return VoxelTransport.HONEY;
         if (state.is(Blocks.SLIME_BLOCK)) return VoxelTransport.SLIME;
-        if (state.getBlock() instanceof StainedGlassBlock) return VoxelTransport.STAINED_GLASS;
+        if (state.getBlock() instanceof StainedGlassBlock glass) {
+            return VoxelTransport.stainedGlass(glass.getColor().getTextureDiffuseColor());
+        }
         return VoxelTransport.AIR;
     }
 

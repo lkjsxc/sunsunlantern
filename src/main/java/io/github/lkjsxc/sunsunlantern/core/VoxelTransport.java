@@ -78,14 +78,44 @@ public final class VoxelTransport {
      * light through. Everything else treats it as BLOCKER. The other {@link #partial} blocks work alike. */
     public static final int LEAVES = 4;
     /** See-through full blocks the Sun partly passes, each by its own share, as leaves do and without
-     * colour: ice, honey, slime and stained glass. */
+     * colour: ice, honey, slime and stained glass of no known colour. */
     public static final int ICE = 5, HONEY = 6, SLIME = 7, STAINED_GLASS = 8;
+    /** From here up to {@link #GLASS_END}: stained glass of one colour, see {@link #stainedGlass}. */
+    private static final int COLOURED_GLASS = 9;
+    private static final int MAX_GLASS_COLOURS = 16;
+    static final int GLASS_END = COLOURED_GLASS + MAX_GLASS_COLOURS;
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Integer> GLASS_IDS = new java.util.concurrent.ConcurrentHashMap<>();
+    // Per colour, the share of each of red, green and blue a ray that gets through keeps.
+    private static final float[] GLASS_COLOURS = new float[3 * MAX_GLASS_COLOURS];
+    private static int glassCount;
     /** The share of rays that pass one block of leaves. */
     static final double LEAF_PASS = 0.55;
 
+    /**
+     * Stained glass of the given colour (0xRRGGBB): it passes the same share of rays as {@link #STAINED_GLASS},
+     * and a ray that gets through keeps of each channel the colour's own share of it, so the Sun behind red
+     * glass is red. The same colour gives the same material for as long as the game runs; past sixteen
+     * colours the glass is {@link #STAINED_GLASS}, without colour.
+     */
+    public static int stainedGlass(int rgb) {
+        Integer id = GLASS_IDS.computeIfAbsent(rgb & 0xFFFFFF, key -> {
+            synchronized (GLASS_COLOURS) {
+                if (glassCount >= MAX_GLASS_COLOURS) return -1;
+                for (int c = 0; c < 3; c++) GLASS_COLOURS[3 * glassCount + c] = ((key >>> (16 - 8 * c)) & 255) / 255f;
+                return glassCount++;
+            }
+        });
+        return id < 0 ? STAINED_GLASS : COLOURED_GLASS + id;
+    }
+
+    /** The share of one channel (0 red, 1 green, 2 blue) a ray keeps through one block of the material. */
+    static float transmittance(int material, int channel) {
+        return material >= COLOURED_GLASS && material < GLASS_END ? GLASS_COLOURS[3 * (material - COLOURED_GLASS) + channel] : 1;
+    }
+
     /** A block a ray may pass, by {@link #passRate}. */
     public static boolean partial(int material) {
-        return material >= LEAVES && material <= STAINED_GLASS;
+        return material >= LEAVES && material < GLASS_END;
     }
 
     /** The share of rays that pass one block of a {@link #partial} material. */
@@ -95,8 +125,7 @@ public final class VoxelTransport {
             case ICE -> 0.75;
             case HONEY -> 0.4;
             case SLIME -> 0.6;
-            case STAINED_GLASS -> 0.6;
-            default -> 0;
+            default -> material >= STAINED_GLASS && material < GLASS_END ? 0.6 : 0;
         };
     }
     public static final int DIFFUSE = 1 << 24;
@@ -253,6 +282,8 @@ public final class VoxelTransport {
         boolean fullCubeHit;
         /** The last ray met leaves or another {@link #partial} block, whether it got through them or not. */
         boolean crossedPartial;
+        /** Of each of red, green and blue, the share the last ray kept through the coloured glass it passed. */
+        float keptRed = 1, keptGreen = 1, keptBlue = 1;
         /** Blocks to a side of one of the scene's cells: the path through a merged cell of leaves is longer. */
         double cellBlocks = 1;
         SectionDependencies.Recorder dependencies;
@@ -298,6 +329,7 @@ public final class VoxelTransport {
             casts++;
             fullCubeHit = false;
             crossedPartial = false;
+            keptRed = keptGreen = keptBlue = 1;
             int cx = (int) Math.floor(ox), cy = (int) Math.floor(oy), cz = (int) Math.floor(oz);
             int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1, sz = dz < 0 ? -1 : 1;
             double tx = dx == 0 ? Double.POSITIVE_INFINITY : (cx + (sx > 0 ? 1 : 0) - ox) / dx;
@@ -352,8 +384,17 @@ public final class VoxelTransport {
                 if (partial(material)) {
                     crossedPartial = true;
                     double exit = Math.min(tx, Math.min(ty, tz));
-                    if (passes(material, cx, cy, cz, ox + dx * t, oy + dy * t, oz + dz * t,
-                        (Math.min(exit, end) - t) * cellBlocks)) continue;
+                    double blocks = (Math.min(exit, end) - t) * cellBlocks;
+                    if (passes(material, cx, cy, cz, ox + dx * t, oy + dy * t, oz + dz * t, blocks)) {
+                        if (material >= COLOURED_GLASS) {
+                            // Kept per block of glass, as the share of rays passed is.
+                            double path = Math.max(blocks, 0);
+                            keptRed *= (float) Math.pow(transmittance(material, 0), path);
+                            keptGreen *= (float) Math.pow(transmittance(material, 1), path);
+                            keptBlue *= (float) Math.pow(transmittance(material, 2), path);
+                        }
+                        continue;
+                    }
                     x = cx;
                     y = cy;
                     z = cz;
@@ -441,7 +482,10 @@ public final class VoxelTransport {
                 && ray.castSun(scene, sun, px, py, pz, sunReach, cellBlocks) == SKY;
             float solar = sunlit ? (float) cosine * sun.power : 0;
             float sky = sun.skyPower * skyVisibility;
-            solarRed = solar * sun.red; solarGreen = solar * sun.green; solarBlue = solar * sun.blue;
+            // Through stained glass the beam keeps its colour: the whole face takes what its centre's ray kept.
+            solarRed = solar * sun.red * (sunlit ? ray.keptRed : 1);
+            solarGreen = solar * sun.green * (sunlit ? ray.keptGreen : 1);
+            solarBlue = solar * sun.blue * (sunlit ? ray.keptBlue : 1);
             skyRed = sky * sun.skyRed; skyGreen = sky * sun.skyGreen; skyBlue = sky * sun.skyBlue;
             red = solarRed + skyRed;
             green = solarGreen + skyGreen;

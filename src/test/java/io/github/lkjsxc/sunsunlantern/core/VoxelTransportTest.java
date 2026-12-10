@@ -250,6 +250,59 @@ final class VoxelTransportTest {
         assertEquals(VoxelTransport.passRate(VoxelTransport.SLIME), VoxelTransport.passRate(VoxelTransport.STAINED_GLASS));
     }
 
+    @Test void stainedGlassColoursTheSunItPasses() {
+        int red = VoxelTransport.stainedGlass(0xB02E26);
+        assertEquals(red, VoxelTransport.stainedGlass(0xB02E26), "one colour, one material");
+        assertTrue(VoxelTransport.partial(red));
+        assertEquals(VoxelTransport.passRate(VoxelTransport.STAINED_GLASS), VoxelTransport.passRate(red));
+        var sun = new Sun(0, 1, 0, 1);
+        double[] ratio = new double[3];
+        // No glass, one layer, then two: the floor's beam keeps less green, and less again, for its red.
+        for (int layers = 0; layers <= 2; layers++) {
+            int top = layers;
+            Scene roof = new Scene() {
+                public int cell(int x, int y, int z) {
+                    if (y == 0) return VoxelTransport.DIFFUSE | 0xffffff;
+                    return y >= 4 && y < 4 + top ? red : VoxelTransport.AIR;
+                }
+                public boolean openSky(int x, int y, int z) { return y > 0; }
+                public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+            };
+            var ray = new VoxelTransport.Ray();
+            float[] sources = new float[6];
+            double r = 0, g = 0;
+            int lit = 0;
+            for (int x = 0; x < 30; x++) for (int z = 0; z < 30; z++) {
+                ray.primary.begin(roof, sun, ray, x + 0.5, 1.0001, z + 0.5, 1, 0, List.of());
+                ray.primary.writeSources(sources, 0);
+                if (!ray.primary.sunlit()) continue;
+                lit++;
+                r += sources[0];
+                g += sources[1];
+                assertTrue(sources[0] >= sources[1] && sources[0] >= sources[2], "red stays the strongest");
+            }
+            assertTrue(lit > 0);
+            ratio[layers] = g / r;
+        }
+        double clear = ratio[0], once = ratio[1], twice = ratio[2];
+        assertEquals(clear * (0x2E / (double) 0xB0), once, 1e-4);
+        assertEquals(once * (0x2E / (double) 0xB0), twice, 1e-4);
+
+        // Glass of no known colour and the other partial blocks pass the Sun as it is.
+        Scene plain = new Scene() {
+            public int cell(int x, int y, int z) { return y == 4 ? VoxelTransport.STAINED_GLASS : VoxelTransport.AIR; }
+            public boolean openSky(int x, int y, int z) { return y > 0; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        var ray = new VoxelTransport.Ray();
+        for (int x = 0; x < 10; x++) {
+            if (ray.castSun(plain, sun, x + 0.5, 1.0001, 0.5, 56, 1) != VoxelTransport.SKY) continue;
+            assertEquals(1, ray.keptRed);
+            assertEquals(1, ray.keptGreen);
+            assertEquals(1, ray.keptBlue);
+        }
+    }
+
     @Test void shadeUnderLeavesBreaksInThirdsOutOfTheCamerasCube() {
         // Ground at y = 0 and two layers of leaves at y 4..5 over x, z 2..13.
         Scene canopy = new Scene() {
