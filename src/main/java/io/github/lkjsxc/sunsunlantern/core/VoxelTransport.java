@@ -51,20 +51,37 @@ public final class VoxelTransport {
     /** Whether light can enter the cell: air, or a shaped block, which fills only part of it. */
     public static boolean open(int material) { return material == AIR || shaped(material); }
 
+    /** A rod (a box under this width on two axes: a fence post, a chain, an iron bar) is this wide to the Sun's
+     * ray on those axes, within its cell. The thirds of a face ask one ray each, a third of a block apart, and
+     * a narrower rod fell between them: its shadow was a few squares with lit ground between. */
+    static final double ROD_WIDTH = 1 / 3.0 + 1e-3;
+
     /**
      * Whether a ray is stopped inside a shaped cell between {@code from} and {@code to} along it. A box
      * the ray starts inside is passed over: a face whose centre a post covers is lit as the rest of it is.
+     *
+     * @param rod the least width of a rod on its two narrow axes (see {@link #ROD_WIDTH}), or zero
      */
     static boolean hitsShape(int material, int cx, int cy, int cz, double ox, double oy, double oz,
-                             double dx, double dy, double dz, double from, double to) {
+                             double dx, double dy, double dz, double from, double to, double rod) {
         float[] boxes = SHAPES[(material & ~CAST_ONLY) - SHAPE_BASE];
         double[] o = {ox - cx, oy - cy, oz - cz}, d = {dx, dy, dz};
         for (int b = 0; b < boxes.length; b += 6) {
             double near = from, far = to;
             boolean inside = from <= 0;
+            boolean widen = false;
+            if (rod > 0) {
+                int narrow = 0;
+                for (int a = 0; a < 3; a++) if (boxes[b + 3 + a] - boxes[b + a] < rod) narrow++;
+                widen = narrow >= 2;
+            }
             for (int a = 0; a < 3 && near <= far; a++) {
                 double lo = boxes[b + a], hi = boxes[b + 3 + a];
                 if (o[a] < lo || o[a] > hi) inside = false;
+                if (widen && hi - lo < rod) {
+                    double middle = Math.clamp((lo + hi) / 2, rod / 2, 1 - rod / 2);
+                    lo = middle - rod / 2; hi = middle + rod / 2;
+                }
                 if (d[a] == 0) { if (o[a] < lo || o[a] > hi) near = Double.POSITIVE_INFINITY; continue; }
                 double t0 = (lo - o[a]) / d[a], t1 = (hi - o[a]) / d[a];
                 near = Math.max(near, Math.min(t0, t1)); far = Math.min(far, Math.max(t0, t1));
@@ -305,6 +322,8 @@ public final class VoxelTransport {
         private double skyAt;
         // The last Sun ray passed every captured cell: the far terrain alone decided.
         private boolean pastCells;
+        // While the Sun's ray is cast among whole blocks: ROD_WIDTH. Other rays take a rod as it is.
+        private double rod;
 
         boolean sunPastCells() { return pastCells; }
         double sunSkyAt() { return skyAt; }
@@ -317,7 +336,13 @@ public final class VoxelTransport {
          * @param cellBlocks blocks to a side of one of the scene's cells
          */
         int castSun(Scene scene, Sun sun, double ox, double oy, double oz, double end, double cellBlocks) {
-            int hit = cast(scene, ox, oy, oz, sun.x, sun.y, sun.z, end, true);
+            rod = cellBlocks == 1 ? ROD_WIDTH : 0;
+            int hit;
+            try {
+                hit = cast(scene, ox, oy, oz, sun.x, sun.y, sun.z, end, true);
+            } finally {
+                rod = 0;
+            }
             pastCells = hit == SKY;
             if (hit != SKY || sun.far == null) return hit;
             if (sun.far.lit((ox + sun.x * skyAt) * cellBlocks, (oy + sun.y * skyAt) * cellBlocks,
@@ -351,7 +376,7 @@ public final class VoxelTransport {
             double ix = 1 / Math.abs(dx), iy = 1 / Math.abs(dy), iz = 1 / Math.abs(dz);
             int material = cell(scene, cx, cy, cz);
             if (shaped(material)) {
-                if (hitsShape(material, cx, cy, cz, ox, oy, oz, dx, dy, dz, 0, Math.min(end, Math.min(tx, Math.min(ty, tz))))) {
+                if (hitsShape(material, cx, cy, cz, ox, oy, oz, dx, dy, dz, 0, Math.min(end, Math.min(tx, Math.min(ty, tz))), rod)) {
                     fullCubeHit = true;
                     return OCCLUDED;
                 }
@@ -385,7 +410,7 @@ public final class VoxelTransport {
                 if (material == AIR) continue;
                 if (shaped(material)) {
                     double exit = Math.min(tx, Math.min(ty, tz));
-                    if (!hitsShape(material, cx, cy, cz, ox, oy, oz, dx, dy, dz, t, Math.min(exit, end))) continue;
+                    if (!hitsShape(material, cx, cy, cz, ox, oy, oz, dx, dy, dz, t, Math.min(exit, end), rod)) continue;
                     x = cx;
                     y = cy;
                     z = cz;
