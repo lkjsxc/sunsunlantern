@@ -168,7 +168,8 @@ public final class CoarseTerrain {
         if (tileShown == null || RELEASES.containsKey(admitted.generation())) tileShown = admitted;
         long now = System.nanoTime();
         try {
-            int tables = CoarseTiles.Store.tableRows(Math.max(captured.sectionWidth(), captured.sectionDepth()))
+            int tables = CoarseTiles.Store.tableRows(Math.max(captured.sectionWidth(), captured.sectionDepth()),
+                    captured.residentWidth())
                 + (levelCaptured == null ? 0
                     : levelRows(Math.max(levelCaptured.sectionWidth(), levelCaptured.sectionDepth())));
             STORE.resources(TABLE_ROWS > 0 ? TABLE_ROWS / 64 * 64 : tables);

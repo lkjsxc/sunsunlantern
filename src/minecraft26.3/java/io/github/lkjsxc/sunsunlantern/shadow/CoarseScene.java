@@ -719,6 +719,8 @@ final class CoarseScene {
         int sectionWidth() { return sectionBounds.receiverWidth(); }
         int sectionHeight() { return sectionBounds.height; }
         int sectionDepth() { return sectionBounds.receiverDepth(); }
+        /** Sections along x or z of the game's own chunks, not those read from Distant Horizons. */
+        int residentWidth() { return sectionBounds.width - 2 * sectionBounds.archiveMargin; }
         int receiverSections() { return receivers; }
         /** With sections read from Distant Horizons, the blocks from the camera its terrain finds tiles for; else zero. */
         int archiveReach() { return sectionBounds.archiveMargin > 0 ? sectionBounds.reach() : 0; }

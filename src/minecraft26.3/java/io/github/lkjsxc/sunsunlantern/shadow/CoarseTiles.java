@@ -294,10 +294,20 @@ final class CoarseTiles {
         }
         void begin(double clock) { if (Double.isNaN(clockBase)) clockBase = clock; }
 
-        /** Rows for the tables of a domain this many sections wide. Tables are at most half full and
-         * round up to a power of two: about 850 faces a chunk column in the measured world fill three
-         * slots each. */
-        static int tableRows(int span) { return Math.clamp(Math.ceilDiv(6 * span * span, 64) * 64, 1024, 4032); }
+        /**
+         * Rows for the tables of a domain {@code span} sections wide whose middle {@code resident} sections are
+         * the game's own chunks. Tables are at most half full and round up to a power of two. A column of the
+         * game's chunks holds its caves and filled about 3.6 rows in the measured world, a column read from
+         * Distant Horizons, which keeps the surface, under one; a fade holds two tables, and the tiles around
+         * the camera three. Sized for the Distant Horizons columns alone, a render distance of 16 chunks needed
+         * 6400 rows at rest of the 6208 the texture had, and the far tiles lost their tables a thousand times
+         * in ten minutes.
+         */
+        static int tableRows(int span, int resident) {
+            resident = Math.clamp(resident, 0, span);
+            int chunks = Math.ceilDiv(9 * resident * resident, 2) + span * span - resident * resident + 1024;
+            return Math.max(Math.clamp(Math.ceilDiv(6 * span * span, 64) * 64, 1024, 4032), Math.ceilDiv(chunks, 64) * 64);
+        }
 
         /** @param tables rows wanted for every set's tables, the directory not included */
         void resources(int tables) {
@@ -636,8 +646,8 @@ final class CoarseTiles {
         tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
         tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation;
         settle(tile, job);
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} phaseNs={}",
-            now, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} level={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} phaseNs={}",
+            now, level, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
             uploading.done.field().faceCount(), tile.fieldBytes, store.directory.usedRows(), job.generation, uploadNs, uploadPeakNs,
             job.detail, java.util.Arrays.toString(uploading.done.phaseNs()));
         uploading = null;
