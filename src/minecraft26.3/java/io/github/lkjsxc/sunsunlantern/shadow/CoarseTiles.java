@@ -682,10 +682,10 @@ final class CoarseTiles {
         tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
         tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation;
         settle(tile, job, atlas);
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} level={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} celestial={} light={} phaseNs={}",
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} level={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} celestial={} light={} dark={} dim={} phaseNs={}",
             now, level, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
             uploading.done.field().faceCount(), tile.fieldBytes, store.directory.usedRows(), job.generation, uploadNs, uploadPeakNs,
-            job.detail, atlas.celestialPeak(), atlas.lightPeak(), java.util.Arrays.toString(uploading.done.phaseNs()));
+            job.detail, atlas.celestialPeak(), atlas.lightPeak(), atlas.darkFaces(), atlas.dimFaces(), java.util.Arrays.toString(uploading.done.phaseNs()));
         uploading = null;
         trimFields();
     }

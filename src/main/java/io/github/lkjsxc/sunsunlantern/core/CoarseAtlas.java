@@ -42,15 +42,16 @@ public final class CoarseAtlas {
     private final short[][] light;
     private final int mask, faces, probes;
     private final float celestialPeak, lightPeak;
+    private final int darkFaces, dimFaces;
 
     public CoarseAtlas(List<Face> entries) { this(finish(new Builder(entries))); }
     private CoarseAtlas(CoarseAtlas source) {
         keys = source.keys; light = source.light; mask = source.mask;
-        faces = source.faces; probes = source.probes; celestialPeak = source.celestialPeak; lightPeak = source.lightPeak;
+        faces = source.faces; probes = source.probes; celestialPeak = source.celestialPeak; lightPeak = source.lightPeak; darkFaces = source.darkFaces; dimFaces = source.dimFaces;
     }
     private CoarseAtlas(Builder source) {
         keys = source.keys; light = source.light; mask = source.capacity - 1;
-        faces = source.faces; probes = source.maximum; celestialPeak = source.celestialPeak; lightPeak = source.lightPeak;
+        faces = source.faces; probes = source.maximum; celestialPeak = source.celestialPeak; lightPeak = source.lightPeak; darkFaces = source.darkFaces; dimFaces = source.dimFaces;
     }
     private static CoarseAtlas finish(Builder builder) {
         while (!builder.complete()) builder.advance(Long.MAX_VALUE);
@@ -66,6 +67,7 @@ public final class CoarseAtlas {
         private short[][] light;
         private int capacity, row, maximum;
         private float celestialPeak, lightPeak;
+        private int darkFaces, dimFaces;
         private Iterator<Face> iterator;
         private CoarseAtlas result;
         public Builder(List<Face> entries) { this(entries.size(), entries::iterator); }
@@ -141,7 +143,7 @@ public final class CoarseAtlas {
                 primary.b() + first.b() + higher.b()};
         }
         private void reset(int capacity) {
-            this.capacity = capacity; row = maximum = 0; celestialPeak = lightPeak = 0;
+            this.capacity = capacity; row = maximum = 0; celestialPeak = lightPeak = 0; darkFaces = dimFaces = 0;
             keys = new int[capacity / WIDTH][]; light = new short[capacity / WIDTH][];
             iterator = source.get();
         }
@@ -177,9 +179,11 @@ public final class CoarseAtlas {
             if ((face.sunDetail & ~SunDetail.MASK) != 0) throw new IllegalArgumentException("sun detail");
             key[at + 3] |= face.sunDetail << DETAIL_SHIFT;
             short[] values = light[slot / WIDTH]; int to = slot % WIDTH * LAYERS * 4;
+            float most = face.emission & 15;
             for (int c = 0; c < 3; c++) {
                 float direct = face.primary[c], first = face.first[c], higher = face.higher[c];
                 float total = direct + first + higher;
+                most = Math.max(most, total);
                 values[to + c] = Float.floatToFloat16(total);
                 // The same light by its source: the Sun's beam, the sky, lamps. See DiffuseField.encodeFace.
                 values[to + 4 + c] = Float.floatToFloat16(face.beamLight[c]);
@@ -190,6 +194,8 @@ public final class CoarseAtlas {
                 values[to + 16 + c] = Float.floatToFloat16((face.emission & 15) / 15.0f
                     * VoxelTransport.emitterTint(face.emission >>> 4, c));
             }
+            if (most == 0) darkFaces++;
+            if (most < 5e-4f) dimFaces++;
             // As in DiffuseField.encodeFace: [5, 6] for a face the beam reached through coloured glass.
             values[to + 3] = Float.floatToFloat16((face.sunlit ? face.colouredSun ? 5 : 3 : 1) + face.sky);
             // The three diagnostic alpha channels hold the source-independent sum.
@@ -233,6 +239,9 @@ public final class CoarseAtlas {
     public float celestialPeak() { return celestialPeak; }
     /** The most light any face holds or gives off, from any source: zero for a table that is black throughout. */
     public float lightPeak() { return lightPeak; }
+    /** Faces that hold and give off no light at all, and those under 0.0005 (a measure, not used for drawing). */
+    public int darkFaces() { return darkFaces; }
+    public int dimFaces() { return dimFaces; }
     public long bufferBytes() { return (long) keys.length * ROW_BYTES; }
     public void keys(ByteBuffer target, int row, int rows) {
         var integers = target.asIntBuffer();
