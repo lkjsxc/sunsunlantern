@@ -380,6 +380,11 @@ final class CoarseTiles {
     private final int jobs;
     private Job lastStarted;
     private Upload uploading;
+    // The Suns of this frame's update, the display clock, and the tables written over the ones shown (giTiming).
+    private long shownGeneration, leadingGeneration;
+    private double clock;
+    private int replaced;
+    private ByteBuffer replaceStaging;
     private int uploadedRows, frameRows = UPLOAD_ROWS, uploadBudget;
     private long lastUpdate;
     // giTiming only: the time all of a table's writes took, and its longest frame.
@@ -407,6 +412,8 @@ final class CoarseTiles {
             if (quality != requested) { reset(); quality = requested; }
             if (store.directory == null) throw new IllegalStateException("tile store not made");
             store.begin(clock);
+            this.clock = clock; shownGeneration = shown.generation(); leadingGeneration = leading.generation();
+            replaceStaging = staging;
             frameRows = (int) Math.clamp((now - lastUpdate) / 1_000_000, UPLOAD_ROWS, FRAME_ROWS);
             lastUpdate = now;
             reorder(captured, eye);
@@ -451,10 +458,13 @@ final class CoarseTiles {
             // A solve that found no face has nothing to show and is not waited for.
             if (tile != null && (tile.row >= 0 || tile.solved != null)) shown++;
         }
+        int tables = 0;
+        for (Tile tile : tiles.values()) if (tile.row >= 0) tables++;
         int linked = 0; long bytes = 0;
         for (Tile tile : tiles.values()) if (tile.field != null) { linked++; bytes += tile.fieldBytes; }
-        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={} linked={} linkBytes={} linkCap={}",
-            now, level, wanted, shown, running.size(), jobs, linked, bytes, FIELD_BYTES);
+        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={} linked={} linkBytes={} linkCap={} usedRows={} rows={} replaced={} tables={}",
+            now, level, wanted, shown, running.size(), jobs, linked, bytes, FIELD_BYTES,
+            store.directory.usedRows(), store.directory.rows(), replaced, tables);
     }
 
     /** Solves running or waiting on the worker. */
@@ -486,7 +496,12 @@ final class CoarseTiles {
         if (tile == null || tile != job.tile) return;
         tile.field = done.field();
         tile.fieldBytes = done.field().approximateBytes();
-        int row = done.atlas().faces() == 0 ? -1 : allocate(done.atlas().height(), tile);
+        int row = done.atlas().faces() == 0 ? -1 : allocate(done.atlas().height(), tile, false);
+        if (row < 0 && replaces(tile, job, done.atlas())) {
+            replace(tile, job, done, now);
+            return;
+        }
+        if (row < 0 && done.atlas().faces() != 0) row = allocate(done.atlas().height(), tile, true);
         if (row < 0) {
             // Nothing to show, or no room nearer than what is already shown.
             release(tile);
@@ -505,8 +520,53 @@ final class CoarseTiles {
         tile.checked = false;
     }
 
-    private int allocate(int rows, Tile target) {
-        int row = store.directory.allocate(rows);
+    /**
+     * Whether a finished table may be written over the one its tile shows. With no rows left for a second
+     * table, a tile that took a step of the Sun used to take the rows of the farthest tile that showed one: in a
+     * view with more tiles than the texture holds, every step cost the farthest tiles their tables and a whole
+     * solve each. The new table has the old one's height, is written whole within this frame and shows without
+     * a fade. A tile around the camera never does this: it changes with the near field's release.
+     */
+    private boolean replaces(Tile tile, Job job, CoarseAtlas atlas) {
+        return atlas.faces() != 0 && tile.row >= 0 && tile.stagedRow < 0 && tile.rows == atlas.height()
+            && !leads(tile.key) && (job.generation <= shownGeneration || job.generation == leadingGeneration);
+    }
+
+    private void replace(Tile tile, Job job, Result done, long now) {
+        var atlas = done.atlas();
+        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        for (int from = 0; from < atlas.height(); from += UPLOAD_ROWS) {
+            int count = Math.min(UPLOAD_ROWS, atlas.height() - from);
+            replaceStaging.clear(); atlas.keys(replaceStaging, from, count);
+            TextureUpload.write(encoder, store.keys, replaceStaging, 0, tile.row + from, CoarseAtlas.WIDTH, count);
+            replaceStaging.clear(); atlas.light(replaceStaging, from, count);
+            TextureUpload.write(encoder, store.light, replaceStaging, 0, tile.row + from,
+                CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
+        }
+        tile.faces = atlas.faces(); tile.mask = atlas.mask();
+        if (store.clockMs(clock) >= tile.appearStart + tile.appearMs) tile.appearMs = 0;
+        store.directory.set(level, tile.key.x, tile.key.y, tile.key.z, tile.row, tile.mask, tile.appearStart, tile.appearMs);
+        settle(tile, job);
+        replaced++;
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} usedRows={} generation={} replaced=true",
+            now, job.key, atlas.faces(), atlas.height(), done.workerNs(), done.relit(), store.directory.usedRows(), job.generation);
+        trimFields();
+    }
+
+    /** Rows the tiles around the camera show: each needs as many again, staged, to change with the near field. */
+    private int leadRows() {
+        int rows = 0;
+        for (Tile tile : tiles.values()) if (tile.row >= 0 && tile.stagedRow < 0 && leads(tile.key)) rows += tile.rows;
+        return rows;
+    }
+
+    /**
+     * @param evict whether tiles farther than the target give up the tables they show for it
+     */
+    private int allocate(int rows, Tile target, boolean evict) {
+        // A tile away from the camera leaves free the rows the tiles around it will stage.
+        int spare = evict || leads(target.key) ? 0 : leadRows();
+        int row = store.directory.freeRows() - rows >= spare ? store.directory.allocate(rows) : -1;
         // A fade gives up the table it is fading from, the farthest first, before any tile gives up the one it shows.
         for (int i = order.size() - 1; row < 0 && i >= 0; i--) {
             Tile far = tiles.get(order.get(i));
@@ -515,8 +575,9 @@ final class CoarseTiles {
             store.directory.clearPrior(level, far.key.x, far.key.y, far.key.z);
             far.priorRow = -1;
             if (TIMING) LanternClient.LOGGER.info("GI tile rows short: fade of {} ended early for {}", far.key, target.key);
-            row = store.directory.allocate(rows);
+            if (store.directory.freeRows() - rows >= spare) row = store.directory.allocate(rows);
         }
+        if (!evict) return row;
         // Nearer tiles take the rows of the farthest ones.
         for (int i = order.size() - 1; row < 0 && i >= 0; i--) {
             Key key = order.get(i);

@@ -62,7 +62,9 @@ public final class CoarseTerrain {
     private static final boolean LEVELS = Boolean.parseBoolean(System.getProperty("sunsunlantern.dhLevels", "true"));
     /** Debugging: faces lit from the level tiles are tinted magenta. */
     private static final boolean LEVEL_TINT = Boolean.getBoolean("sunsunlantern.dhLevelTint");
-    private static final int LEVEL = 1, LEVEL_ROWS = 2048;
+    private static final int LEVEL = 1;
+    /** Testing: the rows of every tile set's tables together, to see a view with more tiles than the texture holds. */
+    private static final int TABLE_ROWS = Integer.getInteger("sunsunlantern.tileRows", 0);
     private static final CoarseScene LEVEL_CAPTURE = new CoarseScene(LEVEL);
     private static final CoarseTiles LEVEL_TILES = new CoarseTiles(LEVEL, STORE,
         Math.clamp(Integer.getInteger("sunsunlantern.levelWorkers", CoarseTiles.WORKERS), 1, CoarseTiles.WORKERS));
@@ -138,6 +140,13 @@ public final class CoarseTerrain {
             System.nanoTime(), generation, clock);
     }
 
+    /**
+     * Rows for the level tiles of a domain this many of their sections wide: 2048 at the pack's Distant
+     * Horizons distance (39 sections; about 1550 rows hold tables there), more when the player sets a
+     * longer one, up to the 55 sections level one reaches at medium quality.
+     */
+    static int levelRows(int span) { return Math.clamp(Math.ceilDiv(7 * span * span, 5 * 64) * 64, 2048, 5120); }
+
     static void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
         // Capture coalesces the edits from the tick; a tile whose rays read an
         // edited section is solved again and shows its last table until then.
@@ -159,8 +168,10 @@ public final class CoarseTerrain {
         if (tileShown == null || RELEASES.containsKey(admitted.generation())) tileShown = admitted;
         long now = System.nanoTime();
         try {
-            STORE.resources(CoarseTiles.Store.tableRows(Math.max(captured.sectionWidth(), captured.sectionDepth()))
-                + (levelCaptured != null ? LEVEL_ROWS : 0));
+            int tables = CoarseTiles.Store.tableRows(Math.max(captured.sectionWidth(), captured.sectionDepth()))
+                + (levelCaptured == null ? 0
+                    : levelRows(Math.max(levelCaptured.sectionWidth(), levelCaptured.sectionDepth())));
+            STORE.resources(TABLE_ROWS > 0 ? TABLE_ROWS / 64 * 64 : tables);
         } catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Tile textures could not be made; using native renderer routing", failure);
             TILES.reset(); LEVEL_TILES.reset(); STORE.close(); unavailable = true; end();
