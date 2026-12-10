@@ -29,12 +29,18 @@ public final class CoarseTileDirectory {
 
     private final int[] entries = new int[ROWS * CoarseAtlas.WIDTH * 4];
     private final BitSet used, dirty = new BitSet(ROWS);
-    private final int rows;
+    private final int rows, pageRows;
 
     /** @param rows texture height, directory included */
-    public CoarseTileDirectory(int rows) {
-        if (rows <= ROWS) throw new IllegalArgumentException("no rows for tiles");
-        this.rows = rows;
+    public CoarseTileDirectory(int rows) { this(rows, rows); }
+
+    /**
+     * @param rows rows of every page together, directory included
+     * @param pageRows texture height: the rows continue in pages side by side, and no table crosses from one to the next
+     */
+    public CoarseTileDirectory(int rows, int pageRows) {
+        if (rows <= ROWS || pageRows <= ROWS || pageRows > rows) throw new IllegalArgumentException("no rows for tiles");
+        this.rows = rows; this.pageRows = pageRows;
         used = new BitSet(rows);
         used.set(0, ROWS);
         dirty.set(0, ROWS);
@@ -49,6 +55,7 @@ public final class CoarseTileDirectory {
     public int allocate(int count) {
         if (count <= 0 || Integer.bitCount(count) != 1) throw new IllegalArgumentException("row count");
         for (int row = Math.ceilDiv(ROWS, count) * count; row + count <= rows; row += count) {
+            if (row / pageRows != (row + count - 1) / pageRows) continue;
             int taken = used.nextSetBit(row);
             if (taken < 0 || taken >= row + count) {
                 used.set(row, row + count);
@@ -65,6 +72,7 @@ public final class CoarseTileDirectory {
 
     public int usedRows() { return used.cardinality() - ROWS; }
     public int rows() { return rows; }
+    public int pageRows() { return pageRows; }
     /** Rows no table holds. Tables are aligned to their height, so a run this long may still not be free. */
     public int freeRows() { return rows - used.cardinality(); }
 

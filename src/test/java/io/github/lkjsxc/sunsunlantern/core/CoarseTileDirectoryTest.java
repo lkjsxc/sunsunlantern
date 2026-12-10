@@ -24,6 +24,19 @@ final class CoarseTileDirectoryTest {
         assertThrows(IllegalArgumentException.class, () -> directory.allocate(3));
     }
 
+    @Test void noTableCrossesFromOnePageToTheNext() {
+        // Two pages of 160 rows: the first has 32 rows below the directory.
+        var directory = new CoarseTileDirectory(320, 160);
+        assertEquals(128, directory.allocate(32));
+        // 160 is not a multiple of 64: the run from 128 would end in the second page.
+        assertEquals(192, directory.allocate(64));
+        assertEquals(256, directory.allocate(64));
+        assertEquals(-1, directory.allocate(64));
+        assertEquals(160, directory.allocate(32));
+        assertEquals(-1, directory.allocate(32));
+        assertThrows(IllegalArgumentException.class, () -> new CoarseTileDirectory(320, 128));
+    }
+
     @Test void directoryRowsCarryEachTilesTable() {
         var directory = new CoarseTileDirectory(CoarseTileDirectory.ROWS + 64);
         for (int row = 0; row < CoarseTileDirectory.ROWS; row++) assertEquals(row, directory.takeDirtyRow());

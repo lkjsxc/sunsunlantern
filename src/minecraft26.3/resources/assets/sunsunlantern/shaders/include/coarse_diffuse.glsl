@@ -52,8 +52,12 @@ float lanternCoarseFade = 1.0;
 vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albedo, int mode) {
     lanternCoarseSunMask = 0;
     uint slot = lanternCoarseHash(cell, face) & uint(mask);
+    int pageRows = textureSize(LanternCoarseKeys, 0).y;
     for (int probe = 0; probe < 32; probe++) {
-        ivec2 at = ivec2(int(slot & 511u), firstRow + int(slot >> 9u));
+        // Past the texture's height the rows go on in pages 512 texels wide beside the first.
+        int row = firstRow + int(slot >> 9u);
+        int page = row / pageRows;
+        ivec2 at = ivec2(page * 512 + int(slot & 511u), row - page * pageRows);
         ivec4 key = texelFetch(LanternCoarseKeys, at, 0);
         if (key.w == 0) break;
         if ((key.w & 7) == face + 1 && all(equal(key.xyz, cell))) {

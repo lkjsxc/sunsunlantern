@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
@@ -277,6 +278,9 @@ final class CoarseTiles {
      * The textures and directory the tile sets share, and the clock their fades run on. Each set
      * borrows rows from the one table texture and writes its own directory blocks.
      */
+    /** For tests: the tile texture is at most this high, as on a device with a small limit. */
+    private static final int PAGE_ROWS = Integer.getInteger("sunsunlantern.tilePageRows", 0);
+
     static final class Store {
         private CoarseTileDirectory directory;
         private GpuTexture keys, light;
@@ -317,21 +321,36 @@ final class CoarseTiles {
                 device.getDeviceInfo().limits().maxTextureSizeForFormat(GpuFormat.RGBA16_FLOAT));
             if (limit < CoarseAtlas.WIDTH * CoarseAtlas.LAYERS || limit < CoarseTileDirectory.ROWS + 64)
                 throw new IllegalStateException("tile texture exceeds " + limit);
-            int rows = Math.min(wanted, limit / 64 * 64);
-            if (directory != null && directory.rows() == rows) return;
+            // Past the texture's height the rows go on in pages beside the first, as many as its width has room for.
+            int most = (PAGE_ROWS > 0 ? Math.min(limit, PAGE_ROWS) : limit) / 64 * 64;
+            int pages = Math.clamp(Math.ceilDiv(wanted, most), 1, limit / (CoarseAtlas.WIDTH * CoarseAtlas.LAYERS));
+            int pageRows = Math.min(Math.ceilDiv(wanted, pages * 64) * 64, most), rows = pages * pageRows;
+            if (directory != null && directory.rows() == rows && directory.pageRows() == pageRows) return;
             close();
             int usage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
             try {
                 keys = device.createTexture("Sunsun Lantern tile world faces", usage,
-                    GpuFormat.RGBA32_SINT, CoarseAtlas.WIDTH, rows, 1, 1);
+                    GpuFormat.RGBA32_SINT, CoarseAtlas.WIDTH * pages, pageRows, 1, 1);
                 light = device.createTexture("Sunsun Lantern tile transport", usage,
-                    GpuFormat.RGBA16_FLOAT, CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, rows, 1, 1);
+                    GpuFormat.RGBA16_FLOAT, CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * pages, pageRows, 1, 1);
                 keysView = device.createTextureView(keys); lightView = device.createTextureView(light);
             } catch (RuntimeException failure) {
                 close();
                 throw failure;
             }
-            directory = new CoarseTileDirectory(rows);
+            directory = new CoarseTileDirectory(rows, pageRows);
+        }
+
+        /** Writes whole rows of one table, or of the directory: they lie in one page. */
+        void writeKeys(CommandEncoder encoder, ByteBuffer staging, int row, int count) {
+            int page = row / directory.pageRows();
+            TextureUpload.write(encoder, keys, staging, page * CoarseAtlas.WIDTH, row - page * directory.pageRows(),
+                CoarseAtlas.WIDTH, count);
+        }
+        void writeLight(CommandEncoder encoder, ByteBuffer staging, int row, int count) {
+            int page = row / directory.pageRows();
+            TextureUpload.write(encoder, light, staging, page * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS,
+                row - page * directory.pageRows(), CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
         }
 
         /** Writes the directory rows the sets changed this frame. */
@@ -339,13 +358,13 @@ final class CoarseTiles {
             if (directory == null) return;
             for (int row = directory.takeDirtyRow(); row >= 0; row = directory.takeDirtyRow()) {
                 staging.clear(); directory.row(staging, row);
-                TextureUpload.write(RenderSystem.getDevice().createCommandEncoder(), keys, staging, 0, row, CoarseAtlas.WIDTH, 1);
+                writeKeys(RenderSystem.getDevice().createCommandEncoder(), staging, row, 1);
             }
         }
 
         /** Forget every tile and keep the textures: the directory is cleared before the next draw. */
         void clear() {
-            if (directory != null) directory = new CoarseTileDirectory(directory.rows());
+            if (directory != null) directory = new CoarseTileDirectory(directory.rows(), directory.pageRows());
             clockBase = Double.NaN; epoch++;
         }
 
@@ -552,10 +571,9 @@ final class CoarseTiles {
         for (int from = 0; from < atlas.height(); from += UPLOAD_ROWS) {
             int count = Math.min(UPLOAD_ROWS, atlas.height() - from);
             replaceStaging.clear(); atlas.keys(replaceStaging, from, count);
-            TextureUpload.write(encoder, store.keys, replaceStaging, 0, tile.row + from, CoarseAtlas.WIDTH, count);
+            store.writeKeys(encoder, replaceStaging, tile.row + from, count);
             replaceStaging.clear(); atlas.light(replaceStaging, from, count);
-            TextureUpload.write(encoder, store.light, replaceStaging, 0, tile.row + from,
-                CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
+            store.writeLight(encoder, replaceStaging, tile.row + from, count);
         }
         tile.faces = atlas.faces(); tile.mask = atlas.mask();
         if (store.clockMs(clock) >= tile.appearStart + tile.appearMs) tile.appearMs = 0;
@@ -628,10 +646,9 @@ final class CoarseTiles {
         do {
             int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
             staging.clear(); atlas.keys(staging, uploadedRows, count);
-            TextureUpload.write(encoder, store.keys, staging, 0, uploading.row + uploadedRows, CoarseAtlas.WIDTH, count);
+            store.writeKeys(encoder, staging, uploading.row + uploadedRows, count);
             staging.clear(); atlas.light(staging, uploadedRows, count);
-            TextureUpload.write(encoder, store.light, staging, 0, uploading.row + uploadedRows,
-                CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
+            store.writeLight(encoder, staging, uploading.row + uploadedRows, count);
             uploadedRows += count; uploadBudget -= count;
         } while (uploadedRows < atlas.height() && (uploadBudget > 0 || System.nanoTime() < end));
         if (TIMING) {
