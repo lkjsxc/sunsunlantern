@@ -109,7 +109,7 @@ final class GiScene implements VoxelTransport.Scene {
     static void clearCapture() { Arrays.fill(STAGING, null); }
 
     private static boolean validHeld(GiScene scene, HeldLight light) {
-        return scene.cell((int) Math.floor(light.x()), (int) Math.floor(light.y()), (int) Math.floor(light.z())) == VoxelTransport.AIR;
+        return VoxelTransport.open(scene.cell((int) Math.floor(light.x()), (int) Math.floor(light.y()), (int) Math.floor(light.z())));
     }
 
     private boolean hasPlacedEmitters() {
@@ -254,7 +254,7 @@ final class GiScene implements VoxelTransport.Scene {
         }
         for (int face = 0; face < 6; face++) {
             int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
-            if (cell(s.x() + dx, s.y() + dy, s.z() + dz) == VoxelTransport.AIR) {
+            if (VoxelTransport.open(cell(s.x() + dx, s.y() + dy, s.z() + dz))) {
                 lights.add(new Emitter(px + dx * 0.51, py + dy * 0.51, pz + dz * 0.51, red / 6, green / 6, blue / 6));
             }
         }

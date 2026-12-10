@@ -356,6 +356,27 @@ final class VoxelTransportTest {
         assertEquals(open, under, .05f * open, "the floor under a post is lit as the floor beside it");
     }
 
+    @Test void barsStopRaysAtTheirBoxesAndAreNotLitAsACube() {
+        float[] boxes = {.4375f, 0, 0, .5625f, 1, 1};
+        int bars = VoxelTransport.shape(boxes, false);
+        assertFalse(VoxelTransport.receives(bars));
+        assertTrue(VoxelTransport.open(bars));
+        assertTrue(VoxelTransport.receives(VoxelTransport.shape(boxes)));
+        Scene scene = new Scene() {
+            public int cell(int x, int y, int z) {
+                return y == 0 ? VoxelTransport.DIFFUSE | 0x808080 : x == 0 && y == 1 && z == 0 ? bars : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return y > 0; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        var ray = new VoxelTransport.Ray();
+        // Across the plate it stops; along it, beside the plate, it passes through the same cell.
+        assertEquals(VoxelTransport.OCCLUDED, ray.cast(scene, -1.5, 1.5, .5, 1, 0, 0, 4, false));
+        assertEquals(VoxelTransport.AIR, ray.cast(scene, .2, 1.5, -1.5, 0, 0, 1, 4, false));
+        // The floor under the bars is a face like any other: the cell above it is open.
+        assertTrue(VoxelTransport.exposed(scene, 0, 0, 0, 1));
+    }
+
     @Test void lightIsStoredBySourceForAStrengthOfOne() {
         Scene scene = roof(VoxelTransport.DIFFUSE | 0xffffff, 3, VoxelTransport.DIFFUSE | 0x808080);
         double y = 1 / Math.sqrt(1.09);

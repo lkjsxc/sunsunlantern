@@ -870,7 +870,7 @@ final class CoarseScene {
             }
             for (int face = 0; face < 6; face++) {
                 int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
-                if (cell(source.x() + dx, source.y() + dy, source.z() + dz) == VoxelTransport.AIR) {
+                if (VoxelTransport.open(cell(source.x() + dx, source.y() + dy, source.z() + dz))) {
                     emitters.add(new Emitter(x + dx * .51, y + dy * .51, z + dz * .51, red / 6, green / 6, blue / 6,
                         source.x(), source.y(), source.z()));
                 }
@@ -886,7 +886,7 @@ final class CoarseScene {
         private void addMerged(List<Emitter> emitters, Source source, double x, double y, double z,
                                float red, float green, float blue) {
             int cx = source.x(), cy = source.y(), cz = source.z();
-            if (!source.surface() && cell(cx, cy, cz) == VoxelTransport.AIR) {
+            if (!source.surface() && VoxelTransport.open(cell(cx, cy, cz))) {
                 emitters.add(new Emitter(x, y, z, red, green, blue, cx, cy, cz));
                 return;
             }
@@ -894,7 +894,7 @@ final class CoarseScene {
             double distance = Double.MAX_VALUE;
             for (int face = 0; face < 6; face++) {
                 int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
-                if (cell(cx + dx, cy + dy, cz + dz) != VoxelTransport.AIR) continue;
+                if (!VoxelTransport.open(cell(cx + dx, cy + dy, cz + dz))) continue;
                 if (source.surface()) {
                     emitters.add(past(face, x, y, z, cx, cy, cz, red / 6, green / 6, blue / 6));
                     continue;

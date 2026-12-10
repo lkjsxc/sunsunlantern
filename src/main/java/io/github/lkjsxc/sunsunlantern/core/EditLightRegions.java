@@ -176,7 +176,8 @@ public final class EditLightRegions {
         Fallback component(int x, int y, int z) {
             int material = scene.cell(x, y, z);
             if (material == VoxelTransport.UNKNOWN) return Fallback.UNKNOWN;
-            if (material != VoxelTransport.AIR) return Fallback.NONE;
+            // Light passes a fence or iron bars: the search does too.
+            if (!VoxelTransport.open(material)) return Fallback.NONE;
             int start = index(x, y, z);
             if (visited.get(start) || stopAtLight && knownAir(x, y, z) != null) return Fallback.NONE;
             if (visits == VISIT_LIMIT) return Fallback.LIMIT;
@@ -204,7 +205,7 @@ public final class EditLightRegions {
                             if (neighborMaterial == VoxelTransport.UNKNOWN) {
                                 if (!stopAtLight) return Fallback.UNKNOWN;
                                 incomplete = Fallback.UNKNOWN;
-                            } else if (neighborMaterial == VoxelTransport.AIR) {
+                            } else if (VoxelTransport.open(neighborMaterial)) {
                                 if (stopAtLight) {
                                     Boolean known = knownAir(nx, ny, nz);
                                     if (Boolean.TRUE.equals(known)) return markLit(tail);

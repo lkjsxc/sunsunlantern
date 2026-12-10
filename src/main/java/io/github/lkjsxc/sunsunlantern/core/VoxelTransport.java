@@ -26,7 +26,14 @@ public final class VoxelTransport {
      * The material of a block made of the given boxes, six numbers each (least x, y, z, greatest x, y, z)
      * within the unit cube. The same boxes give the same material for as long as the game runs.
      */
-    public static int shape(float[] boxes) {
+    public static int shape(float[] boxes) { return shape(boxes, true); }
+
+    /** In a shaped material: its cube faces are not solved for display. The block only stops rays: iron
+     * bars, a chain, a door. It is drawn with the light of the air it stands in. */
+    private static final int CAST_ONLY = 1 << 22;
+
+    /** As {@link #shape(float[])}; {@code receives} false for a block that only casts shade. */
+    public static int shape(float[] boxes, boolean receives) {
         if (boxes.length == 0 || boxes.length % 6 != 0) throw new IllegalArgumentException("boxes");
         Integer id = SHAPE_IDS.computeIfAbsent(java.util.Arrays.toString(boxes), key -> {
             synchronized (SHAPES) {
@@ -35,10 +42,14 @@ public final class VoxelTransport {
                 return shapeCount++;
             }
         });
-        return id < 0 ? SHAPED : SHAPE_BASE + id;
+        if (id < 0) return receives ? SHAPED : AIR;
+        return SHAPE_BASE + id + (receives ? 0 : CAST_ONLY);
     }
 
     static boolean shaped(int material) { return material >= SHAPE_BASE && material < DIFFUSE; }
+
+    /** Whether light can enter the cell: air, or a shaped block, which fills only part of it. */
+    public static boolean open(int material) { return material == AIR || shaped(material); }
 
     /**
      * Whether a ray is stopped inside a shaped cell between {@code from} and {@code to} along it. A box
@@ -46,7 +57,7 @@ public final class VoxelTransport {
      */
     static boolean hitsShape(int material, int cx, int cy, int cz, double ox, double oy, double oz,
                              double dx, double dy, double dz, double from, double to) {
-        float[] boxes = SHAPES[material - SHAPE_BASE];
+        float[] boxes = SHAPES[(material & ~CAST_ONLY) - SHAPE_BASE];
         double[] o = {ox - cx, oy - cy, oz - cz}, d = {dx, dy, dz};
         for (int b = 0; b < boxes.length; b += 6) {
             double near = from, far = to;
@@ -219,13 +230,14 @@ public final class VoxelTransport {
 
     /** Whether the cell's exposed cube faces are solved for display. */
     public static boolean receives(int material) {
-        return material >= DIFFUSE || material == INSET_TOP || material == SHAPED || shaped(material);
+        return material >= DIFFUSE || material == INSET_TOP || material == SHAPED
+            || shaped(material) && (material & CAST_ONLY) == 0;
     }
 
     static boolean exposed(Scene scene, int x, int y, int z, int normal) {
         // A face against a fence or a stair is seen past it.
         int beside = scene.cell(x + DX[normal], y + DY[normal], z + DZ[normal]);
-        return beside == AIR || shaped(beside);
+        return open(beside);
     }
 
     static double point(int block, int normal) {

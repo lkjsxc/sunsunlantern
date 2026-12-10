@@ -25,6 +25,9 @@ import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.HalfTransparentBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
+import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.StainedGlassBlock;
 import net.minecraft.world.level.block.VegetationBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -548,17 +551,41 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         if (type == LEAVES) return VoxelTransport.LEAVES;
         int partial = partialMaterial(state);
         if (partial != VoxelTransport.AIR) return partial;
-        if (!state.canOcclude()) return VoxelTransport.AIR;
+        if (!state.canOcclude()) return CASTERS.computeIfAbsent(state, ShadowVolume::caster);
         if (insets.computeIfAbsent(state, ShadowVolume::insetTop)) return VoxelTransport.INSET_TOP;
         return SHAPES.computeIfAbsent(state, ShadowVolume::shape);
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<BlockState, Integer> SHAPES = new java.util.concurrent.ConcurrentHashMap<>();
 
+    private static final java.util.concurrent.ConcurrentHashMap<BlockState, Integer> CASTERS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * A block the game does not count as hiding its neighbours but that is still a thing in the way: iron
+     * bars, a chain, a door, a chest, pointed dripstone. It stops light at the boxes one bumps into and is
+     * not itself lit as a cube. Glass and its panes are clear, a block that gives light stays the open cell
+     * its light shines from, and a barrier is not there to the eye.
+     */
+    private static int caster(BlockState state) {
+        Block block = state.getBlock();
+        if (state.getLightEmission() > 0 || block instanceof HalfTransparentBlock || state.is(Blocks.BARRIER)
+            || block instanceof IronBarsBlock && state.getSoundType() == SoundType.GLASS) return VoxelTransport.AIR;
+        var boxes = state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).toAabbs();
+        if (boxes.isEmpty() || boxes.size() > 8) return VoxelTransport.AIR;
+        // Dripstone and bamboo stand a little off centre, differently in each place; one answer serves the
+        // block everywhere, so it is the centred one.
+        var offset = state.getOffset(BlockPos.ZERO);
+        return VoxelTransport.shape(boxes(boxes.stream().map(box -> box.move(-offset.x, -offset.y, -offset.z)).toList()), false);
+    }
+
     /** The block's boxes for the ray caster: a fence stops a ray at its post and rails, not as a whole cube. */
     private static int shape(BlockState state) {
         var boxes = state.getOcclusionShape().toAabbs();
         if (boxes.isEmpty() || boxes.size() > 8) return VoxelTransport.SHAPED;
+        return VoxelTransport.shape(boxes(boxes));
+    }
+
+    private static float[] boxes(List<net.minecraft.world.phys.AABB> boxes) {
         float[] values = new float[6 * boxes.size()];
         for (int i = 0; i < boxes.size(); i++) {
             var box = boxes.get(i);
@@ -566,7 +593,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
             // A fence's collision reaches above its cell; what is drawn does not.
             for (int a = 0; a < 6; a++) values[6 * i + a] = (float) Math.clamp(v[a], 0, 1);
         }
-        return VoxelTransport.shape(values);
+        return values;
     }
 
     /** See-through full blocks that hold back part of the Sun, as leaves do. Plain glass stays clear and
