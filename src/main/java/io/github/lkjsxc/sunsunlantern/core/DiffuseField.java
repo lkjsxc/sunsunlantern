@@ -145,8 +145,10 @@ public final class DiffuseField {
         boolean colouredSun;
 
         FaceState(Quality quality) {
-            light = new float[3 * (quality.sweeps + 1)];
-            sources = new float[6 * (quality.sweeps + 1)];
+            // After the orders: the settled light, a pass of it being made, and (light alone) the
+            // settled light of the solve before.
+            light = new float[3 * (quality.sweeps + 4)];
+            sources = new float[6 * (quality.sweeps + 3)];
         }
 
         long bufferBytes() {
@@ -176,6 +178,17 @@ public final class DiffuseField {
     private int[] rowOrder, reopeningOrder;
     private final BitSet reopeningCells = new BitSet(), reopeningRows = new BitSet();
     private BitSet previousChanges, nextChanges;
+    // The light does not stop where the sweeps end. Before the last order's rows are sent, the faces that
+    // order still moved by a step a screen can show go round again, each pass from the whole pass before
+    // it as the sweeps do, until no face moves by such a step: what every further bounce would have
+    // added. Kept beside the last order and not in its place, and made again from that order whenever a
+    // solve gathers anything, so it is the same light by whatever road the field came to a world.
+    private final BitSet settleTouched;
+    static final int SETTLE_PASSES = 48;
+    private boolean settles = !Boolean.getBoolean("sunsunlantern.fixedBounces"), settled, settleStale = true;
+    // 0 the last sweep, 1 start from it, 2 a pass, 3 keep the pass, 4 tell what changed.
+    private int settleStage, settlePass, settleFace;
+    private long settleGathers, settlePasses;
     private Sun sun;
     private List<HeldLight> heldLights;
     private final Ray ray = new Ray();
@@ -249,7 +262,18 @@ public final class DiffuseField {
         primaryChanges = new BitSet(faceCount);
         previousChanges = new BitSet(faceCount);
         nextChanges = new BitSet(faceCount);
+        settleTouched = new BitSet(faceCount);
     }
+
+    /** End on the last sweep as it stands, without the passes that settle it. Before the first slice. */
+    void fixedBounces() {
+        if (passes != null || sweep != 0 || face != 0) throw new IllegalStateException("bounces are fixed before the first slice");
+        settles = false;
+    }
+
+    /** Faces gathered again, and passes made, to settle the last order since the field was made. */
+    public long settleGathers() { return settleGathers; }
+    public long settlePasses() { return settlePasses; }
 
     /** Legacy callers may supply a complete geometry equality proof, otherwise
      * conservatively rebuild. Prefer the explicit dirty-region overload. */
@@ -276,6 +300,7 @@ public final class DiffuseField {
         heldLights = held;
         epoch++;
         if (!bounds.equals(domain)) {
+            settleStale = true;
             clearLeaving(bounds);
             if (passes == PublicationPasses.ALL) publishedRows.clear();
             else retainPublishedRows(bounds);
@@ -301,6 +326,9 @@ public final class DiffuseField {
         previousChanges.clear();
         nextChanges.clear();
         sweep = face = phase = 0;
+        settled = false;
+        settleStage = settlePass = settleFace = 0;
+        settleTouched.clear();
     }
 
     /** Freeze the near cube and Sun index at ticket issue, before any worker slice.
@@ -530,6 +558,11 @@ public final class DiffuseField {
                     }
                 }
             } else {
+                if (settles && !settled && sweep == quality.sweeps) {
+                    settleStep();
+                    if (clock.getAsLong() - start >= budgetNs) break;
+                    continue;
+                }
                 if (sweep > 0 && face % facesPerRow == 0) {
                     var rows = sweep == quality.sweeps && passes != PublicationPasses.ALL ? finalRows : activeRows;
                     int row = rows.nextSetBit(face / facesPerRow);
@@ -882,8 +915,138 @@ public final class DiffuseField {
         current.resolvedDomain = domain;
     }
 
+    /** One face of one stage of settling the last order, or the end of the stage. */
+    private void settleStep() {
+        int last = quality.sweeps * 3, kept = last + 3, pass = last + 6, old = last + 9;
+        if (settleStage == 3) {
+            int slot = settleTouched.nextSetBit(settleFace);
+            if (slot >= 0) {
+                var state = states[slot];
+                System.arraycopy(state.light, pass, state.light, kept, 3);
+                System.arraycopy(state.sources, 2 * pass, state.sources, 2 * kept, 6);
+                settleFace = slot + 1;
+                return;
+            }
+            settleTouched.clear();
+            settlePasses++;
+            var swap = previousChanges;
+            previousChanges = nextChanges;
+            nextChanges = swap;
+            nextChanges.clear();
+            settleFace = 0;
+            settleStage = previousChanges.isEmpty() || ++settlePass == SETTLE_PASSES ? 4 : 2;
+            return;
+        }
+        int next = activeFaces.nextSetBit(settleFace);
+        if (next >= 0) {
+            int slot = localSlot(next);
+            var state = states[slot];
+            float[] light = state.light;
+            switch (settleStage) {
+                case 0 -> gather(slot, next);
+                case 1 -> {
+                    System.arraycopy(light, kept, light, old, 3);
+                    System.arraycopy(light, last, light, kept, 3);
+                    System.arraycopy(state.sources, 2 * last, state.sources, 2 * kept, 6);
+                    // The order this sweep added is the step the next would add, times what the room gives back.
+                    if (settleStep(light[last], light[last - 3], light[0]) || settleStep(light[last + 1], light[last - 2], light[1])
+                        || settleStep(light[last + 2], light[last - 1], light[2])) previousChanges.set(slot);
+                }
+                case 2 -> settleGather(slot);
+                default -> {
+                    if (light[kept] != light[old] || light[kept + 1] != light[old + 1] || light[kept + 2] != light[old + 2]) {
+                        changedOutput(next);
+                    }
+                }
+            }
+            settleFace = next + 1;
+            return;
+        }
+        settleFace = 0;
+        switch (settleStage) {
+            case 0 -> {
+                // Nothing gathered since the light last settled: it stands.
+                if (settleStale || !primaryChanges.isEmpty()) {
+                    settleStale = true;
+                    previousChanges.clear();
+                    nextChanges.clear();
+                    settleStage = 1;
+                } else settled = true;
+            }
+            case 1 -> {
+                settlePass = 0;
+                settleStage = previousChanges.isEmpty() ? 4 : 2;
+            }
+            case 2 -> settleStage = 3;
+            default -> {
+                settleStale = false;
+                settled = true;
+            }
+        }
+    }
+
+    /** A pass of the settled light on one face, from the pass before on the faces it sees, where any of those moved. */
+    private void settleGather(int slot) {
+        var state = states[slot];
+        boolean due = false;
+        for (int hit : state.hits) {
+            if (hit >= 0 && previousChanges.get(hit)) {
+                due = true;
+                break;
+            }
+        }
+        if (!due) return;
+        int at = quality.sweeps * 3 + 3, sourcesAt = at * 2;
+        float red = 0, green = 0, blue = 0;
+        float s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0;
+        for (int hit : state.hits) {
+            if (hit < 0) continue;
+            var donor = states[hit];
+            if (donor == null) continue;
+            int material = donor.material;
+            float ar = VoxelTransport.albedo(material, 0), ag = VoxelTransport.albedo(material, 1),
+                ab = VoxelTransport.albedo(material, 2);
+            float[] given = donor.sources;
+            red += ar * (donor.light[0] + donor.light[at]);
+            green += ag * (donor.light[1] + donor.light[at + 1]);
+            blue += ab * (donor.light[2] + donor.light[at + 2]);
+            s0 += ar * (given[0] + given[sourcesAt]); s1 += ag * (given[1] + given[sourcesAt + 1]);
+            s2 += ab * (given[2] + given[sourcesAt + 2]); s3 += ar * (given[3] + given[sourcesAt + 3]);
+            s4 += ag * (given[4] + given[sourcesAt + 4]); s5 += ab * (given[5] + given[sourcesAt + 5]);
+        }
+        int n = state.hits.length;
+        red /= n;
+        green /= n;
+        blue /= n;
+        float[] light = state.light, kept = state.sources;
+        if (settleStep(red, light[at], light[0]) || settleStep(green, light[at + 1], light[1])
+            || settleStep(blue, light[at + 2], light[2])) nextChanges.set(slot);
+        int to = at + 3;
+        light[to] = red;
+        light[to + 1] = green;
+        light[to + 2] = blue;
+        kept[2 * to] = s0 / n; kept[2 * to + 1] = s1 / n; kept[2 * to + 2] = s2 / n;
+        kept[2 * to + 3] = s3 / n; kept[2 * to + 4] = s4 / n; kept[2 * to + 5] = s5 / n;
+        settleTouched.set(slot);
+        settleGathers++;
+    }
+
+    /** Whether a channel moved by a step worth another pass: a 256th of the light on the face. */
+    private static boolean settleStep(float now, float before, float primary) {
+        return Math.abs(now - before) > (primary + now) * (1 / 256f) + 1e-7f;
+    }
+
+    /** Where a face's light of this order is kept: for the last order, the settled light. */
+    private int shown(int order) {
+        return settles && order == quality.sweeps ? order + 1 : order;
+    }
+
     private void gather(int slot, int ordinal) {
         var state = states[slot];
+        if (settled) {
+            state.computedLevel = sweep;
+            return;
+        }
         boolean changed = !reuseRadiance || state.topologyChanged;
         if (!changed) {
             for (int hit : state.hits) {
@@ -933,6 +1096,7 @@ public final class DiffuseField {
             state.light[to] = red;
             state.light[to + 1] = green;
             state.light[to + 2] = blue;
+            settleStale = true;
             gatheredFaces++;
         } else {
             reusedBounceFaces++;
@@ -956,14 +1120,14 @@ public final class DiffuseField {
         for (int c = 0; c < 3; c++) {
             float direct = state.light[c];
             float first = sweep == 0 ? 0 : state.light[3 + c];
-            float higher = sweep < 2 ? 0 : Math.max(0, state.light[sweep * 3 + c] - first);
+            float higher = sweep < 2 ? 0 : Math.max(0, state.light[shown(sweep) * 3 + c] - first);
             // Only matching shaded faces can interpolate their incident light.
             float total = direct + first + higher;
             pendingTexels[to + c] = Float.floatToFloat16(total);
             // The same light by where it came from: the beam and the sky, each for a source of strength
             // one, and lamps. A frame gives the first two the strength the Sun and the sky have now;
             // see lanternSourced in the shaders.
-            int order = sweep < 2 || higher == 0 ? Math.min(sweep, 1) : sweep;
+            int order = sweep < 2 || higher == 0 ? Math.min(sweep, 1) : shown(sweep);
             float beam = state.sources[c] + (order == 0 ? 0 : state.sources[order * 6 + c]);
             float sky = state.sources[3 + c] + (order == 0 ? 0 : state.sources[order * 6 + 3 + c]);
             pendingTexels[to + 4 + c] = Float.floatToFloat16(VoxelTransport.unit(beam, sun.power() * tint(sun, c)));
@@ -999,7 +1163,7 @@ public final class DiffuseField {
         for (int c = 0; c < 3; c++) {
             result[c] = state.light[c];
             if (state.computedLevel >= 1) result[3 + c] = state.light[3 + c];
-            if (state.computedLevel >= 2) result[6 + c] = Math.max(0, state.light[3 * state.computedLevel + c] - state.light[3 + c]);
+            if (state.computedLevel >= 2) result[6 + c] = Math.max(0, state.light[3 * shown(state.computedLevel) + c] - state.light[3 + c]);
         }
         return result;
     }

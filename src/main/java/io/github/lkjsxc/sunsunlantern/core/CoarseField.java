@@ -170,6 +170,10 @@ public final class CoarseField {
     private int remainingSkyLanes;
     private double[][] linkDirections;
     private int primaryCursor, detailCursor, bounceCursor, sweep = 1;
+    // As in the near solver, the last order goes round again in place until a pass moves no group by a
+    // step a screen can show. The last sweep itself says whether any pass is wanted: dark stone wants none.
+    private boolean settles = !Boolean.getBoolean("sunsunlantern.fixedBounces"), unsettled;
+    private long settlePasses;
     private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight;
     private boolean edgeDetail = true;
     private long visibilityRays, knownCells, unknownCells;
@@ -237,6 +241,7 @@ public final class CoarseField {
         primaryStarted = false;
         Arrays.fill(phaseNs, 0);
         sweep = 1;
+        unsettled = false;
         if (topologyComplete) phase = memberCount == 0 ? Phase.COMPLETE : Phase.PRIMARY;
     }
 
@@ -627,14 +632,29 @@ public final class CoarseField {
                     green += VoxelTransport.albedo(material, 1) * ((double) primary[donor + 1] + before[indirect + 1]);
                     blue += VoxelTransport.albedo(material, 2) * ((double) primary[donor + 2] + before[indirect + 2]);
                 }
-                finalOrder[at + 3 * kind] = (float) (red / rays);
-                finalOrder[at + 3 * kind + 1] = (float) (green / rays);
-                finalOrder[at + 3 * kind + 2] = (float) (blue / rays);
+                float r = (float) (red / rays), g = (float) (green / rays), b = (float) (blue / rays);
+                if (sweep >= quality.finalSweep() && settles && !unsettled) {
+                    // Against the order before in the last sweep, against the pass before in a settling pass.
+                    float[] was = sweep > quality.finalSweep() ? finalOrder : before;
+                    int lit = 9 * groupRepresentative[group] + offset, old = at + 3 * kind;
+                    unsettled = settleStep(r, was[old], primary[lit]) || settleStep(g, was[old + 1], primary[lit + 1])
+                        || settleStep(b, was[old + 2], primary[lit + 2]);
+                }
+                finalOrder[at + 3 * kind] = r;
+                finalOrder[at + 3 * kind + 1] = g;
+                finalOrder[at + 3 * kind + 2] = b;
             }
         }
         if (++bounceCursor == groupCount) {
             bounceCursor = 0;
             if (++sweep > quality.finalSweep()) {
+                if (unsettled && sweep <= quality.finalSweep() + DiffuseField.SETTLE_PASSES) {
+                    // Another pass, reading the last order where it is written.
+                    unsettled = false;
+                    spareOrder = finalOrder;
+                    settlePasses++;
+                    return;
+                }
                 // The order before the last is of no more use until the next Sun.
                 spareOrder = null;
                 phase = Phase.COMPLETE;
@@ -654,6 +674,16 @@ public final class CoarseField {
             if (memberCell[member] == cell && memberNormal(member) == normal) return member;
         }
     }
+
+    /** Whether a channel moved by a step worth another pass: a 256th of the light on the face. */
+    private static boolean settleStep(float now, float before, float primary) {
+        return Math.abs(now - before) > (primary + now) * (1 / 256f) + 1e-7f;
+    }
+
+    /** End on the last sweep as it stands, without the passes that settle it. Before the first step. */
+    void fixedBounces() { settles = false; }
+    /** Passes made to settle the last order since the field was made. */
+    public long settlePasses() { return settlePasses; }
 
     public boolean complete() { return phase == Phase.COMPLETE; }
     /** Nanoseconds in the scan, groups, links, primary, detail and bounce phases since the field was made or restarted. */
