@@ -44,8 +44,9 @@ import net.minecraft.world.phys.Vec3;
  * Sun while the old one is still shown and keep the new table staged beside the
  * shown one; the proposal is admitted to the near field once they are staged,
  * and they fade to the staged table on the near field's own release, so near
- * and far change together. Farther tiles follow the shown Sun, nearest first,
- * each fading from its old table as its new one arrives. Every tile that kept
+ * and far change together. Farther tiles start on the proposed Sun behind them,
+ * nearest first; a table that is whole before the release waits for it, and one
+ * that arrives later fades from its old table at once. Every tile that kept
  * its ray links takes every step of the Sun; past {@link #DETAIL_BLOCKS} a
  * shadow's edge is no longer traced in thirds of a face. Only a tile whose
  * links did not fit in memory takes turns; see {@link #period}.
@@ -238,6 +239,8 @@ final class CoarseTiles {
         // The Sun of that solve, and whether the last need() found nothing but the Sun changed.
         Sun sun;
         boolean sunOnly;
+        // The capture last found to hold the blocks of this tile's solve unchanged.
+        CoarseScene.Snapshot unchanged;
         // The most light from the beam or the sky any face of that solve holds (CoarseAtlas.celestialPeak).
         float celestial = Float.POSITIVE_INFINITY;
         // Needs nothing for checkedGeneration, and no section its rays read has changed since that was found.
@@ -263,9 +266,15 @@ final class CoarseTiles {
             sunOnly = false;
             if (solved == null || !solved.solve.contains(plan.solve)) return Need.FRESH;
             Box link = solved.link, sun = solved.sun;
-            if (!captured.unchangedSince(scene, link.minX, link.minY, link.minZ, link.maxX, link.maxY, link.maxZ))
-                return Need.FRESH;
-            boolean sameBlocks = captured.unchangedSince(scene, sun.minX, sun.minY, sun.minZ, sun.maxX, sun.maxY, sun.maxZ);
+            // The capture is the same object until a section changes: with nothing changed since the last step of
+            // the Sun, the walk past 240 tiles reads no section at all. Reading them took it 0.3 s of frames.
+            boolean sameBlocks = captured == unchanged;
+            if (!sameBlocks) {
+                if (!captured.unchangedSince(scene, link.minX, link.minY, link.minZ, link.maxX, link.maxY, link.maxZ))
+                    return Need.FRESH;
+                sameBlocks = captured.unchangedSince(scene, sun.minX, sun.minY, sun.minZ, sun.maxX, sun.maxY, sun.maxZ);
+                if (sameBlocks) unchanged = captured;
+            }
             if (generation == sunGeneration && sameBlocks) return Need.NONE;
             sunOnly = sameBlocks;
             // The field may reach past a domain that has since shrunk; those faces are no longer drawn.
@@ -559,6 +568,7 @@ final class CoarseTiles {
         // the caves' links filled the memory and eight sunlit tiles a step were solved whole for want of theirs.
         if (tile.celestial <= SUNLESS && !leads(tile.key)) { tile.field = null; tile.fieldBytes = 0; }
         tile.solved = job.plan; tile.scene = job.scene; tile.generation = job.generation; tile.sun = job.sun;
+        tile.unchanged = null;
         tile.checked = false;
     }
 
@@ -928,7 +938,7 @@ final class CoarseTiles {
             for (Key key : order)
                 if (leads(key) && consider(key, capture, captured, shown, leading, now, false) == Step.STARTED) return true;
         if (startEdited(capture, captured, shown, leading, now)) return true;
-        if (walkShown != shown.generation()) { walkShown = shown.generation(); walkFrom(0); }
+        if (walkShown != leading.generation()) { walkShown = leading.generation(); walkFrom(0); }
         if (retry < cursor && capture.quiet()) { walkFrom(retry); retry = Integer.MAX_VALUE; }
         long deadline = System.nanoTime() + WALK_NS;
         while (cursor < order.size()) {
@@ -982,9 +992,10 @@ final class CoarseTiles {
         Plan plan = Plan.of(key, orderReceivers);
         if (plan == null) return Step.CHECKED;
         Tile tile = tiles.computeIfAbsent(key, Tile::new);
-        // A tile that already holds the coming Sun keeps it when the camera moves away.
-        Source target = leads(key) || tile.solved != null && tile.generation == leading.generation()
-            ? leading : shown;
+        // Every tile is solved for the coming Sun as soon as it is proposed: a proposal is pinned until the near
+        // field shows it, and a table that arrives before the release waits staged (show()). Waiting for the
+        // release left the workers idle for a quarter to a half of a step that takes under a second.
+        Source target = leading;
         long generation = target.generation();
         if (tile.checked && tile.checkedGeneration == generation) return Step.CHECKED;
         // Its solve is under way: the walk goes on to the next tile.
