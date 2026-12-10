@@ -468,6 +468,25 @@ color. Water retains its existing underwater path. Full-block face normals
 are implicit in the atlas addressing and can be used with the outgoing
 diffuse field by a future reflection pass.
 
+The bounce does not stop at the last sweep. Fast makes four sweeps and Full
+six, each from the whole sweep before, and the first of them stay as they are:
+the first bounce and the early pictures of a cold solve are theirs. Before the
+rows of the last sweep are sent, every face that sweep still moved by a 256th
+of its light, measured against the sweep before, goes round again with the
+faces that see it, each pass from the whole pass before, until no face moves
+by such a step or 48 passes are made. What is shown as the higher orders is
+that settled light. Dark stone ends at once; a room of pale blocks, which gives
+back most of what falls on it, goes on for ten passes or more and ends with
+half as much light again in its depth. The near solver keeps the settled light
+beside the last sweep and makes it again from that sweep whenever a solve has
+gathered anything, so a field holds the same light by whatever edits and moves
+it came to a world, and a solve that gathers nothing keeps it. The far solver
+makes its passes in place over all groups, and its last sweep says whether any
+is wanted. The step that ends a pass is taken against each solve's own light,
+so two sources solved together can differ from their sum by that step in the
+higher orders. `-Dsunsunlantern.fixedBounces=true` ends on the last sweep as
+before, for comparison.
+
 Use `/lanterntransport color` for ordinary shading. The other choices are
 `source`, `direct`, `bounce1`, `bounce2`, `sky_visibility`, `fog` and
 `blockers`. The bounce choices show incident light before application of the
