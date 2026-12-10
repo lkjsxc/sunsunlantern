@@ -295,7 +295,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
                     if (source.spill() == Spill.VERTICAL && enclosure.enclosed(source.x(), source.y(), source.z(), this::spillCell)) {
                         source = new Source(source.x(), source.y(), source.z(), source.offsetX(), source.offsetY(),
                             source.offsetZ(), source.emission(), source.palette(), source.flame(), source.support(),
-                            source.solid(), Spill.ENCLOSED_VERTICAL);
+                            source.surface(), Spill.ENCLOSED_VERTICAL);
                     }
                     result.add(source);
                 }
@@ -543,7 +543,8 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
             int blue = MAP_REFLECTANCE[rgb & 255];
             return VoxelTransport.DIFFUSE | (red << 16) | (green << 8) | blue;
         }
-        if (type == LEAVES || !state.getFluidState().isEmpty()) return VoxelTransport.BLOCKER;
+        if (!state.getFluidState().isEmpty()) return VoxelTransport.BLOCKER;
+        if (type == LEAVES) return VoxelTransport.LEAVES;
         if (!state.canOcclude()) return VoxelTransport.AIR;
         return insets.computeIfAbsent(state, ShadowVolume::insetTop) ? VoxelTransport.INSET_TOP : VoxelTransport.SHAPED;
     }

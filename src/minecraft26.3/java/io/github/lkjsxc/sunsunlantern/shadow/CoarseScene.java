@@ -841,7 +841,7 @@ final class CoarseScene {
             // A merged cell is drawn as its most common block: it glows when half its blocks or more do.
             int glowing = 0, emission = 0;
             for (var source : image.data.sources())
-                if (source.solid() && source.x() == x && source.y() == y && source.z() == z) {
+                if (source.surface() && source.x() == x && source.y() == y && source.z() == z) {
                     glowing++;
                     emission = source.emission() | source.palette() << 4;
                 }
@@ -864,7 +864,7 @@ final class CoarseScene {
                 addMerged(emitters, source, x, y, z, red, green, blue);
                 return;
             }
-            if (!source.solid()) {
+            if (!source.surface()) {
                 emitters.add(new Emitter(x, y, z, red, green, blue, source.x(), source.y(), source.z()));
                 return;
             }
@@ -886,7 +886,7 @@ final class CoarseScene {
         private void addMerged(List<Emitter> emitters, Source source, double x, double y, double z,
                                float red, float green, float blue) {
             int cx = source.x(), cy = source.y(), cz = source.z();
-            if (!source.solid() && cell(cx, cy, cz) == VoxelTransport.AIR) {
+            if (!source.surface() && cell(cx, cy, cz) == VoxelTransport.AIR) {
                 emitters.add(new Emitter(x, y, z, red, green, blue, cx, cy, cz));
                 return;
             }
@@ -895,7 +895,7 @@ final class CoarseScene {
             for (int face = 0; face < 6; face++) {
                 int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
                 if (cell(cx + dx, cy + dy, cz + dz) != VoxelTransport.AIR) continue;
-                if (source.solid()) {
+                if (source.surface()) {
                     emitters.add(past(face, x, y, z, cx, cy, cz, red / 6, green / 6, blue / 6));
                     continue;
                 }

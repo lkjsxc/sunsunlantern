@@ -188,6 +188,35 @@ final class VoxelTransportTest {
         assertEquals(VoxelTransport.OCCLUDED, ray.cast(scene, 0.5, 0.5, 1.5, 1, 0, 0, 4, true));
     }
 
+    @Test void leavesLetPartOfTheSunThroughInBrokenPatches() {
+        var ray = new VoxelTransport.Ray();
+        // Two layers of leaves at y 4..5 over x, z 0..15; the column is open above them.
+        Scene canopy = new Scene() {
+            public int cell(int x, int y, int z) {
+                return (y == 4 || y == 5) && x >= 0 && x < 16 && z >= 0 && z < 16 ? VoxelTransport.LEAVES : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return y > 5; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        var sun = new Sun(Math.sin(Math.PI / 8), Math.cos(Math.PI / 8), 0, 1);
+        int lit = 0, samples = 0, changes = 0;
+        for (int i = 0; i < 30; i++) for (int j = 0; j < 30; j++) {
+            double x = 1 + i / 3.0 + 1 / 6.0, z = 1 + j / 3.0 + 1 / 6.0;
+            boolean through = ray.castSun(canopy, sun, x, 1.0001, z, 56, 1) == VoxelTransport.SKY;
+            // A ray stopped by leaves keeps its own answer: it is not a partial block.
+            assertEquals(!through, ray.fullCubeHit);
+            assertEquals(through, ray.castSun(canopy, sun, x, 1.0001, z, 56, 1) == VoxelTransport.SKY);
+            if (j > 0 && through != (ray.castSun(canopy, sun, x, 1.0001, z - 1 / 3.0, 56, 1) == VoxelTransport.SKY)) changes++;
+            lit += through ? 1 : 0;
+            samples++;
+        }
+        double share = (double) lit / samples;
+        // The slanted path is a little over two blocks: about a quarter of the light gets through.
+        assertTrue(share > 0.15 && share < 0.4, "share " + share);
+        // The light falls in patches a third of a face across, not in whole-block squares.
+        assertTrue(changes > samples / 6, "changes " + changes);
+    }
+
     private static final Domain DETAIL_DOMAIN = new Domain(-2, -1, -2, 6);
 
     private static Scene roof(int blocker, int top, int receiver) {
