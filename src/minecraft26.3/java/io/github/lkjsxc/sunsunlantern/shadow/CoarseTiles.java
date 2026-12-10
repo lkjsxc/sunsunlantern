@@ -82,8 +82,12 @@ final class CoarseTiles {
     private static final long SLICE_NS = 500_000;
     /** Tiles this many tiles from the camera's lead a Sun change. */
     private static final int LEAD = 1;
-    /** Display-clock units (0.93 s) over which a table replaces the one shown before it, when no release times the change. */
-    private static final double FADE = 0.93 * GiDisplayHistory.RATE;
+    /**
+     * Display-clock units (0.5 s, the near field's fade for an edit) over which a table replaces the one shown
+     * before it, when no release times the change. A tile keeps the rows of both tables for that long: at 0.93 s
+     * a step of the Sun that every tile takes within two seconds filled 6016 of the texture's 6064 rows.
+     */
+    private static final double FADE = 0.5 * GiDisplayHistory.RATE;
     /** Display-clock units (1.85 s) over which a tile's first table replaces the light a mesh brought itself (Distant Horizons' own). */
     private static final double APPEAR = 1.85 * GiDisplayHistory.RATE;
     /**
@@ -510,6 +514,7 @@ final class CoarseTiles {
             store.directory.free(far.priorRow, far.priorRows);
             store.directory.clearPrior(level, far.key.x, far.key.y, far.key.z);
             far.priorRow = -1;
+            if (TIMING) LanternClient.LOGGER.info("GI tile rows short: fade of {} ended early for {}", far.key, target.key);
             row = store.directory.allocate(rows);
         }
         // Nearer tiles take the rows of the farthest ones.
@@ -520,6 +525,7 @@ final class CoarseTiles {
             if (far == null || far.row < 0) continue;
             release(far);
             far.solved = null; far.field = null; far.fieldBytes = 0;
+            if (TIMING) LanternClient.LOGGER.info("GI tile rows short: {} gave up its table for {}", far.key, target.key);
             row = store.directory.allocate(rows);
         }
         return row;
