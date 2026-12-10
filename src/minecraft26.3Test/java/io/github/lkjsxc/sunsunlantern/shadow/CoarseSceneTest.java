@@ -108,6 +108,10 @@ class CoarseSceneTest {
         assertEquals(CoarseTiles.Need.NONE, tile.need(plan, capture, 1));
         // An unchanged neighbourhood keeps its ray links for the next Sun.
         assertEquals(CoarseTiles.Need.RELIGHT, tile.need(plan, capture, 2));
+        // Without them the next Sun costs a whole solve, which is not a solve for changed blocks.
+        tile.field = null;
+        assertEquals(CoarseTiles.Need.LOST, tile.need(plan, capture, 2));
+        tile.field = first.field();
         var dim = new Sun(0, 1, 0, 0.5f, 1, 1, 1, 0, 0, 0, 0);
         var next = new CoarseTiles.Job(key, plan, capture, 2);
         next.submit(Runnable::run, first.field(), dim, Quality.FAST);
@@ -491,5 +495,35 @@ class CoarseSceneTest {
         }
         scene.publish();
         assertNull(scene.takeChanged());
+    }
+
+    @Test
+    void farTilesTakeTurnsAtTheSunsSteps() {
+        assertEquals(1, CoarseTiles.period(0));
+        assertEquals(1, CoarseTiles.period(128));
+        assertEquals(2, CoarseTiles.period(192));
+        assertEquals(4, CoarseTiles.period(2048));
+        double step = Math.toRadians(CoarseTiles.SUN_STEP);
+        var solved = sunAt(40 * step, 1);
+        // Near tiles take every step.
+        assertFalse(CoarseTiles.waits(solved, sunAt(41 * step, 1), 1, 0));
+        // One step on, one of two tiles with a period of two waits and the other does not.
+        assertTrue(CoarseTiles.waits(solved, sunAt(41 * step, 1), 2, 0) != CoarseTiles.waits(solved, sunAt(41 * step, 1), 2, 1));
+        // Of four steps a tile with a period of four takes exactly one.
+        for (int turn = 0; turn < 4; turn++) {
+            int taken = 0;
+            for (int at = 41; at <= 44; at++) if (!CoarseTiles.waits(solved, sunAt(at * step, 1), 4, turn)) taken++;
+            // The fourth step is a whole period behind and is taken whatever the turn.
+            assertTrue(taken == 1 || taken == 2, "turn " + turn + " took " + taken);
+            assertFalse(CoarseTiles.waits(solved, sunAt(44 * step, 1), 4, turn));
+        }
+        // A jump of the clock, the Sun going down, and a change of the weather alone are never left out.
+        assertFalse(CoarseTiles.waits(solved, sunAt(60 * step, 1), 4, 1));
+        assertFalse(CoarseTiles.waits(solved, sunAt(41 * step, 0), 4, 1));
+        assertFalse(CoarseTiles.waits(solved, sunAt(40 * step, 0.5f), 4, 1));
+    }
+
+    private static Sun sunAt(double angle, float power) {
+        return new Sun(Math.cos(angle), Math.sin(angle), 0, power, 1, 1, 1, 0, 0, 0, 0);
     }
 }

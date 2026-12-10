@@ -6,6 +6,8 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
+import io.github.lkjsxc.sunsunlantern.core.CelestialGiKey;
+import io.github.lkjsxc.sunsunlantern.core.CelestialModel;
 import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.CoarseTileDirectory;
@@ -42,7 +44,8 @@ import net.minecraft.world.phys.Vec3;
  * shown one; the proposal is admitted to the near field once they are staged,
  * and they fade to the staged table on the near field's own release, so near
  * and far change together. Farther tiles follow the shown Sun, nearest first,
- * each fading from its old table as its new one arrives.
+ * each fading from its old table as its new one arrives, and the farther a
+ * tile the fewer of the Sun's steps it takes; see {@link #period}.
  *
  * <p>The worker takes the tiles a coming Sun waits for, then a tile that holds a
  * block edit, then the others in a walk outward from the camera; see
@@ -150,6 +153,8 @@ final class CoarseTiles {
         final Plan plan;
         final CoarseScene.Snapshot scene;
         final long generation;
+        // The Sun it is solved for.
+        Sun sun;
         final CompletableFuture<Result> result = new CompletableFuture<>();
         // The tile that asked. One that left the domain and came back is another tile.
         Tile tile;
@@ -198,7 +203,8 @@ final class CoarseTiles {
         }
     }
 
-    enum Need { NONE, RELIGHT, FRESH }
+    /** LOST: only the Sun changed, but the ray links were given up for memory, so the solve is whole. */
+    enum Need { NONE, RELIGHT, LOST, FRESH }
 
     static final class Tile {
         final Key key;
@@ -206,6 +212,9 @@ final class CoarseTiles {
         Plan solved;
         CoarseScene.Snapshot scene;
         long generation, checkedGeneration;
+        // The Sun of that solve, and whether the last need() found nothing but the Sun changed.
+        Sun sun;
+        boolean sunOnly;
         // Needs nothing for checkedGeneration, and no section its rays read has changed since that was found.
         boolean checked;
         CoarseField field;
@@ -222,15 +231,17 @@ final class CoarseTiles {
         Tile(Key key) { this.key = key; }
 
         Need need(Plan plan, CoarseScene.Snapshot captured, long sunGeneration) {
+            sunOnly = false;
             if (solved == null || !solved.solve.contains(plan.solve)) return Need.FRESH;
             Box link = solved.link, sun = solved.sun;
             if (!captured.unchangedSince(scene, link.minX, link.minY, link.minZ, link.maxX, link.maxY, link.maxZ))
                 return Need.FRESH;
-            if (generation == sunGeneration
-                && captured.unchangedSince(scene, sun.minX, sun.minY, sun.minZ, sun.maxX, sun.maxY, sun.maxZ))
-                return Need.NONE;
+            boolean sameBlocks = captured.unchangedSince(scene, sun.minX, sun.minY, sun.minZ, sun.maxX, sun.maxY, sun.maxZ);
+            if (generation == sunGeneration && sameBlocks) return Need.NONE;
+            sunOnly = sameBlocks;
             // The field may reach past a domain that has since shrunk; those faces are no longer drawn.
-            return field != null ? Need.RELIGHT : Need.FRESH;
+            if (field != null) return Need.RELIGHT;
+            return sameBlocks ? Need.LOST : Need.FRESH;
         }
     }
 
@@ -460,7 +471,7 @@ final class CoarseTiles {
     }
 
     private void settle(Tile tile, Job job) {
-        tile.solved = job.plan; tile.scene = job.scene; tile.generation = job.generation;
+        tile.solved = job.plan; tile.scene = job.scene; tile.generation = job.generation; tile.sun = job.sun;
         tile.checked = false;
     }
 
@@ -598,6 +609,41 @@ final class CoarseTiles {
         return true;
     }
 
+    /** The angle the Sun's direction turns in one step of its key, in degrees. */
+    static final double SUN_STEP = 360.0 * CelestialGiKey.TIME_STEP / CelestialModel.DAY_TICKS;
+
+    /**
+     * How many of the Sun's steps pass between two solves of a tile that only follows the Sun: one within
+     * two tiles of the camera, one more for every 128 blocks beyond, four at the most. A shadow's edge
+     * moves with the Sun's angle whatever the distance, and far away the same move covers fewer pixels;
+     * the strength and colour of the light are exact in every frame at every distance (the tables keep
+     * the Sun's, the sky's and the lamps' light apart). With every tile following every step the workers
+     * were busy for 21 of each 6 s on four threads, and held to one worker four tiles in ten missed
+     * steps at random, near ones too.
+     * @param blocks from the camera's tile to this one, the larger of the two horizontal distances */
+    static int period(int blocks) { return Math.clamp((blocks + 127) / 128, 1, 4); }
+
+    /**
+     * Whether a shown tile leaves this step of the Sun out. Tiles of one period take turns, so each step
+     * has its share of them. A tile that is a whole period behind is solved whatever its turn, and so is
+     * every tile after a jump of the clock or when the Sun and the Moon change places.
+     * @param turn the tile's own place in the rota, any number */
+    static boolean waits(Sun solved, Sun target, int period, int turn) {
+        if (period <= 1 || solved.power() > 0 != target.power() > 0) return false;
+        double dot = Math.clamp(solved.x() * target.x() + solved.y() * target.y() + solved.z() * target.z(), -1, 1);
+        double angle = Math.toDegrees(Math.acos(dot));
+        // The same direction is another change, of the weather: as before, every tile takes it.
+        if (angle < SUN_STEP / 16 || angle > (period - 0.5) * SUN_STEP) return false;
+        long step = Math.round(Math.toDegrees(Math.atan2(target.y(), target.x())) / SUN_STEP);
+        return Math.floorMod(step + turn, period) != 0;
+    }
+
+    private int period(Key key) {
+        int n = CoarseTileDirectory.SECTIONS;
+        int tiles = Math.max(Math.abs(key.x - Math.floorDiv(orderX, n)), Math.abs(key.z - Math.floorDiv(orderZ, n)));
+        return period(tiles << CoarseTileDirectory.BLOCK_SHIFT + level);
+    }
+
     private void trimFields() {
         long bytes = 0;
         for (Tile tile : tiles.values()) bytes += tile.fieldBytes;
@@ -699,9 +745,11 @@ final class CoarseTiles {
     private enum Step { STARTED, WAITING, SHOWN, SETTLED, CHECKED }
 
     /**
-     * Whether a tile away from the camera that already shows a table is being solved whole again. One
-     * worker's time goes to such solves and the rest to tiles that show nothing yet, to the Sun and
-     * to the tiles around the camera. Water or lava that keeps flowing in a cave changes a section
+     * Whether a tile away from the camera that already shows a table is being solved whole again for
+     * changed blocks. One worker's time goes to such solves and the rest to tiles that show nothing
+     * yet, to the Sun and to the tiles around the camera. A Sun change is not held to one worker: it
+     * reaches every tile once and then stops, and held to one worker the far tiles took a step of
+     * the Sun later than its six seconds, four in ten missed it, and a jump of the clock took 19 s. Water or lava that keeps flowing in a cave changes a section
      * every second or two for as long as the world is loaded, and every tile within its rays' reach
      * is then solved again: on a Radeon 780M host with four workers that took 395 s of worker time
      * in a run whose first solves took 65 s, three workers' worth while the camera stood still.
@@ -792,6 +840,11 @@ final class CoarseTiles {
             tile.checked = true; tile.checkedGeneration = generation;
             return Step.SETTLED;
         }
+        if (tile.sunOnly && tile.sun != null && tile.row >= 0 && !leads(key)
+            && waits(tile.sun, target.sun(), period(key), key.x * 31 + key.z * 17 + key.y)) {
+            tile.checked = true; tile.checkedGeneration = generation;
+            return Step.SETTLED;
+        }
         // A partly read neighbourhood would stop rays early and publish shade that is not there.
         Box sunBox = plan.sun;
         if (!capture.capturedAround(sunBox.minX, sunBox.minY, sunBox.minZ, sunBox.maxX, sunBox.maxY, sunBox.maxZ))
@@ -806,7 +859,7 @@ final class CoarseTiles {
             now, level, key, need, generation, plan.solve);
         started++;
         var job = new Job(key, plan, captured, generation);
-        job.tile = tile; job.again = again;
+        job.tile = tile; job.again = again; job.sun = target.sun();
         running.add(job);
         lastStarted = job;
         job.submit(WORKER, prior, target.sun(), quality);
