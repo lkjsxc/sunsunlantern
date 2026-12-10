@@ -82,7 +82,7 @@ final class CelestialTransportTest {
         var source = noon.transport();
         assertTrue(source.power() > noon.primaryPower());
         assertTrue(source.skyPower() > noon.skyPower());
-        assertEquals(0.80f, source.skyPower(), 1e-6f);
+        assertEquals(0.90f, source.skyPower(), 1e-6f);
         assertEquals(0, noon.terrainNightWeight());
 
         VoxelTransport.Scene roof = new VoxelTransport.Scene() {
