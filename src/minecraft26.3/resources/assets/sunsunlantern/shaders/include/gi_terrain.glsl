@@ -102,16 +102,14 @@ vec3 lanternSunDetail(float encoded, vec3 world, int face) {
     if (weight == 0.0) return vec3(0.0);
     vec2 plane = face >= 4 ? world.yz : face >= 2 ? world.xy : world.xz;
     // Expand the center subcell toward the face edges instead of crossfading
-    // two shadow positions. Each endpoint keeps a full-contrast binary mask.
+    // two shadow positions. Each endpoint keeps a full-contrast mask (lanternMaskCover).
     vec2 q = fract(plane);
     if (weight < 1.0) q = 0.5 + (q - 0.5) * (1.0 + 2.0 * weight) / 3.0;
-    ivec2 subcell = clamp(ivec2(floor(q * 3.0)), ivec2(0), ivec2(2));
-    int bit = subcell.x + 3 * subcell.y;
-    int difference = ((word >> bit) & 1) - ((word >> 4) & 1);
-    if (difference == 0) return vec3(0.0);
+    float difference = lanternMaskCover(word, q) - float((word >> 4) & 1);
+    if (difference == 0.0) return vec3(0.0);
     float cosine = face < 2 ? source.direction.y : face < 4 ? source.direction.z : source.direction.x;
     cosine *= (face & 1) == 0 ? -1.0 : 1.0;
-    return float(difference) * max(0.0, cosine) * source.direction.w * source.beam.rgb;
+    return difference * max(0.0, cosine) * source.direction.w * source.beam.rgb;
 }
 
 // How far a face of the same direction shares its light with this one. Faces in the beam share fully.

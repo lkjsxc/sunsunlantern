@@ -206,6 +206,21 @@ vec3 lanternMeshFar(vec3 albedo, vec3 normal, float meshSky) {
     return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
 }
 
+// How much of the beam reaches a point of a face whose nine thirds are each lit or not (bit 0 the low corner,
+// rows of three): the bits stand at the centres of the thirds, and the edge between lit and unlit runs where the
+// value between them passes one half, about a pixel of a block texture soft. A shadow's edge then crosses the
+// face as a line, and one unlit third among lit ones is a round spot, where taking the bit of the third
+// itself drew squares.
+float lanternMaskCover(int mask, vec2 q) {
+    vec2 p = clamp(q * 3.0 - 0.5, 0.0, 2.0);
+    ivec2 low = min(ivec2(p), ivec2(1));
+    vec2 f = p - vec2(low);
+    int at = low.x + 3 * low.y;
+    float value = mix(mix(float((mask >> at) & 1), float((mask >> (at + 1)) & 1), f.x),
+        mix(float((mask >> (at + 3)) & 1), float((mask >> (at + 4)) & 1), f.x), f.y);
+    return smoothstep(0.4, 0.6, value);
+}
+
 // One level's face for the block cell with its filter class, or alpha zero. local is camera relative in blocks.
 vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed,
                         vec3 albedo, int mode) {
@@ -220,14 +235,13 @@ vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, 
             if (fade >= 1.0) priorMask = sunMask;
             vec3 value = fullFace && completed.a > 1.0
                 ? lanternCoarseInterpolate(level, completed, scaled, axis, at, face, albedo) : completed.rgb;
-            // A face the shadow's edge crosses: the beam is put where the Sun reaches the face, in thirds
-            // of it, as lanternSunDetail does around the camera.
+            // A face the shadow's edge crosses: the beam is put where the Sun reaches the face, by its
+            // thirds (lanternMaskCover), as lanternSunDetail does around the camera.
             if ((sunMask | priorMask) != 0 && fullFace && mode == 0) {
                 vec2 plane = face >= 4 ? scaled.yz : face >= 2 ? scaled.xy : scaled.xz;
-                ivec2 subcell = clamp(ivec2(floor(fract(plane) * 3.0)), ivec2(0), ivec2(2));
-                int bit = subcell.x + 3 * subcell.y;
-                float difference = mix(float(((priorMask >> bit) & 1) - ((priorMask >> 4) & 1)),
-                    float(((sunMask >> bit) & 1) - ((sunMask >> 4) & 1)), fade);
+                vec2 q = fract(plane);
+                float difference = mix(lanternMaskCover(priorMask, q) - float((priorMask >> 4) & 1),
+                    lanternMaskCover(sunMask, q) - float((sunMask >> 4) & 1), fade);
                 float cosine = face < 2 ? CoarsePrimary.y : face < 4 ? CoarsePrimary.z : CoarsePrimary.x;
                 cosine *= (face & 1) == 0 ? -1.0 : 1.0;
                 value = max(vec3(0.0), value + giToLinear(albedo)
