@@ -14,7 +14,7 @@ public final class CelestialModel {
     private static final double SI = Math.sin(Math.toRadians(6));
     // Scene-linear terrain irradiance before cosine or visibility.
     private static final float DAYLIGHT_BEAM = 2.45f;
-    private static final float DAYLIGHT_SKY = 0.54f;
+    private static final float DAYLIGHT_SKY = 0.80f;
     private static final float NIGHT_SKY_FILL = 0.06f;
     private static final float SKY_BASE = 0.0015f;
     private static final float ATMOSPHERE_DAYLIGHT_SKY = 0.11f;
@@ -101,8 +101,8 @@ public final class CelestialModel {
             + NIGHT_SKY_FILL * o.terrainNightWeight * skyWeather;
         // The diffuse field integrates the whole sky hemisphere. Golden-hour
         // horizon scatter must warm even surfaces whose sun ray is blocked.
-        o.skyRed = mix(mix(0.32f, 0.65f, day), 0.98f, dusk);
-        o.skyGreen = mix(mix(0.48f, 0.81f, day), 0.58f, dusk);
+        o.skyRed = mix(mix(0.32f, 0.46f, day), 0.98f, dusk);
+        o.skyGreen = mix(mix(0.48f, 0.70f, day), 0.58f, dusk);
         o.skyBlue = mix(mix(0.90f, 1.0f, day), 0.30f, dusk);
         // Linear sky radiance factors; scatter direction is always the exact sun vector.
         float cloud = 1 - weather;

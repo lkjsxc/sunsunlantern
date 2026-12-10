@@ -82,7 +82,7 @@ final class CelestialTransportTest {
         var source = noon.transport();
         assertTrue(source.power() > noon.primaryPower());
         assertTrue(source.skyPower() > noon.skyPower());
-        assertEquals(0.54f, source.skyPower(), 1e-6f);
+        assertEquals(0.80f, source.skyPower(), 1e-6f);
         assertEquals(0, noon.terrainNightWeight());
 
         VoxelTransport.Scene roof = new VoxelTransport.Scene() {
@@ -97,6 +97,35 @@ final class CelestialTransportTest {
             source.skyPower() * .5f * source.skyGreen(), source.skyPower() * .5f * source.skyBlue()}, light);
         assertTrue(light[0] < light[1] && light[1] < light[2]);
         VoxelTransport.direct(roof, source, ray, .5, .001, .5, 1, 0, light, 0);
+        assertArrayEquals(new float[3], light);
+    }
+
+    @Test void leavesGlowOnTheSideTurnedFromTheSun() {
+        var source = CelestialModel.evaluate(6000, 0, 0, 0).transport();
+        int[] block = {VoxelTransport.LEAVES};
+        boolean[] covered = {false};
+        VoxelTransport.Scene tree = new VoxelTransport.Scene() {
+            public int cell(int x, int y, int z) {
+                return y == 1 ? block[0] : y == 2 && covered[0] ? VoxelTransport.BLOCKER : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return y > (covered[0] ? 2 : 1); }
+            public List<VoxelTransport.Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        assertTrue(VoxelTransport.receives(VoxelTransport.LEAVES));
+        var ray = new VoxelTransport.Ray();
+        float[] light = new float[3];
+        // The underside of a block of leaves in the Sun: no sky reaches it, and it is lit by what its top takes.
+        VoxelTransport.direct(tree, source, ray, .5, VoxelTransport.point(1, -1), .5, 0, 0, light, 0);
+        float glow = VoxelTransport.LEAF_GLOW * (float) source.y() * source.power();
+        assertArrayEquals(new float[]{glow * source.red(), glow * source.green(), glow * source.blue()}, light, 1e-6f);
+        assertTrue(light[1] > 0);
+        // Leaves under a roof have no Sun to pass on, and stone passes none.
+        covered[0] = true;
+        VoxelTransport.direct(tree, source, ray, .5, VoxelTransport.point(1, -1), .5, 0, 0, light, 0);
+        assertArrayEquals(new float[3], light);
+        covered[0] = false;
+        block[0] = VoxelTransport.BLOCKER;
+        VoxelTransport.direct(tree, source, ray, .5, VoxelTransport.point(1, -1), .5, 0, 0, light, 0);
         assertArrayEquals(new float[3], light);
     }
 

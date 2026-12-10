@@ -90,6 +90,8 @@ public final class VoxelTransport {
     private static int glassCount;
     /** The share of rays that pass one block of leaves. */
     static final double LEAF_PASS = 0.55;
+    /** The share of the Sun on a block of leaves that its sides turned from the Sun give back as scattered light. */
+    static final float LEAF_GLOW = 0.35f;
 
     /**
      * Stained glass of the given colour (0xRRGGBB): a filter, not a block with gaps. Every ray passes it and
@@ -267,7 +269,7 @@ public final class VoxelTransport {
 
     /** Whether the cell's exposed cube faces are solved for display. */
     public static boolean receives(int material) {
-        return material >= DIFFUSE || material == INSET_TOP || material == SHAPED
+        return material >= DIFFUSE || material == LEAVES || material == INSET_TOP || material == SHAPED
             || shaped(material) && (material & CAST_ONLY) == 0;
     }
 
@@ -518,6 +520,7 @@ public final class VoxelTransport {
                 && ray.castSun(scene, sun, px, py, pz, sunReach, cellBlocks) == SKY;
             colouredSun = sunlit && ray.coloured();
             float solar = sunlit ? (float) cosine * sun.power : 0;
+            if (cosine <= 0 && sun.power > 0) solar = leafGlow(scene, sun, ray, sunReach, cellBlocks);
             float sky = sun.skyPower * skyVisibility;
             // Through stained glass the beam keeps its colour: the whole face takes what its centre's ray kept.
             solarRed = solar * sun.red * (sunlit ? ray.keptRed : 1);
@@ -530,6 +533,22 @@ public final class VoxelTransport {
             lights = scene.emitters((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz));
             this.held = held;
             emitter = heldEmitter = 0;
+        }
+
+        /**
+         * A leaf lets part of the Sun through as scattered light, so the side of a block of leaves turned
+         * from the Sun is lit by what falls on the side turned to it: the underside of a canopy glows
+         * green and is not as dark as the underside of stone. The face stays a face in shade.
+         */
+        private float leafGlow(Scene scene, Sun sun, Ray ray, double sunReach, double cellBlocks) {
+            int bx = (int) Math.floor(px - 0.5 * nx), by = (int) Math.floor(py - 0.5 * ny), bz = (int) Math.floor(pz - 0.5 * nz);
+            if (scene.cell(bx, by, bz) != LEAVES) return 0;
+            double ax = Math.abs(sun.x), ay = Math.abs(sun.y), az = Math.abs(sun.z);
+            int fx = ax >= ay && ax >= az ? (sun.x > 0 ? 1 : -1) : 0;
+            int fy = fx == 0 && ay >= az ? (sun.y > 0 ? 1 : -1) : 0;
+            int fz = fx == 0 && fy == 0 ? (sun.z > 0 ? 1 : -1) : 0;
+            if (ray.castSun(scene, sun, point(bx, fx), point(by, fy), point(bz, fz), sunReach, cellBlocks) != SKY) return 0;
+            return LEAF_GLOW * (float) Math.max(ax, Math.max(ay, az)) * sun.power;
         }
 
         boolean complete() { return emitter == lights.size() && heldEmitter == held.size(); }
