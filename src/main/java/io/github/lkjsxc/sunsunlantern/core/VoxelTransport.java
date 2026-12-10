@@ -457,6 +457,17 @@ public final class VoxelTransport {
         return !ray.fullCubeHit && centreLit;
     }
 
+    /**
+     * Whether a face's own beam, as {@link Primary#writeSources} gave it, is not in the Sun's colour: it came
+     * through coloured glass. The shares of red, green and blue the glass kept differ by more than rounding.
+     */
+    public static boolean colouredBeam(float red, float green, float blue, Sun sun) {
+        if (!(red > 0 || green > 0 || blue > 0)) return false;
+        float r = red / sun.red, g = green / sun.green, b = blue / sun.blue;
+        float most = Math.max(r, Math.max(g, b)), least = Math.min(r, Math.min(g, b));
+        return most - least > 1e-3f * most;
+    }
+
     /** Resumable primary injection: one directional ray, then at most one point
      * source per step. Reference and runtime use identical arithmetic and ordering. */
     /** Blocks the Sun's ray is followed before the sky above its end decides. */

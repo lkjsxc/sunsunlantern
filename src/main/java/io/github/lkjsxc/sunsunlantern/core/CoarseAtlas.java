@@ -16,7 +16,13 @@ public final class CoarseAtlas {
     public record Face(int x, int y, int z, int normal, float[] primary,
                        float[] first, float[] higher, float sky, boolean sunlit,
                        int emission, boolean inset, float[] celestial, int sunDetail,
-                       float[] beamLight, float[] skyLight) {
+                       float[] beamLight, float[] skyLight, boolean colouredSun) {
+        public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
+                    float sky, boolean sunlit, int emission, boolean inset, float[] celestial, int sunDetail,
+                    float[] beamLight, float[] skyLight) {
+            this(x, y, z, normal, primary, first, higher, sky, sunlit, emission, inset, celestial, sunDetail,
+                beamLight, skyLight, false);
+        }
         /** With no sources told apart: everything that is not a lamp's counts as light from a sky of strength one. */
         public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
                     float sky, boolean sunlit, int emission, boolean inset, float[] celestial, int sunDetail) {
@@ -121,7 +127,8 @@ public final class CoarseAtlas {
                     return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
                         m.skyClass(), m.sunlit(), side ? 0 : m.emission(),
                         m.normal() == 1 && material == VoxelTransport.INSET_TOP,
-                        celestial, m.sunDetail(), beam, sky);
+                        celestial, m.sunDetail(), beam, sky, m.sunlit() && VoxelTransport.colouredBeam(
+                            m.solarPrimary().r(), m.solarPrimary().g(), m.solarPrimary().b(), sun));
                 }
             };
         }
@@ -179,7 +186,8 @@ public final class CoarseAtlas {
                 values[to + 16 + c] = Float.floatToFloat16((face.emission & 15) / 15.0f
                     * VoxelTransport.emitterTint(face.emission >>> 4, c));
             }
-            values[to + 3] = Float.floatToFloat16((face.sunlit ? 3 : 1) + face.sky);
+            // As in DiffuseField.encodeFace: [5, 6] for a face the beam reached through coloured glass.
+            values[to + 3] = Float.floatToFloat16((face.sunlit ? face.colouredSun ? 5 : 3 : 1) + face.sky);
             // The three diagnostic alpha channels hold the source-independent sum.
             for (int c = 0; c < 3; c++) values[to + 7 + 4 * c] = Float.floatToFloat16(face.celestial[c]);
             if (face.inset) values[to + 19] = Float.floatToFloat16(1);

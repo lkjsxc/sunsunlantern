@@ -40,7 +40,8 @@ uint lanternCoarseHash(ivec3 cell, int face) {
 }
 
 // Alpha is zero for missing faces, one for faces excluded from filtering, and
-// the face's class plus one for eligible faces: [2, 3] in shade, [4, 5] in the beam.
+// the face's class plus one for eligible faces: [2, 3] in shade, [4, 5] in the beam, [6, 7] in a beam
+// coloured by glass.
 // The 3 by 3 Sun mask of the face lanternCoarseTable last found, or zero: bit x + 3 y across the face is
 // set where the Sun reaches it, and bit 4 is the centre, whose light the table holds.
 int lanternCoarseSunMask = 0;
@@ -60,7 +61,7 @@ vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albed
             vec4 incident = texelFetch(LanternCoarseLight, base, 0);
             if (incident.a < 1.0) return vec4(0.0);
             if (mode == 5) {
-                return vec4(vec3(incident.a - (incident.a >= 3.0 ? 3.0 : 1.0)), 1.0);
+                return vec4(vec3(incident.a - (incident.a >= 5.0 ? 5.0 : incident.a >= 3.0 ? 3.0 : 1.0)), 1.0);
             }
             if (mode == 7) {
                 vec3 axis = face < 2 ? vec3(0,1,0) : face < 4 ? vec3(0,0,1) : vec3(1,0,0);
@@ -138,6 +139,8 @@ vec4 lanternCoarseNeighbor(int level, ivec3 cell, int face, vec3 albedo, float f
     // exchange light whatever their sky classes and the beam stays exact. A face in the beam
     // and a face in shade are a whole class apart and never blend: the shadow edge stays sharp.
     if (filterClass >= 4.0) alike = float(sampleValue.a >= 4.0);
+    // A beam coloured by glass is its own face's alone: such a face exchanges with none.
+    if (filterClass >= 6.0 || sampleValue.a >= 6.0) alike = 0.0;
     return vec4(sampleValue.rgb, sampleValue.a > 1.0 ? alike : 0.0);
 }
 

@@ -280,6 +280,8 @@ final class VoxelTransportTest {
                 r += sources[0];
                 g += sources[1];
                 assertTrue(sources[0] >= sources[1] && sources[0] >= sources[2], "red stays the strongest");
+                assertEquals(layers > 0, VoxelTransport.colouredBeam(sources[0], sources[1], sources[2], sun));
+                assertEquals(layers > 0, ray.primary.colouredSun());
             }
             assertTrue(lit > 0);
             ratio[layers] = g / r;
