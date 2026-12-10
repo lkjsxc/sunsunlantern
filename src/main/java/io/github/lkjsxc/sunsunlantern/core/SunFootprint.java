@@ -46,7 +46,7 @@ final class SunFootprint implements Scene {
         int value = scene.cell(x, y, z);
         if (!uniform) return value;
         // Each lane finds its own gaps through leaves.
-        uniform = value != LEAVES && uniformCell(x, y, z, value);
+        uniform = value != LEAVES && !VoxelTransport.shaped(value) && uniformCell(x, y, z, value);
         return value;
     }
 

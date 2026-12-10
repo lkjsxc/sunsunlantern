@@ -546,7 +546,24 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         if (!state.getFluidState().isEmpty()) return VoxelTransport.BLOCKER;
         if (type == LEAVES) return VoxelTransport.LEAVES;
         if (!state.canOcclude()) return VoxelTransport.AIR;
-        return insets.computeIfAbsent(state, ShadowVolume::insetTop) ? VoxelTransport.INSET_TOP : VoxelTransport.SHAPED;
+        if (insets.computeIfAbsent(state, ShadowVolume::insetTop)) return VoxelTransport.INSET_TOP;
+        return SHAPES.computeIfAbsent(state, ShadowVolume::shape);
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<BlockState, Integer> SHAPES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The block's boxes for the ray caster: a fence stops a ray at its post and rails, not as a whole cube. */
+    private static int shape(BlockState state) {
+        var boxes = state.getOcclusionShape().toAabbs();
+        if (boxes.isEmpty() || boxes.size() > 8) return VoxelTransport.SHAPED;
+        float[] values = new float[6 * boxes.size()];
+        for (int i = 0; i < boxes.size(); i++) {
+            var box = boxes.get(i);
+            double[] v = {box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ};
+            // A fence's collision reaches above its cell; what is drawn does not.
+            for (int a = 0; a < 6; a++) values[6 * i + a] = (float) Math.clamp(v[a], 0, 1);
+        }
+        return VoxelTransport.shape(values);
     }
 
     private static boolean insetTop(BlockState state) {

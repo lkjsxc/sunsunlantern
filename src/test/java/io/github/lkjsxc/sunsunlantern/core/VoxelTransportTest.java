@@ -265,6 +265,32 @@ final class VoxelTransportTest {
         }
     }
 
+    @Test void aPostStopsOnlyTheRaysThatMeetItAndTheFloorUnderItSeesTheSky() {
+        int post = VoxelTransport.shape(new float[]{.375f, 0, .375f, .625f, 1, .625f});
+        assertEquals(post, VoxelTransport.shape(new float[]{.375f, 0, .375f, .625f, 1, .625f}));
+        assertTrue(VoxelTransport.receives(post));
+        Scene scene = new Scene() {
+            public int cell(int x, int y, int z) {
+                return y == 0 ? VoxelTransport.DIFFUSE | 0x808080 : x == 0 && y == 1 && z == 0 ? post : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return y > 0; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        var ray = new VoxelTransport.Ray();
+        // Level rays one block up: through the post, and past it through the same cell.
+        assertEquals(VoxelTransport.OCCLUDED, ray.cast(scene, -1.5, 1.5, .5, 1, 0, 0, 4, false));
+        assertTrue(ray.fullCubeHit);
+        assertEquals(VoxelTransport.AIR, ray.cast(scene, -1.5, 1.5, .1, 1, 0, 0, 4, false));
+        // From the floor under the post, straight up: the covered centre speaks for the rest of the face.
+        assertEquals(VoxelTransport.SKY, ray.cast(scene, .5, 1.0001, .5, 0, 1, 0, 8, true));
+        Sun light = detailBeam(.3);
+        var field = new DiffuseField(scene, DETAIL_DOMAIN, light, Quality.FULL);
+        finishImage(field, DETAIL_DOMAIN, false);
+        float under = field.incident(0, 0, 0, 1)[0], open = field.incident(2, 0, 2, 1)[0];
+        assertTrue(open > 0);
+        assertEquals(open, under, .05f * open, "the floor under a post is lit as the floor beside it");
+    }
+
     @Test void lightIsStoredBySourceForAStrengthOfOne() {
         Scene scene = roof(VoxelTransport.DIFFUSE | 0xffffff, 3, VoxelTransport.DIFFUSE | 0x808080);
         double y = 1 / Math.sqrt(1.09);

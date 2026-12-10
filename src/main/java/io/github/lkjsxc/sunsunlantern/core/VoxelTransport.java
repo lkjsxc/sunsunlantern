@@ -14,6 +14,54 @@ public final class VoxelTransport {
     /** A block that is not a full cube (stairs, a fence, a wall, an upper slab). Absorbs incoming rays like
      * BLOCKER; the faces of its cube sample lighting for display. */
     public static final int SHAPED = 3;
+    /** From here up to DIFFUSE: a SHAPED block whose boxes are known. A ray is stopped by the boxes alone,
+     * so a fence post shades a post's width and the floor under it sees the sky. See {@link #shape}. */
+    public static final int SHAPE_BASE = 1 << 16;
+    private static final int MAX_SHAPES = 1 << 16;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Integer> SHAPE_IDS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final float[][] SHAPES = new float[MAX_SHAPES][];
+    private static int shapeCount;
+
+    /**
+     * The material of a block made of the given boxes, six numbers each (least x, y, z, greatest x, y, z)
+     * within the unit cube. The same boxes give the same material for as long as the game runs.
+     */
+    public static int shape(float[] boxes) {
+        if (boxes.length == 0 || boxes.length % 6 != 0) throw new IllegalArgumentException("boxes");
+        Integer id = SHAPE_IDS.computeIfAbsent(java.util.Arrays.toString(boxes), key -> {
+            synchronized (SHAPES) {
+                if (shapeCount >= MAX_SHAPES) return -1;
+                SHAPES[shapeCount] = boxes.clone();
+                return shapeCount++;
+            }
+        });
+        return id < 0 ? SHAPED : SHAPE_BASE + id;
+    }
+
+    static boolean shaped(int material) { return material >= SHAPE_BASE && material < DIFFUSE; }
+
+    /**
+     * Whether a ray is stopped inside a shaped cell between {@code from} and {@code to} along it. A box
+     * the ray starts inside is passed over: a face whose centre a post covers is lit as the rest of it is.
+     */
+    static boolean hitsShape(int material, int cx, int cy, int cz, double ox, double oy, double oz,
+                             double dx, double dy, double dz, double from, double to) {
+        float[] boxes = SHAPES[material - SHAPE_BASE];
+        double[] o = {ox - cx, oy - cy, oz - cz}, d = {dx, dy, dz};
+        for (int b = 0; b < boxes.length; b += 6) {
+            double near = from, far = to;
+            boolean inside = from <= 0;
+            for (int a = 0; a < 3 && near <= far; a++) {
+                double lo = boxes[b + a], hi = boxes[b + 3 + a];
+                if (o[a] < lo || o[a] > hi) inside = false;
+                if (d[a] == 0) { if (o[a] < lo || o[a] > hi) near = Double.POSITIVE_INFINITY; continue; }
+                double t0 = (lo - o[a]) / d[a], t1 = (hi - o[a]) / d[a];
+                near = Math.max(near, Math.min(t0, t1)); far = Math.min(far, Math.max(t0, t1));
+            }
+            if (near <= far && !inside) return true;
+        }
+        return false;
+    }
     /** Leaves: a cube of foliage with gaps. Each ray finds its own way through: whether it passes depends
      * on where it enters the cell and how far it runs inside, so a canopy throws broken shade and lets sky
      * light through. Everything else treats it as BLOCKER. */
@@ -151,11 +199,13 @@ public final class VoxelTransport {
 
     /** Whether the cell's exposed cube faces are solved for display. */
     public static boolean receives(int material) {
-        return material >= DIFFUSE || material == INSET_TOP || material == SHAPED;
+        return material >= DIFFUSE || material == INSET_TOP || material == SHAPED || shaped(material);
     }
 
     static boolean exposed(Scene scene, int x, int y, int z, int normal) {
-        return scene.cell(x + DX[normal], y + DY[normal], z + DZ[normal]) == AIR;
+        // A face against a fence or a stair is seen past it.
+        int beside = scene.cell(x + DX[normal], y + DY[normal], z + DZ[normal]);
+        return beside == AIR || shaped(beside);
     }
 
     static double point(int block, int normal) {
@@ -220,7 +270,12 @@ public final class VoxelTransport {
             double tz = dz == 0 ? Double.POSITIVE_INFINITY : (cz + (sz > 0 ? 1 : 0) - oz) / dz;
             double ix = 1 / Math.abs(dx), iy = 1 / Math.abs(dy), iz = 1 / Math.abs(dz);
             int material = cell(scene, cx, cy, cz);
-            if (material != AIR) {
+            if (shaped(material)) {
+                if (hitsShape(material, cx, cy, cz, ox, oy, oz, dx, dy, dz, 0, Math.min(end, Math.min(tx, Math.min(ty, tz))))) {
+                    fullCubeHit = true;
+                    return OCCLUDED;
+                }
+            } else if (material != AIR) {
                 fullCubeHit = diffuse(material);
                 return OCCLUDED;
             }
@@ -236,7 +291,7 @@ public final class VoxelTransport {
                     int contact = cell(scene, cx + ((side & 1) != 0 ? sx : 0),
                         cy + ((side & 2) != 0 ? sy : 0), cz + ((side & 4) != 0 ? sz : 0));
                     // A ray along the edge of leaves passes between them.
-                    if (contact != AIR && contact != LEAVES) {
+                    if (contact != AIR && contact != LEAVES && !shaped(contact)) {
                         fullCubeHit = diffuse(contact);
                         return OCCLUDED;
                     }
@@ -247,6 +302,17 @@ public final class VoxelTransport {
                 if (crossZ) { cz += sz; tz += iz; }
                 material = cell(scene, cx, cy, cz);
                 if (material == AIR) continue;
+                if (shaped(material)) {
+                    double exit = Math.min(tx, Math.min(ty, tz));
+                    if (!hitsShape(material, cx, cy, cz, ox, oy, oz, dx, dy, dz, t, Math.min(exit, end))) continue;
+                    x = cx;
+                    y = cy;
+                    z = cz;
+                    normal = crossX ? (sx > 0 ? 4 : 5) : crossY ? (sy > 0 ? 0 : 1) : (sz > 0 ? 2 : 3);
+                    // Stopped by a box: the ray's own answer stands, not its face centre's.
+                    fullCubeHit = true;
+                    return OCCLUDED;
+                }
                 if (material == LEAVES) {
                     double exit = Math.min(tx, Math.min(ty, tz));
                     if (passesLeaves(cx, cy, cz, ox + dx * t, oy + dy * t, oz + dz * t,
