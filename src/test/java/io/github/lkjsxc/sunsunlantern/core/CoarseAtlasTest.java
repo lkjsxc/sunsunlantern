@@ -25,6 +25,14 @@ class CoarseAtlasTest {
                 new float[3], 512))));
     }
 
+    @Test void theAtlasKnowsWhetherTheBeamOrTheSkyReachesAnyFace() {
+        var lamp = face(1, 2, 3, 1, 1);
+        assertEquals(0, new CoarseAtlas(java.util.List.of(lamp)).celestialPeak());
+        var open = new CoarseAtlas.Face(2, 2, 3, 5, lamp.primary(), lamp.first(), lamp.higher(), .25f, true, 0, false,
+            new float[]{.5f, .5f, .5f}, 0, new float[]{.125f, .375f, .25f}, new float[]{.0625f, .0625f, .0625f});
+        assertEquals(.375f, new CoarseAtlas(java.util.List.of(lamp, open)).celestialPeak());
+    }
+
     @Test void worldAddressesSeparatePlanesNormalsNegativeAndLargeCoordinates() {
         var faces = new ArrayList<CoarseAtlas.Face>();
         for (int x : new int[]{-30_000_000, -3, -1, 0, 1, 30_000_000}) {

@@ -238,6 +238,8 @@ final class CoarseTiles {
         // The Sun of that solve, and whether the last need() found nothing but the Sun changed.
         Sun sun;
         boolean sunOnly;
+        // The most light from the beam or the sky any face of that solve holds (CoarseAtlas.celestialPeak).
+        float celestial = Float.POSITIVE_INFINITY;
         // Needs nothing for checkedGeneration, and no section its rays read has changed since that was found.
         boolean checked;
         CoarseField field;
@@ -278,6 +280,9 @@ final class CoarseTiles {
      * The textures and directory the tile sets share, and the clock their fades run on. Each set
      * borrows rows from the one table texture and writes its own directory blocks.
      */
+    /** The light from a beam or a sky of strength one below which a tile away from the camera leaves the Sun's steps out. */
+    private static final float SUNLESS = Float.parseFloat(System.getProperty("sunsunlantern.tileSunless", "0.002"));
+
     /** For tests: the tile texture is at most this high, as on a device with a small limit. */
     private static final int PAGE_ROWS = Integer.getInteger("sunsunlantern.tilePageRows", 0);
 
@@ -538,7 +543,7 @@ final class CoarseTiles {
         if (row < 0) {
             // Nothing to show, or no room nearer than what is already shown.
             release(tile);
-            settle(tile, job);
+            settle(tile, job, done.atlas());
             if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows=0 workerNs={} relit={}",
                 now, job.key, done.atlas().faces(), done.workerNs(), done.relit());
             trimFields();
@@ -548,7 +553,8 @@ final class CoarseTiles {
         uploadedRows = 0; uploadNs = uploadPeakNs = 0;
     }
 
-    private void settle(Tile tile, Job job) {
+    private void settle(Tile tile, Job job, CoarseAtlas atlas) {
+        tile.celestial = atlas.celestialPeak();
         tile.solved = job.plan; tile.scene = job.scene; tile.generation = job.generation; tile.sun = job.sun;
         tile.checked = false;
     }
@@ -578,7 +584,7 @@ final class CoarseTiles {
         tile.faces = atlas.faces(); tile.mask = atlas.mask();
         if (store.clockMs(clock) >= tile.appearStart + tile.appearMs) tile.appearMs = 0;
         store.directory.set(level, tile.key.x, tile.key.y, tile.key.z, tile.row, tile.mask, tile.appearStart, tile.appearMs);
-        settle(tile, job);
+        settle(tile, job, atlas);
         replaced++;
         if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} usedRows={} generation={} replaced=true",
             now, job.key, atlas.faces(), atlas.height(), done.workerNs(), done.relit(), store.directory.usedRows(), job.generation);
@@ -662,11 +668,11 @@ final class CoarseTiles {
         if (tile.stagedRow >= 0) store.directory.free(tile.stagedRow, tile.stagedRows);
         tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
         tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation;
-        settle(tile, job);
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} level={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} phaseNs={}",
+        settle(tile, job, atlas);
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} level={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} celestial={} phaseNs={}",
             now, level, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
             uploading.done.field().faceCount(), tile.fieldBytes, store.directory.usedRows(), job.generation, uploadNs, uploadPeakNs,
-            job.detail, java.util.Arrays.toString(uploading.done.phaseNs()));
+            job.detail, atlas.celestialPeak(), java.util.Arrays.toString(uploading.done.phaseNs()));
         uploading = null;
         trimFields();
     }
@@ -990,6 +996,13 @@ final class CoarseTiles {
         }
         Need need = tile.need(plan, captured, generation);
         if (need == Need.NONE) {
+            tile.checked = true; tile.checkedGeneration = generation;
+            return Step.SETTLED;
+        }
+        // A tile away from the camera that neither the beam nor the sky reaches, directly or bounced, has nothing
+        // that moves with the Sun: its table holds lamps' light alone. Deep caves were 64 of the 214 solves a step
+        // at a render distance of 16 chunks, and three in five of them whole solves for links that did not fit.
+        if (tile.sunOnly && !leads(key) && tile.celestial <= SUNLESS) {
             tile.checked = true; tile.checkedGeneration = generation;
             return Step.SETTLED;
         }
