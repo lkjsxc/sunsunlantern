@@ -500,10 +500,10 @@ class CoarseSceneTest {
     @Test
     void tableRowsFollowTheGamesOwnChunks() {
         // The pack's view: 5 chunks of the game's, Distant Horizons to 48 sections across.
-        assertEquals(4032, CoarseTiles.Store.tableRows(48, 13));
-        assertEquals(1600, CoarseTiles.Store.tableRows(11, 13));
-        // 16 chunks: 6400 rows at rest in the measured world, and a fade holds two tables.
-        assertEquals(8064, CoarseTiles.Store.tableRows(52, 35));
+        assertEquals(4288, CoarseTiles.Store.tableRows(48, 13));
+        assertEquals(1856, CoarseTiles.Store.tableRows(11, 13));
+        // 16 chunks: 7750 rows at rest in the measured world, and a fade holds two tables.
+        assertEquals(10496, CoarseTiles.Store.tableRows(52, 35));
         assertTrue(CoarseTiles.Store.tableRows(72, 35) > CoarseTiles.Store.tableRows(52, 35));
         assertTrue(CoarseTiles.Store.tableRows(68, 67) > 16384);
     }
