@@ -41,15 +41,16 @@ public final class CoarseAtlas {
     private final int[][] keys;
     private final short[][] light;
     private final int mask, faces, probes;
+    private final float celestialPeak;
 
     public CoarseAtlas(List<Face> entries) { this(finish(new Builder(entries))); }
     private CoarseAtlas(CoarseAtlas source) {
         keys = source.keys; light = source.light; mask = source.mask;
-        faces = source.faces; probes = source.probes;
+        faces = source.faces; probes = source.probes; celestialPeak = source.celestialPeak;
     }
     private CoarseAtlas(Builder source) {
         keys = source.keys; light = source.light; mask = source.capacity - 1;
-        faces = source.faces; probes = source.maximum;
+        faces = source.faces; probes = source.maximum; celestialPeak = source.celestialPeak;
     }
     private static CoarseAtlas finish(Builder builder) {
         while (!builder.complete()) builder.advance(Long.MAX_VALUE);
@@ -64,6 +65,7 @@ public final class CoarseAtlas {
         private int[][] keys;
         private short[][] light;
         private int capacity, row, maximum;
+        private float celestialPeak;
         private Iterator<Face> iterator;
         private CoarseAtlas result;
         public Builder(List<Face> entries) { this(entries.size(), entries::iterator); }
@@ -139,7 +141,7 @@ public final class CoarseAtlas {
                 primary.b() + first.b() + higher.b()};
         }
         private void reset(int capacity) {
-            this.capacity = capacity; row = maximum = 0;
+            this.capacity = capacity; row = maximum = 0; celestialPeak = 0;
             keys = new int[capacity / WIDTH][]; light = new short[capacity / WIDTH][];
             iterator = source.get();
         }
@@ -182,6 +184,7 @@ public final class CoarseAtlas {
                 // The same light by its source: the Sun's beam, the sky, lamps. See DiffuseField.encodeFace.
                 values[to + 4 + c] = Float.floatToFloat16(face.beamLight[c]);
                 values[to + 8 + c] = Float.floatToFloat16(face.skyLight[c]);
+                celestialPeak = Math.max(celestialPeak, Math.max(face.beamLight[c], face.skyLight[c]));
                 values[to + 12 + c] = Float.floatToFloat16(Math.max(0, total - face.celestial[c]));
                 values[to + 16 + c] = Float.floatToFloat16((face.emission & 15) / 15.0f
                     * VoxelTransport.emitterTint(face.emission >>> 4, c));
@@ -224,6 +227,9 @@ public final class CoarseAtlas {
     public int height() { return keys.length; }
     public int faces() { return faces; }
     public int maximumProbes() { return probes; }
+    /** The most light any face holds from a beam or a sky of strength one, in any channel: zero where neither
+     * reaches, directly or bounced. */
+    public float celestialPeak() { return celestialPeak; }
     public long bufferBytes() { return (long) keys.length * ROW_BYTES; }
     public void keys(ByteBuffer target, int row, int rows) {
         var integers = target.asIntBuffer();
