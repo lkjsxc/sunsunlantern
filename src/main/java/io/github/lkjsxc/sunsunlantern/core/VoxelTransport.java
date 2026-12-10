@@ -92,16 +92,22 @@ public final class VoxelTransport {
     static final double LEAF_PASS = 0.55;
 
     /**
-     * Stained glass of the given colour (0xRRGGBB): it passes the same share of rays as {@link #STAINED_GLASS},
-     * and a ray that gets through keeps of each channel the colour's own share of it, so the Sun behind red
-     * glass is red. The same colour gives the same material for as long as the game runs; past sixteen
+     * Stained glass of the given colour (0xRRGGBB): a filter, not a block with gaps. Every ray passes it and
+     * keeps of each channel the colour's share per block crossed, so the Sun behind red glass is evenly red
+     * and darker behind two blocks of it. The same colour gives the same material for as long as the game runs; past sixteen
      * colours the glass is {@link #STAINED_GLASS}, without colour.
      */
     public static int stainedGlass(int rgb) {
         Integer id = GLASS_IDS.computeIfAbsent(rgb & 0xFFFFFF, key -> {
             synchronized (GLASS_COLOURS) {
                 if (glassCount >= MAX_GLASS_COLOURS) return -1;
-                for (int c = 0; c < 3; c++) GLASS_COLOURS[3 * glassCount + c] = ((key >>> (16 - 8 * c)) & 255) / 255f;
+                double most = Math.max(1, Math.max(key >>> 16 & 255, Math.max(key >>> 8 & 255, key & 255))) / 255.0;
+                for (int c = 0; c < 3; c++) {
+                    // The brightest channel keeps most (0.9 of it for white glass, less for dark glass); the others
+                    // by the square of their share of it, so one block of red passes little green or blue.
+                    double share = ((key >>> (16 - 8 * c)) & 255) / 255.0 / most;
+                    GLASS_COLOURS[3 * glassCount + c] = (float) (0.9 * Math.sqrt(most) * share * share);
+                }
                 return glassCount++;
             }
         });
@@ -125,7 +131,9 @@ public final class VoxelTransport {
             case ICE -> 0.75;
             case HONEY -> 0.4;
             case SLIME -> 0.6;
-            default -> material >= STAINED_GLASS && material < GLASS_END ? 0.6 : 0;
+            case STAINED_GLASS -> 0.6;
+            // Stained glass of a known colour filters every ray: see stainedGlass.
+            default -> material >= COLOURED_GLASS && material < GLASS_END ? 1 : 0;
         };
     }
     public static final int DIFFUSE = 1 << 24;

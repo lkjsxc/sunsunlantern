@@ -254,7 +254,9 @@ final class VoxelTransportTest {
         int red = VoxelTransport.stainedGlass(0xB02E26);
         assertEquals(red, VoxelTransport.stainedGlass(0xB02E26), "one colour, one material");
         assertTrue(VoxelTransport.partial(red));
-        assertEquals(VoxelTransport.passRate(VoxelTransport.STAINED_GLASS), VoxelTransport.passRate(red));
+        assertEquals(1, VoxelTransport.passRate(red), "coloured glass filters, it has no gaps");
+        assertTrue(VoxelTransport.transmittance(red, 0) > 0.6f && VoxelTransport.transmittance(red, 1) < 0.1f
+            && VoxelTransport.transmittance(red, 2) < 0.1f, "one block of red keeps most red, little green or blue");
         var sun = new Sun(0, 1, 0, 1);
         double[] ratio = new double[3];
         // No glass, one layer, then two: the floor's beam keeps less green, and less again, for its red.
@@ -283,12 +285,13 @@ final class VoxelTransportTest {
                 assertEquals(layers > 0, VoxelTransport.colouredBeam(sources[0], sources[1], sources[2], sun));
                 assertEquals(layers > 0, ray.primary.colouredSun());
             }
-            assertTrue(lit > 0);
+            assertEquals(900, lit, "every face under the glass is lit");
             ratio[layers] = g / r;
         }
         double clear = ratio[0], once = ratio[1], twice = ratio[2];
-        assertEquals(clear * (0x2E / (double) 0xB0), once, 1e-4);
-        assertEquals(once * (0x2E / (double) 0xB0), twice, 1e-4);
+        double filter = VoxelTransport.transmittance(red, 1) / (double) VoxelTransport.transmittance(red, 0);
+        assertEquals(clear * filter, once, 1e-4 * clear);
+        assertEquals(once * filter, twice, 1e-4 * once);
 
         // Glass of no known colour and the other partial blocks pass the Sun as it is.
         // The detail word gives the beam without colour: under coloured glass the centre's answer stands.
