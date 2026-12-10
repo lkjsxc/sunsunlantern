@@ -284,6 +284,9 @@ public final class VoxelTransport {
         boolean crossedPartial;
         /** Of each of red, green and blue, the share the last ray kept through the coloured glass it passed. */
         float keptRed = 1, keptGreen = 1, keptBlue = 1;
+
+        /** The last ray that got through kept less of some channel than of another: it passed coloured glass. */
+        boolean coloured() { return keptRed != 1 || keptGreen != 1 || keptBlue != 1; }
         /** Blocks to a side of one of the scene's cells: the path through a merged cell of leaves is longer. */
         double cellBlocks = 1;
         SectionDependencies.Recorder dependencies;
@@ -440,6 +443,20 @@ public final class VoxelTransport {
         return unit < Math.pow(passRate(material), Math.max(blocks, 0));
     }
 
+    /**
+     * Whether one lane of a face's 3 by 3 Sun detail is lit, from the lane's ray just cast and the face's centre.
+     * The detail word gives or takes away the beam without colour, so where the Sun came through coloured glass
+     * the centre's answer stands: a face lit through it takes no dark lanes (they would take away more beam than
+     * it has), and a lane lit through it does not light a face in shade (it would be white). Under coloured
+     * glass the light falls by whole faces.
+     */
+    static boolean laneLit(Ray ray, int hit, boolean centreLit, boolean centreColoured) {
+        if (centreLit && centreColoured) return true;
+        if (hit == SKY) return centreLit || !ray.coloured();
+        // Past a blocker that is not a cube the centre's answer stands.
+        return !ray.fullCubeHit && centreLit;
+    }
+
     /** Resumable primary injection: one directional ray, then at most one point
      * source per step. Reference and runtime use identical arithmetic and ordering. */
     /** Blocks the Sun's ray is followed before the sky above its end decides. */
@@ -451,7 +468,7 @@ public final class VoxelTransport {
         private float red, green, blue;
         // The beam's and the sky's share of the sum above; the rest came from lamps.
         private float solarRed, solarGreen, solarBlue, skyRed, skyGreen, skyBlue;
-        private boolean sunlit;
+        private boolean sunlit, colouredSun;
         private List<Emitter> lights;
         private List<HeldLight> held;
         private int emitter, heldEmitter;
@@ -480,6 +497,7 @@ public final class VoxelTransport {
             double cosine = nx * sun.x + ny * sun.y + nz * sun.z;
             sunlit = sun.power > 0 && cosine > 0
                 && ray.castSun(scene, sun, px, py, pz, sunReach, cellBlocks) == SKY;
+            colouredSun = sunlit && ray.coloured();
             float solar = sunlit ? (float) cosine * sun.power : 0;
             float sky = sun.skyPower * skyVisibility;
             // Through stained glass the beam keeps its colour: the whole face takes what its centre's ray kept.
@@ -498,6 +516,9 @@ public final class VoxelTransport {
         boolean complete() { return emitter == lights.size() && heldEmitter == held.size(); }
 
         boolean sunlit() { return sunlit; }
+
+        /** The beam reached the face through coloured glass, see {@link #laneLit}. */
+        boolean colouredSun() { return colouredSun; }
 
         void step(Scene scene, Ray ray) {
             if (emitter < lights.size()) {

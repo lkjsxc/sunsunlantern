@@ -121,6 +121,8 @@ public final class CoarseField {
         int group, emission;
         float skyVisibility, skyClass;
         boolean sunlit;
+        // The beam reached the centre through coloured glass (see VoxelTransport.laneLit).
+        boolean colouredSun;
         // The Sun's ray from the centre met leaves or another partial block: its lanes may each find their own gap.
         boolean throughLeaves;
         // The Sun on a 3 by 3 grid across a face the shadow's edge crosses (SunDetail's mask), or zero.
@@ -442,6 +444,7 @@ public final class CoarseField {
         hasEmitterLight |= member.primary[0] != member.primary[3]
             || member.primary[1] != member.primary[4] || member.primary[2] != member.primary[5];
         member.sunlit = ray.primary.sunlit();
+        member.colouredSun = ray.primary.colouredSun();
         member.emission = scene.emission(member.x, member.y, member.z);
         primaryStarted = false;
         if (++primaryCursor == members.size()) phase = Phase.DETAIL;
@@ -474,8 +477,8 @@ public final class CoarseField {
                 double z = pz + (VoxelTransport.DZ[normal] == 0 ? v : 0);
                 int hit = ray.castSun(scene, sun, x, y, z, sunReach, cellBlocks);
                 visibilityRays++;
-                // Past a blocker that is not a cube the centre's answer stands, as in the near field.
-                if (hit == VoxelTransport.SKY || !ray.fullCubeHit && member.sunlit) mask |= 1 << sample;
+                // As in the near field: past a blocker that is not a cube, or coloured glass, the centre's answer stands.
+                if (VoxelTransport.laneLit(ray, hit, member.sunlit, member.colouredSun)) mask |= 1 << sample;
             }
             if (mask != 0 && mask != SunDetail.MASK) member.sunDetail = mask;
         }

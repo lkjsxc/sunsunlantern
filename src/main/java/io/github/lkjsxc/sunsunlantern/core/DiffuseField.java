@@ -743,7 +743,7 @@ public final class DiffuseField {
         // Like the center primary, these 56-block rays are re-traced on every ticket.
         // The cached donor recorder only covers 12/18 blocks and is intentionally not attached.
         int hit = ray.castSun(scene, sun, x, y, z, 56, 1);
-        boolean lit = hit == VoxelTransport.SKY || !ray.fullCubeHit && ray.primary.sunlit();
+        boolean lit = VoxelTransport.laneLit(ray, hit, ray.primary.sunlit(), ray.primary.colouredSun());
         if (lit) detailMask |= 1 << detailSample;
         else detailMask &= ~(1 << detailSample);
         detailRays++;

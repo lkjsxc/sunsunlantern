@@ -289,6 +289,27 @@ final class VoxelTransportTest {
         assertEquals(once * (0x2E / (double) 0xB0), twice, 1e-4);
 
         // Glass of no known colour and the other partial blocks pass the Sun as it is.
+        // The detail word gives the beam without colour: under coloured glass the centre's answer stands.
+        Scene glass = new Scene() {
+            public int cell(int x, int y, int z) { return y == 4 ? red : VoxelTransport.AIR; }
+            public boolean openSky(int x, int y, int z) { return y > 0; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        var lane = new VoxelTransport.Ray();
+        int through = 0;
+        for (int x = 0; x < 30; x++) {
+            int hit = lane.castSun(glass, sun, x + 0.5, 1.0001, 0.5, 56, 1);
+            if (hit != VoxelTransport.SKY) {
+                assertTrue(VoxelTransport.laneLit(lane, hit, true, true), "a face lit through glass takes no dark lane");
+                continue;
+            }
+            through++;
+            assertTrue(lane.coloured());
+            assertFalse(VoxelTransport.laneLit(lane, hit, false, false), "no white lane on a face in shade");
+            assertTrue(VoxelTransport.laneLit(lane, hit, true, false));
+        }
+        assertTrue(through > 0);
+
         Scene plain = new Scene() {
             public int cell(int x, int y, int z) { return y == 4 ? VoxelTransport.STAINED_GLASS : VoxelTransport.AIR; }
             public boolean openSky(int x, int y, int z) { return y > 0; }
