@@ -2,19 +2,25 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 
-/** Shading-only 3x3 visibility. All nonzero words are exact integers below 2048 in size in binary16.
+/** Shading-only 3x3 visibility. A word is zero for a face lit as its stored light says, or holds: the
+ * nine thirds that are fully in the beam (bits 0-8), the retained Sun (bits 9-10), whether the stored light
+ * is the beam's (bit 11), and how much of the beam the other thirds get, in sevenths (bits 12-14): the shade
+ * of a chain covers part of a third. In a texture the word is a binary16 bit pattern, see {@link #half}.
  * A negative word holds its mask for good: it was traced for a face out of the ticket's Region (a shadow
  * through leaves), and the Region's fade does not apply to it. */
 public final class SunDetail {
     public static final int MASK = 511, CENTER = 4, KEYS = 4, UNIFORM_BYTES = KEYS * 48;
+    /** The parts a shaded third's share of the beam is counted in; the largest share stored is one less. */
+    public static final int LEVELS = 7;
+    private static final int BASE = 1 << 11, LEVEL_SHIFT = 12;
     /** Camera block and inclusive receiver-cell radius fixed when the ticket is issued. */
     public record Region(int x, int y, int z, int radius) {}
     private SunDetail() {}
 
+    /** Thirds wholly lit or wholly dark; the stored light is the centre third's. */
     public static int word(int mask, int key) {
         if (mask == 0 || mask == MASK || key < 0) return 0;
-        if ((mask & ~MASK) != 0 || key >= KEYS) throw new IllegalArgumentException("invalid sun detail");
-        return mask | key << 9;
+        return word(mask, key, (mask >>> CENTER & 1) != 0, 0);
     }
 
     /** A word whose mask stands wherever the face is: the Region does not fade it. */
@@ -23,22 +29,58 @@ public final class SunDetail {
         return unbounded ? -word : word;
     }
 
+    /**
+     * @param mask  the thirds wholly in the beam
+     * @param base  whether the face's stored light has the beam in it
+     * @param level the beam's share on every other third, in parts of {@link #LEVELS}
+     */
+    public static int word(int mask, int key, boolean base, int level) {
+        if (key < 0) return 0;
+        if ((mask & ~MASK) != 0 || key >= KEYS || level < 0 || level >= LEVELS) throw new IllegalArgumentException("invalid sun detail");
+        if (mask == MASK && base || mask == 0 && !base && level == 0) return 0;
+        return mask | key << 9 | (base ? BASE : 0) | level << LEVEL_SHIFT;
+    }
+
+    /** The word as the bits of a binary16 number: every pattern used is a finite, normal number, so a
+     * texture holds it and a shader reads it back exactly (lanternSunDetail). */
+    public static short half(int word) {
+        return word == 0 ? 0 : (short) (Math.abs(word) + 1024 | (word < 0 ? 0x8000 : 0));
+    }
+
+    public static int fromHalf(short half) {
+        int bits = half & 0x7FFF;
+        if (bits == 0) return 0;
+        return half < 0 ? 1024 - bits : bits - 1024;
+    }
+
+    /** {@link #fromHalf} for the number a texture channel reads as. */
+    public static int fromChannel(float value) { return fromHalf(Float.floatToFloat16(value)); }
+
     public static boolean unbounded(int word) { return word < 0; }
     /** The Region a word's lookup fades by: none for an unbounded word. */
     public static Region region(int word, Region region) { return word < 0 ? null : region; }
-    public static int key(int word) { return Math.abs(word) >>> 9; }
-    public static int center(int word) { return Math.abs(word) >>> CENTER & 1; }
+    public static int key(int word) { return Math.abs(word) >>> 9 & 3; }
+    /** Whether the face's stored light has the beam in it. */
+    public static int center(int word) { return Math.abs(word) >>> 11 & 1; }
+    /** The beam's share on a third. */
+    public static float lit(int word, int sample) {
+        return (Math.abs(word) >>> sample & 1) != 0 ? 1 : shade(word);
+    }
+    /** The beam's share on the thirds not wholly in it. */
+    public static float shade(int word) { return (Math.abs(word) >>> LEVEL_SHIFT) / (float) LEVELS; }
 
     public static int sample(double u, double v) {
         return Math.clamp((int) Math.floor(u * 3), 0, 2) + 3 * Math.clamp((int) Math.floor(v * 3), 0, 2);
     }
 
     public static float difference(int word, int sample) {
-        return word == 0 ? 0 : (Math.abs(word) >>> sample & 1) - center(word);
+        return word == 0 ? 0 : lit(word, sample) - center(word);
     }
 
     public static float meanDifference(int word) {
-        return word == 0 ? 0 : Integer.bitCount(Math.abs(word) & MASK) / 9.0f - center(word);
+        if (word == 0) return 0;
+        int full = Integer.bitCount(Math.abs(word) & MASK);
+        return (full + (9 - full) * shade(word)) / 9.0f - center(word);
     }
 
     /** Move a mask boundary toward the face edge as detail leaves the ticket's cube. */
@@ -79,9 +121,9 @@ public final class SunDetail {
 
         float difference(int word) {
             if (word == 0) return 0;
-            int lit = 0, bits = Math.abs(word);
-            for (int bit = 0; bit < 9; bit++) if ((bits & (1 << bit)) != 0) lit += counts[bit];
-            return (float) lit / total - center(word);
+            float lit = 0;
+            for (int bit = 0; bit < 9; bit++) lit += counts[bit] * lit(word, bit);
+            return lit / total - center(word);
         }
     }
 

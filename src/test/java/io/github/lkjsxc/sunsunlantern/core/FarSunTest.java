@@ -83,9 +83,9 @@ class FarSunTest {
             // The ray from the top of x = 29 ends beside the wall's edge; from x = 30 it ends past the wall.
             assertEquals(0, Float.float16ToFloat(image[domain.face(26, 0, 0, 1) * DiffuseField.LAYERS * 4]), 1e-6);
             assertTrue(Float.float16ToFloat(image[domain.face(31, 0, 0, 1) * DiffuseField.LAYERS * 4]) > 0.1f);
-            assertNotEquals(0, (int) Float.float16ToFloat(image[domain.face(29, 0, 0, 1) * DiffuseField.LAYERS * 4 + 11]),
+            assertNotEquals(0, SunDetail.fromHalf(image[domain.face(29, 0, 0, 1) * DiffuseField.LAYERS * 4 + 11]),
                 "the face the far shadow's edge crosses holds a mask");
-            assertEquals(0, (int) Float.float16ToFloat(image[domain.face(26, 0, 0, 1) * DiffuseField.LAYERS * 4 + 11]));
+            assertEquals(0, SunDetail.fromHalf(image[domain.face(26, 0, 0, 1) * DiffuseField.LAYERS * 4 + 11]));
             assertEquals(0, field.sunDetailRays(), "open ground needs no rays through the cells for it");
         }
     }

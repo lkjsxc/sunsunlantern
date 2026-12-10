@@ -120,7 +120,7 @@ public final class GiDisplayHistory {
         return key;
     }
 
-    private static int detailKey(short word) { return SunDetail.key((int) Float.float16ToFloat(word)); }
+    private static int detailKey(short word) { return SunDetail.key(SunDetail.fromHalf(word)); }
 
     private boolean previousDetailLive(int face) {
         return previousDetail[face] != 0 && fading.get(face / FACES)

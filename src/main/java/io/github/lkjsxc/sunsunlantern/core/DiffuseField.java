@@ -180,6 +180,9 @@ public final class DiffuseField {
     private final SunFootprint sunFootprint = new SunFootprint();
     private int detailX, detailY, detailZ, detailKey = -1, detailMask, detailSample = 9;
     private boolean detailUnbounded;
+    // The beam's share of each third whose rays met a block stopped at its boxes; -1 for a third one ray settled.
+    private final float[] detailShare = new float[9];
+    private boolean detailShared;
     private long detailRays, detailCandidates, detailCertified;
     private int mixedSunFaces;
     private final int size, facesPerRow, faceCount;
@@ -677,6 +680,8 @@ public final class DiffuseField {
                 current.directSky, heldLights);
             detailMask = 0;
             detailSample = 9;
+            detailShared = false;
+            boolean primaryShape = ray.crossedShape;
             // A mask traced through leaves holds wherever the camera goes: the Region does not fade it.
             detailUnbounded = (detail || leafCandidate) && sunFootprint.leaves;
             if (leafCandidate && sunFootprint.leaves && (ray.primary.sunlit() || ray.fullCubeHit)) {
@@ -693,6 +698,11 @@ public final class DiffuseField {
                     detailSample = 0;
                 }
             }
+            if (detailSample == 0) {
+                java.util.Arrays.fill(detailShare, -1);
+                // The centre third has the primary ray at its middle.
+                if (primaryShape) shareSunDetail(normal, SunDetail.CENTER, ray.primary.sunlit());
+            }
             phase = 3;
         } else if (detailSample < 9) {
             traceSunDetail(normal);
@@ -706,7 +716,7 @@ public final class DiffuseField {
             byte emission = (byte) scene.emission(blockX, blockY, blockZ);
             // A retrace can select identical sky and radiance even when its donor
             // links change. The links still drive every affected Jacobi gather.
-            short word = Float.floatToFloat16(SunDetail.word(detailMask, detailKey, detailUnbounded));
+            short word = SunDetail.half(detailWord(ray.primary.sunlit()));
             if (changed || changedMaterial || previousSkyClass != current.skyClass || current.sunlit != ray.primary.sunlit()
                 || current.emission != emission || current.sunDetail != word) changedOutput(face);
             current.sunDetail = word;
@@ -747,7 +757,61 @@ public final class DiffuseField {
         if (lit) detailMask |= 1 << detailSample;
         else detailMask &= ~(1 << detailSample);
         detailRays++;
+        if (ray.crossedShape) shareSunDetail(normal, detailSample, lit);
         if (++detailSample == 4) detailSample++; // the center is the original primary ray
+    }
+
+    /** Rays to a side of a third in {@link #shareSunDetail}. */
+    static final int SHARE_RAYS = 4;
+
+    /**
+     * The beam's share of one third whose middle ray passed a block stopped at its boxes: a chain or a
+     * post is narrower than the third, and one ray would call all of it dark or all of it lit.
+     */
+    private void shareSunDetail(int normal, int sample, boolean middle) {
+        int lit = 0;
+        for (int j = 0; j < SHARE_RAYS; j++) {
+            for (int i = 0; i < SHARE_RAYS; i++) {
+                double u = (sample % 3 - 1 + (i + .5) / SHARE_RAYS - .5) / 3.0;
+                double v = (sample / 3 - 1 + (j + .5) / SHARE_RAYS - .5) / 3.0;
+                double x = px + (VoxelTransport.DX[normal] == 0 ? u : 0);
+                double y = py + (VoxelTransport.DY[normal] != 0 ? 0 : VoxelTransport.DX[normal] != 0 ? u : v);
+                double z = pz + (VoxelTransport.DZ[normal] == 0 ? v : 0);
+                int hit = ray.castSun(scene, sun, x, y, z, 56, 1);
+                if (hit == VoxelTransport.SKY || !ray.fullCubeHit && middle) lit++;
+            }
+        }
+        detailRays += SHARE_RAYS * SHARE_RAYS;
+        detailShare[sample] = lit / (float) (SHARE_RAYS * SHARE_RAYS);
+        detailShared = true;
+    }
+
+    /**
+     * The face's word. Thirds a thin block shades in part share one strength, the mean of theirs: the
+     * word has room for one. Where as many thirds are dark outright, every third is lit or dark as before.
+     */
+    private int detailWord(boolean base) {
+        if (!detailShared) return SunDetail.word(detailMask, detailKey, detailUnbounded);
+        int full = 0, dark = 0, part = 0;
+        float sum = 0;
+        for (int sample = 0; sample < 9; sample++) {
+            float share = detailShare[sample] < 0 ? detailMask >>> sample & 1 : detailShare[sample];
+            // A third nearly all lit or nearly all dark is called so: the edge of a slab's shadow stays an edge.
+            if (share >= .75f) full |= 1 << sample;
+            else if (share <= .25f) dark++;
+            else {
+                part++;
+                sum += share;
+            }
+        }
+        int level = 0;
+        if (dark >= part) {
+            for (int sample = 0; sample < 9; sample++) if (detailShare[sample] >= .5f) full |= 1 << sample;
+        } else {
+            level = Math.min(SunDetail.LEVELS - 1, Math.round(sum / (part + dark) * SunDetail.LEVELS));
+        }
+        int word = SunDetail.word(full, detailKey, base, level);
+        return detailUnbounded ? -word : word;
     }
 
     private void remove(int slot) {

@@ -89,12 +89,14 @@ float lanternProgress(float validity, inout float priorCoverage) {
 
 // Local nearest detail. A zero word reaches no retained Sun/Region lookup.
 vec3 lanternSunDetail(float encoded, vec3 world, int face) {
-    int word = int(round(encoded));
-    if (word == 0) return vec3(0.0);
+    if (encoded == 0.0) return vec3(0.0);
     // A negative word was traced out of the Region (a shadow through leaves) and keeps its mask everywhere.
-    bool unbounded = word < 0;
-    word = abs(word);
-    LanternDetailSun source = GiDetailSun[word >> 9];
+    bool unbounded = encoded < 0.0;
+    // The word is the number's binary16 bits less 1024 (SunDetail.half): thirds in the beam, the Sun,
+    // whether the stored light has the beam, and the beam's share on the other thirds in sevenths.
+    int bits = floatBitsToInt(abs(encoded));
+    int word = ((((bits >> 23) & 255) - 112) << 10 | ((bits >> 13) & 1023)) - 1024;
+    LanternDetailSun source = GiDetailSun[(word >> 9) & 3];
     // The Region belongs to this endpoint's ticket, not the live view.
     vec3 delta = abs(world - source.region.xyz);
     float distance = max(delta.x, max(delta.y, delta.z));
@@ -107,11 +109,11 @@ vec3 lanternSunDetail(float encoded, vec3 world, int face) {
     if (weight < 1.0) q = 0.5 + (q - 0.5) * (1.0 + 2.0 * weight) / 3.0;
     ivec2 subcell = clamp(ivec2(floor(q * 3.0)), ivec2(0), ivec2(2));
     int bit = subcell.x + 3 * subcell.y;
-    int difference = ((word >> bit) & 1) - ((word >> 4) & 1);
-    if (difference == 0) return vec3(0.0);
+    float difference = (((word >> bit) & 1) != 0 ? 1.0 : float(word >> 12) / 7.0) - float((word >> 11) & 1);
+    if (difference == 0.0) return vec3(0.0);
     float cosine = face < 2 ? source.direction.y : face < 4 ? source.direction.z : source.direction.x;
     cosine *= (face & 1) == 0 ? -1.0 : 1.0;
-    return float(difference) * max(0.0, cosine) * source.direction.w * source.beam.rgb;
+    return difference * max(0.0, cosine) * source.direction.w * source.beam.rgb;
 }
 
 // How far a face of the same direction shares its light with this one. Faces in the beam share fully.

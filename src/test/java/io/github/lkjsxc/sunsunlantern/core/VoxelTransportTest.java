@@ -320,7 +320,7 @@ final class VoxelTransportTest {
     }
 
     private static int detailWord(short[] image, Domain bounds, int x, int y, int z, int normal) {
-        return (int) Float.float16ToFloat(image[imageFace(bounds, x, y, z, normal) + 11]);
+        return SunDetail.fromHalf(image[imageFace(bounds, x, y, z, normal) + 11]);
     }
 
     private static void sameTransport(short[] center, short[] detail) {
@@ -443,8 +443,11 @@ final class VoxelTransportTest {
     @Test void detailWordsAndNearestSamplesAreExactInHalfFloat() {
         for (int key = 0; key < SunDetail.KEYS; key++) for (int mask = 1; mask < 511; mask++) {
             int word = SunDetail.word(mask, key);
-            assertTrue(word > 0 && word < 2048);
-            assertEquals(word, Float.float16ToFloat(Float.floatToFloat16(word)));
+            assertTrue(word > 0);
+            float channel = Float.float16ToFloat(SunDetail.half(word));
+            assertTrue(Float.isFinite(channel) && channel >= 0x1p-14f, "a normal binary16 number");
+            assertEquals(word, SunDetail.fromChannel(channel));
+            assertEquals(-word, SunDetail.fromChannel(Float.float16ToFloat(SunDetail.half(-word))));
             assertEquals(key, SunDetail.key(word));
             assertEquals(0, SunDetail.difference(word, SunDetail.CENTER));
         }
@@ -507,7 +510,7 @@ final class VoxelTransportTest {
                 if (band.y() != 1 || band.z() != 2) continue;
                 assertTrue(band.requiresUpload(2));
                 int offset = (2 * 6 + 1) * DiffuseField.LAYERS * 4;
-                int word = (int) Float.float16ToFloat(band.texels()[offset + 11]);
+                int word = SunDetail.fromHalf(band.texels()[offset + 11]);
                 assertEquals(3, SunDetail.key(word));
                 assertEquals(detailWord(before, DETAIL_DOMAIN, 0, 0, 0, 1) & 511, word & 511);
                 received = true;
@@ -798,6 +801,36 @@ final class VoxelTransportTest {
                 assertEquals(438, detailWord(image, domain, -1, -1, -1, face) & 511, "face " + face);
                 assertEquals(0, detailWord(image, domain, -1, -1, -1, face ^ 1), "away-facing normal");
             }
+        }
+    }
+
+    @Test void aChainShadesTheThirdsItCrossesInPartAndLeavesTheOthersLit() {
+        // Three sixteenths wide, hanging over the middle of a floor block.
+        int chain = VoxelTransport.shape(new float[] {.40625f, 0, .40625f, .59375f, 1, .59375f}, false);
+        Scene scene = new Scene() {
+            public int cell(int x, int y, int z) {
+                if (y == 0) return VoxelTransport.DIFFUSE | 0xffffff;
+                return x == 0 && z == 0 && y >= 1 && y <= 3 ? chain : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return y > 0; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        for (Quality quality : Quality.values()) {
+            var field = new DiffuseField(scene, DETAIL_DOMAIN, detailBeam(.2), quality);
+            field.sunDetail(0, 0, 0, 2);
+            short[] image = finishImage(field, DETAIL_DOMAIN, false);
+            int word = detailWord(image, DETAIL_DOMAIN, 0, 0, 0, 1);
+            // The shadow runs from the Sun, toward -x, along the middle row. An eighth of the middle third is
+            // under it (rays from under the chain itself pass it): that third counts as lit. Half of the
+            // third before it is: half the beam, in sevenths.
+            assertEquals(511 & ~(1 << 3), word & SunDetail.MASK, "only the third the shadow half covers is shaded");
+            assertEquals(2, SunDetail.key(word));
+            assertEquals(1, SunDetail.center(word));
+            assertEquals(4 / 7f, SunDetail.shade(word), 1e-6f);
+            assertEquals(0, SunDetail.difference(word, 0), "a clear third keeps the whole beam");
+            assertEquals(4 / 7f - 1, SunDetail.difference(word, 3), 1e-6f);
+            // The shadow's end covers a quarter of one third of the next block: that counts as lit.
+            assertEquals(0, detailWord(image, DETAIL_DOMAIN, -1, 0, 0, 1));
         }
     }
 

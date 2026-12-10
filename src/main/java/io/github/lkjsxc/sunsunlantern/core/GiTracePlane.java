@@ -102,7 +102,7 @@ public final class GiTracePlane {
     }
 
     public int detailWord(int x, int z, boolean previous) {
-        return (int) channel(slot(x, z) * FACE_WORDS + (previous ? 15 : 11));
+        return SunDetail.fromHalf(faces[slot(x, z) * FACE_WORDS + (previous ? 15 : 11)]);
     }
 
     /** Diagnostic face-average lookup weight; it does not scale the binary correction. */
@@ -129,7 +129,7 @@ public final class GiTracePlane {
     }
 
     private float detailMean(int at, int center, int x, int z) {
-        int word = (int) channel(at);
+        int word = SunDetail.fromHalf(faces[at]);
         if (word == 0) return 0;
         Sun source = detailSuns[SunDetail.key(word)];
         float r = SunDetail.beam(source, 1, 0), g = SunDetail.beam(source, 1, 1), b = SunDetail.beam(source, 1, 2);

@@ -293,8 +293,8 @@ final class GiTracePlaneTest {
             layers[c] = Float.floatToFloat16(.25f * center);
             layers[4 + c] = Float.floatToFloat16(.125f * center);
         }
-        layers[3] = Float.floatToFloat16(targetWord);
-        layers[7] = Float.floatToFloat16(oldWord);
+        layers[3] = SunDetail.half(targetWord);
+        layers[7] = SunDetail.half(oldWord);
         int cell = ((SIZE - 1) * SIZE + Math.floorMod(z, SIZE)) * SIZE + Math.floorMod(x, SIZE);
         plane.detailPatch(cell * 6 + 1, layers);
     }
@@ -413,7 +413,7 @@ final class GiTracePlaneTest {
                     int face = 7 * faceWords; // x=1, upward face
                     for (int c = 0; c < 3; c++) values[face + c] = Float.floatToFloat16(center);
                     values[face + 3] = Float.floatToFloat16(lit ? 3 : 1);
-                    values[face + 11] = Float.floatToFloat16(lit ? word : 0);
+                    values[face + 11] = SunDetail.half(lit ? word : 0);
                     var band = new DiffuseField.Band(0, 1, 6, values);
                     publication.publish(publication.solve(true), 0, 1, 6, now, band::lit,
                         (offset, x, row, width) -> {

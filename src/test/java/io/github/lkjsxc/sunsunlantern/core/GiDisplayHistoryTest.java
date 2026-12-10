@@ -42,6 +42,7 @@ final class GiDisplayHistoryTest {
     }
 
     private float value(int word) { return Float.float16ToFloat(packed.get(word)); }
+    private int detail(int word) { return SunDetail.fromHalf(packed.get(word)); }
     private float weight() {
         return GiDisplayHistory.weight(history.progressCode(0), history.shaderPhase());
     }
@@ -700,7 +701,7 @@ final class GiDisplayHistoryTest {
             int face = x * 6 * DiffuseField.LAYERS * 4;
             values[face] = Float.floatToFloat16(center);
             values[face + 3] = Float.floatToFloat16(1);
-            values[face + 11] = Float.floatToFloat16(word);
+            values[face + 11] = SunDetail.half(word);
             for (int c = 0; c < 3; c++) {
                 values[face + 8 + c] = Float.floatToFloat16(center == 0 ? 0 : (c + 1) * .25f);
                 values[face + 12 + c] = Float.floatToFloat16(center == 0 ? 0 : .125f + c * .25f);
@@ -712,7 +713,7 @@ final class GiDisplayHistoryTest {
             history.pack(band, offset, row * SIZE + x, width, publications, packed);
             packed.flip();
         });
-        assertEquals(word, Float.float16ToFloat(values[11]), "packing never changes the worker word");
+        assertEquals(word, SunDetail.fromHalf(values[11]), "packing never changes the worker word");
         assertEquals(0, values[15], "previous mask belongs only to the display buffer");
     }
 
@@ -723,8 +724,8 @@ final class GiDisplayHistoryTest {
         int second = SunDetail.word(73, registerDetail(1));
         var ticket = beginSun();
         publishDetail(ticket, 0, 0, second, 2);
-        assertEquals(first, value(15));
-        assertEquals(second, value(11));
+        assertEquals(first, detail(15));
+        assertEquals(second, detail(11));
         assertEquals(2f, value(20));
         assertTrue(history.fading(0), "mask-only differences start a transition");
         float tag = value(23);
@@ -736,13 +737,13 @@ final class GiDisplayHistoryTest {
         int third = SunDetail.word(5, registerDetail(2));
         var interrupted = beginSun();
         publishDetail(interrupted, 0, 0, third, 2);
-        assertEquals(first, value(15), "below half retain the older spatial endpoint");
+        assertEquals(first, detail(15), "below half retain the older spatial endpoint");
         history.finish(interrupted);
         drawFor(1_300_000_000L);
         assertTrue(history.displayedWeight(0) > .5);
         var next = beginSun();
         publishDetail(next, 0, 0, second, 2);
-        assertEquals(third, value(15), "above half retain the nearer target spatial endpoint");
+        assertEquals(third, detail(15), "above half retain the nearer target spatial endpoint");
         assertEquals(2f, value(20), "center light is unchanged by mask history");
     }
 
@@ -779,8 +780,8 @@ final class GiDisplayHistoryTest {
         assertEquals(2, history.clearedSunWords());
         assertEquals(key, registerDetail(4), "equal Sun tickets keep their slot");
         publishDetail(publications.solve(true), 0, 0, 0, 2);
-        assertEquals(0, value(11));
-        assertEquals(0, value(15));
+        assertEquals(0, detail(11));
+        assertEquals(0, detail(15));
         assertFalse(history.fading(0), "retiring only detail leaves a settled center unchanged");
     }
 
@@ -788,11 +789,11 @@ final class GiDisplayHistoryTest {
         int[] words = fillFourDetailKeys();
         var ticket = beginSun();
         publishDetail(ticket, 0, 0, words[1], 2);
-        assertEquals(words[0], value(15));
+        assertEquals(words[0], detail(15));
         float tag = value(23);
         assertEquals(0, shaderWeight(0, tag));
         int key = history.sunKey(detailSource(4), publications, (face, layers) -> {
-            assertEquals(Float.floatToFloat16(words[1]), layers[3]);
+            assertEquals(SunDetail.half(words[1]), layers[3]);
             assertEquals(0, layers[7], "only the retiring previous endpoint is removed");
         });
         assertEquals(0, key);
@@ -800,7 +801,7 @@ final class GiDisplayHistoryTest {
         history.confirm(0);
         history.finish(ticket);
         publishDetail(ticket, 0, 0, words[1], 2);
-        assertEquals(0, value(15), "a selective confirmation cannot resurrect retired history");
+        assertEquals(0, detail(15), "a selective confirmation cannot resurrect retired history");
     }
 
 
@@ -818,7 +819,7 @@ final class GiDisplayHistoryTest {
         var replacement = publications.solve(false);
         history.begin(replacement, false);
         publishDetail(replacement, 0, 0, SunDetail.word(73, 0), 0);
-        assertEquals(0, value(15), "reopening a revoked receiver starts without old detail");
+        assertEquals(0, detail(15), "reopening a revoked receiver starts without old detail");
         publications.invalidate(false);
         assertTrue(publications.writeMask(mask.clear(), history));
         assertEquals(0, mask.get(0));
@@ -888,15 +889,15 @@ final class GiDisplayHistoryTest {
             "even a currently zero fade pins its physical word");
         var staged = beginSun();
         publishDetail(staged, 0, 0, words[1], 2);
-        assertEquals(words[0], value(15));
-        assertEquals(regions[0], history.detailRegion(SunDetail.key((int) value(15))));
-        assertEquals(regions[1], history.detailRegion(SunDetail.key((int) value(11))));
+        assertEquals(words[0], detail(15));
+        assertEquals(regions[0], history.detailRegion(SunDetail.key(detail(15))));
+        assertEquals(regions[1], history.detailRegion(SunDetail.key(detail(11))));
         assertEquals(0, shaderWeight(0, value(23)));
         var fifth = new SunDetail.Region(0, 8, 8, 8);
         var patches = new java.util.HashMap<Integer, short[]>();
         int key = history.sunKey(sun, fifth, publications, (face, layers) -> {
             assertEquals(regions[0], history.detailRegion(0), "physical clear precedes replacing the Region");
-            assertEquals(Float.floatToFloat16(words[1]), layers[3]);
+            assertEquals(SunDetail.half(words[1]), layers[3]);
             assertEquals(0, layers[7]);
             patches.put(face, layers.clone());
         });
@@ -907,7 +908,7 @@ final class GiDisplayHistoryTest {
         history.confirm(0);
         history.finish(staged);
         publishDetail(staged, 0, 0, words[1], 2);
-        assertEquals(0, value(15));
+        assertEquals(0, detail(15));
     }
 
 }

@@ -253,6 +253,8 @@ public final class VoxelTransport {
         boolean fullCubeHit;
         /** The last ray met leaves or another {@link #partial} block, whether it got through them or not. */
         boolean crossedPartial;
+        /** The last ray entered the cell of a block stopped at its boxes, whether a box stopped it or not. */
+        boolean crossedShape;
         /** Blocks to a side of one of the scene's cells: the path through a merged cell of leaves is longer. */
         double cellBlocks = 1;
         SectionDependencies.Recorder dependencies;
@@ -298,6 +300,7 @@ public final class VoxelTransport {
             casts++;
             fullCubeHit = false;
             crossedPartial = false;
+            crossedShape = false;
             int cx = (int) Math.floor(ox), cy = (int) Math.floor(oy), cz = (int) Math.floor(oz);
             int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1, sz = dz < 0 ? -1 : 1;
             double tx = dx == 0 ? Double.POSITIVE_INFINITY : (cx + (sx > 0 ? 1 : 0) - ox) / dx;
@@ -306,6 +309,7 @@ public final class VoxelTransport {
             double ix = 1 / Math.abs(dx), iy = 1 / Math.abs(dy), iz = 1 / Math.abs(dz);
             int material = cell(scene, cx, cy, cz);
             if (shaped(material)) {
+                crossedShape = true;
                 if (hitsShape(material, cx, cy, cz, ox, oy, oz, dx, dy, dz, 0, Math.min(end, Math.min(tx, Math.min(ty, tz))))) {
                     fullCubeHit = true;
                     return OCCLUDED;
@@ -339,6 +343,7 @@ public final class VoxelTransport {
                 material = cell(scene, cx, cy, cz);
                 if (material == AIR) continue;
                 if (shaped(material)) {
+                    crossedShape = true;
                     double exit = Math.min(tx, Math.min(ty, tz));
                     if (!hitsShape(material, cx, cy, cz, ox, oy, oz, dx, dy, dz, t, Math.min(exit, end))) continue;
                     x = cx;
