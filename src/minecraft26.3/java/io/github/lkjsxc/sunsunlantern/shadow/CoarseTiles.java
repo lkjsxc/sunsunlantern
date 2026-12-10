@@ -44,8 +44,10 @@ import net.minecraft.world.phys.Vec3;
  * shown one; the proposal is admitted to the near field once they are staged,
  * and they fade to the staged table on the near field's own release, so near
  * and far change together. Farther tiles follow the shown Sun, nearest first,
- * each fading from its old table as its new one arrives, and the farther a
- * tile the fewer of the Sun's steps it takes; see {@link #period}.
+ * each fading from its old table as its new one arrives. Every tile that kept
+ * its ray links takes every step of the Sun; past {@link #DETAIL_BLOCKS} a
+ * shadow's edge is no longer traced in thirds of a face. Only a tile whose
+ * links did not fit in memory takes turns; see {@link #period}.
  *
  * <p>The worker takes the tiles a coming Sun waits for, then a tile that holds a
  * block edit, then the others in a walk outward from the camera; see
@@ -84,8 +86,20 @@ final class CoarseTiles {
     private static final double FADE = 0.93 * GiDisplayHistory.RATE;
     /** Display-clock units (1.85 s) over which a tile's first table replaces the light a mesh brought itself (Distant Horizons' own). */
     private static final double APPEAR = 1.85 * GiDisplayHistory.RATE;
-    /** Ray links kept for the next Sun. Farther tiles give theirs up first and pay a fresh solve. */
-    private static final long FIELD_BYTES = 256L << 20;
+    /**
+     * Ray links kept for the next Sun: an eighth of the heap, 256 MB at the least and 1 GB at the most.
+     * Farther tiles give theirs up first and pay a fresh solve.
+     */
+    static final long FIELD_BYTES = Math.clamp(Long.getLong("sunsunlantern.tileLinkMb",
+        Runtime.getRuntime().maxMemory() / 8 >> 20), 256, 1024) << 20;
+    /**
+     * Blocks from the camera's tile within which a shadow's edge is traced in thirds of a face (eight
+     * more Sun rays for each face it crosses). A face is three pixels wide at 256 blocks on a screen
+     * 1080 high; farther away a third of a face is under a pixel.
+     */
+    static final int DETAIL_BLOCKS = 256;
+    /** A frame goes on writing finished tables for this long after its rows are spent. */
+    private static final long UPLOAD_NS = 500_000;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     /**
      * Tiles solved at once. A tile's solve reads only the capture it was given and publishes its own
@@ -146,7 +160,7 @@ final class CoarseTiles {
         }
     }
 
-    record Result(CoarseField field, CoarseAtlas atlas, long workerNs, boolean relit) {}
+    record Result(CoarseField field, CoarseAtlas atlas, long workerNs, boolean relit, long[] phaseNs) {}
 
     static final class Job {
         final Key key;
@@ -162,6 +176,8 @@ final class CoarseTiles {
         boolean edit;
         // A whole solve of a tile away from the camera that already shows a table.
         boolean again;
+        // Whether shadow edges are traced in thirds of a face.
+        boolean detail = true;
         // When the worker took it, or zero.
         volatile long started;
 
@@ -181,12 +197,14 @@ final class CoarseTiles {
                     // moving hand would restart every nearby tile on each frame.
                     var prepared = scene.prepare(solve.minX, solve.minY, solve.minZ, solve.maxX, solve.maxY, solve.maxZ);
                     CoarseField field = prior;
-                    if (field != null) field.restart(prepared, sun);
-                    else field = new CoarseField(prepared, plan.solve.blocks(), sun, quality, scene.level());
+                    if (field == null) field = new CoarseField(prepared, plan.solve.blocks(), sun, quality, scene.level());
+                    field.edgeDetail(detail);
+                    if (prior != null) field.restart(prepared, sun);
                     while (!field.complete()) {
                         if (result.isCancelled()) return;
                         field.advance(SLICE_NS);
                     }
+                    long[] phaseNs = field.phaseNs();
                     while (!field.prepareSnapshot(SLICE_NS)) if (result.isCancelled()) return;
                     var builder = new CoarseAtlas.Builder(field.snapshot(), prepared, plan.core.blocks());
                     while (!builder.complete()) {
@@ -195,7 +213,7 @@ final class CoarseTiles {
                     }
                     var atlas = builder.result();
                     field.releaseSnapshot();
-                    result.complete(new Result(field, atlas, System.nanoTime() - start, prior != null));
+                    result.complete(new Result(field, atlas, System.nanoTime() - start, prior != null, phaseNs));
                 } catch (Throwable failure) {
                     result.completeExceptionally(failure);
                 }
@@ -358,7 +376,7 @@ final class CoarseTiles {
     private final int jobs;
     private Job lastStarted;
     private Upload uploading;
-    private int uploadedRows, frameRows = UPLOAD_ROWS;
+    private int uploadedRows, frameRows = UPLOAD_ROWS, uploadBudget;
     private long lastUpdate;
     // giTiming only: the time all of a table's writes took, and its longest frame.
     private long uploadNs, uploadPeakNs;
@@ -392,9 +410,15 @@ final class CoarseTiles {
             boolean near = false;
             for (int[] section : capture.takeEdited()) near |= edited(section[0], section[1], section[2], now);
             if (near) hurry(shown, leading, now);
-            // A table that needs no rows is settled at once; the next finished one is uploaded this frame.
-            while (uploading == null && acceptDone(now)) { }
-            if (uploading != null) upload(staging, now);
+            // A table that needs no rows is settled at once. Finished tables are written one after another
+            // until the frame's rows are spent and UPLOAD_NS has passed: one table a frame held a step of
+            // the Sun that the workers had solved in a second for the three and a half that 212 frames take.
+            uploadBudget = hurried && now - hurryStart < HURRY_NS ? Integer.MAX_VALUE : frameRows;
+            long uploadEnd = System.nanoTime() + UPLOAD_NS;
+            do {
+                while (uploading == null && acceptDone(now)) { }
+                if (uploading != null) upload(staging, now, uploadEnd);
+            } while (uploading == null && anyDone());
             show(shown, leading, releases, clock, now);
             // The worker solves the next tiles while this one's table is uploaded.
             while (mayStart && running.size() < jobs && schedule(capture, captured, shown, leading, now)) { }
@@ -423,8 +447,10 @@ final class CoarseTiles {
             // A solve that found no face has nothing to show and is not waited for.
             if (tile != null && (tile.row >= 0 || tile.solved != null)) shown++;
         }
-        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={}",
-            now, level, wanted, shown, running.size(), jobs);
+        int linked = 0; long bytes = 0;
+        for (Tile tile : tiles.values()) if (tile.field != null) { linked++; bytes += tile.fieldBytes; }
+        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={} linked={} linkBytes={} linkCap={}",
+            now, level, wanted, shown, running.size(), jobs, linked, bytes, FIELD_BYTES);
     }
 
     /** Solves running or waiting on the worker. */
@@ -477,6 +503,15 @@ final class CoarseTiles {
 
     private int allocate(int rows, Tile target) {
         int row = store.directory.allocate(rows);
+        // A fade gives up the table it is fading from, the farthest first, before any tile gives up the one it shows.
+        for (int i = order.size() - 1; row < 0 && i >= 0; i--) {
+            Tile far = tiles.get(order.get(i));
+            if (far == null || far.priorRow < 0) continue;
+            store.directory.free(far.priorRow, far.priorRows);
+            store.directory.clearPrior(level, far.key.x, far.key.y, far.key.z);
+            far.priorRow = -1;
+            row = store.directory.allocate(rows);
+        }
         // Nearer tiles take the rows of the farthest ones.
         for (int i = order.size() - 1; row < 0 && i >= 0; i--) {
             Key key = order.get(i);
@@ -498,11 +533,16 @@ final class CoarseTiles {
         tile.row = tile.priorRow = tile.stagedRow = -1; tile.rows = tile.faces = 0;
     }
 
-    private void upload(ByteBuffer staging, long now) {
+    private boolean anyDone() {
+        for (Job job : running) if (job.result.isDone()) return true;
+        return false;
+    }
+
+    private void upload(ByteBuffer staging, long now, long end) {
+        if (uploadBudget <= 0 && System.nanoTime() >= end) return;
         var atlas = uploading.done.atlas();
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         long began = TIMING ? System.nanoTime() : 0;
-        int budget = hurried && now - hurryStart < HURRY_NS ? Integer.MAX_VALUE : frameRows;
         do {
             int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
             staging.clear(); atlas.keys(staging, uploadedRows, count);
@@ -510,8 +550,8 @@ final class CoarseTiles {
             staging.clear(); atlas.light(staging, uploadedRows, count);
             TextureUpload.write(encoder, store.light, staging, 0, uploading.row + uploadedRows,
                 CoarseAtlas.WIDTH * CoarseAtlas.LAYERS, count);
-            uploadedRows += count; budget -= count;
-        } while (uploadedRows < atlas.height() && budget > 0);
+            uploadedRows += count; uploadBudget -= count;
+        } while (uploadedRows < atlas.height() && (uploadBudget > 0 || System.nanoTime() < end));
         if (TIMING) {
             long spent = System.nanoTime() - began;
             uploadNs += spent; uploadPeakNs = Math.max(uploadPeakNs, spent);
@@ -524,9 +564,10 @@ final class CoarseTiles {
         tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
         tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation;
         settle(tile, job);
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={}",
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} phaseNs={}",
             now, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
-            uploading.done.field().faceCount(), tile.fieldBytes, store.directory.usedRows(), job.generation, uploadNs, uploadPeakNs);
+            uploading.done.field().faceCount(), tile.fieldBytes, store.directory.usedRows(), job.generation, uploadNs, uploadPeakNs,
+            job.detail, java.util.Arrays.toString(uploading.done.phaseNs()));
         uploading = null;
         trimFields();
     }
@@ -557,7 +598,13 @@ final class CoarseTiles {
             }
             double start = clock, duration = FADE;
             var release = releases.apply(generation);
-            if (release != null && release.duration() > 0 && clock < release.start() + release.duration()) {
+            // The tiles around the camera change with the near field, over its release. A tile farther out joins a
+            // release that is about to end and otherwise fades at once: an ordinary step of the Sun is released over
+            // most of the time to the next one, and a tile keeps the rows of the table it fades from until the fade
+            // ends. With every tile in a twelve-second fade the tables needed twice their rows, the texture ran
+            // out, and a hundred far tiles a step lost the table they showed and came back from the mesh's light.
+            if (release != null && release.duration() > 0 && clock < release.start() + release.duration()
+                && (leads(key) || release.start() + release.duration() - clock <= 2 * FADE)) {
                 start = release.start(); duration = release.duration();
             }
             if (tile.priorRow >= 0) {
@@ -613,7 +660,7 @@ final class CoarseTiles {
     static final double SUN_STEP = 360.0 * CelestialGiKey.TIME_STEP / CelestialModel.DAY_TICKS;
 
     /**
-     * How many of the Sun's steps pass between two solves of a tile that only follows the Sun: one within
+     * How many of the Sun's steps pass between two solves of a tile that only follows the Sun and has lost its links: one within
      * two tiles of the camera, one more for every 128 blocks beyond, four at the most. A shadow's edge
      * moves with the Sun's angle whatever the distance, and far away the same move covers fewer pixels;
      * the strength and colour of the light are exact in every frame at every distance (the tables keep
@@ -638,10 +685,13 @@ final class CoarseTiles {
         return Math.floorMod(step + turn, period) != 0;
     }
 
-    private int period(Key key) {
+    private int period(Key key) { return period(blocks(key)); }
+
+    /** Blocks from the camera's tile to this one, the larger of the two horizontal distances. */
+    private int blocks(Key key) {
         int n = CoarseTileDirectory.SECTIONS;
         int tiles = Math.max(Math.abs(key.x - Math.floorDiv(orderX, n)), Math.abs(key.z - Math.floorDiv(orderZ, n)));
-        return period(tiles << CoarseTileDirectory.BLOCK_SHIFT + level);
+        return tiles << CoarseTileDirectory.BLOCK_SHIFT + level;
     }
 
     private void trimFields() {
@@ -840,7 +890,8 @@ final class CoarseTiles {
             tile.checked = true; tile.checkedGeneration = generation;
             return Step.SETTLED;
         }
-        if (tile.sunOnly && tile.sun != null && tile.row >= 0 && !leads(key)
+        // Only a tile whose links did not fit takes turns: with its links a step costs a twentieth of a solve.
+        if (need == Need.LOST && tile.sun != null && tile.row >= 0 && !leads(key)
             && waits(tile.sun, target.sun(), period(key), key.x * 31 + key.z * 17 + key.y)) {
             tile.checked = true; tile.checkedGeneration = generation;
             return Step.SETTLED;
@@ -860,6 +911,7 @@ final class CoarseTiles {
         started++;
         var job = new Job(key, plan, captured, generation);
         job.tile = tile; job.again = again; job.sun = target.sun();
+        job.detail = blocks(key) <= DETAIL_BLOCKS;
         running.add(job);
         lastStarted = job;
         job.submit(WORKER, prior, target.sun(), quality);
