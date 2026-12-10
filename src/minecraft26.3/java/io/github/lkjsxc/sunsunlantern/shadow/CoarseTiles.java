@@ -280,6 +280,8 @@ final class CoarseTiles {
         private double clockBase = Double.NaN;
         // Moves on when the directory is made again: every set forgets its tiles.
         private int epoch;
+        // Rows each set keeps free for the tiles around the camera.
+        private final int[] lead = new int[CoarseTileDirectory.DETAIL_LEVELS];
 
         GpuTextureView keysView() { return keysView; }
         GpuTextureView lightView() { return lightView; }
@@ -414,6 +416,7 @@ final class CoarseTiles {
             store.begin(clock);
             this.clock = clock; shownGeneration = shown.generation(); leadingGeneration = leading.generation();
             replaceStaging = staging;
+            store.lead[level] = leadRows();
             frameRows = (int) Math.clamp((now - lastUpdate) / 1_000_000, UPLOAD_ROWS, FRAME_ROWS);
             lastUpdate = now;
             reorder(captured, eye);
@@ -553,10 +556,14 @@ final class CoarseTiles {
         trimFields();
     }
 
-    /** Rows the tiles around the camera show: each needs as many again, staged, to change with the near field. */
+    /**
+     * Rows the tiles around the camera will stage to change with the near field: as many as each shows, while
+     * it holds no second table already.
+     */
     private int leadRows() {
         int rows = 0;
-        for (Tile tile : tiles.values()) if (tile.row >= 0 && tile.stagedRow < 0 && leads(tile.key)) rows += tile.rows;
+        for (Tile tile : tiles.values())
+            if (tile.row >= 0 && tile.stagedRow < 0 && tile.priorRow < 0 && leads(tile.key)) rows += tile.rows;
         return rows;
     }
 
@@ -564,8 +571,13 @@ final class CoarseTiles {
      * @param evict whether tiles farther than the target give up the tables they show for it
      */
     private int allocate(int rows, Tile target, boolean evict) {
-        // A tile away from the camera leaves free the rows the tiles around it will stage.
-        int spare = evict || leads(target.key) ? 0 : leadRows();
+        // A tile away from the camera leaves free the rows the tiles around it will stage: taking them, it
+        // had them taken back at the next step of the Sun, with its ray links.
+        int spare = 0;
+        if (!leads(target.key)) {
+            store.lead[level] = leadRows();
+            for (int rowsHeld : store.lead) spare += rowsHeld;
+        }
         int row = store.directory.freeRows() - rows >= spare ? store.directory.allocate(rows) : -1;
         // A fade gives up the table it is fading from, the farthest first, before any tile gives up the one it shows.
         for (int i = order.size() - 1; row < 0 && i >= 0; i--) {
@@ -587,7 +599,7 @@ final class CoarseTiles {
             release(far);
             far.solved = null; far.field = null; far.fieldBytes = 0;
             if (TIMING) LanternClient.LOGGER.info("GI tile rows short: {} gave up its table for {}", far.key, target.key);
-            row = store.directory.allocate(rows);
+            if (store.directory.freeRows() - rows >= spare) row = store.directory.allocate(rows);
         }
         return row;
     }
@@ -1007,6 +1019,7 @@ final class CoarseTiles {
     void reset() {
         for (Job job : running) job.result.cancel(false);
         running.clear(); lastStarted = null;
+        store.lead[level] = 0;
         if (store.directory != null && epoch == store.epoch) {
             for (Tile tile : tiles.values()) release(tile);
             if (uploading != null) store.directory.free(uploading.row, uploading.done.atlas().height());
