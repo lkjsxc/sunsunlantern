@@ -179,6 +179,7 @@ public final class DiffuseField {
     private final Ray ray = new Ray();
     private final SunFootprint sunFootprint = new SunFootprint();
     private int detailX, detailY, detailZ, detailKey = -1, detailMask, detailSample = 9;
+    private boolean detailUnbounded;
     private long detailRays, detailCandidates, detailCertified;
     private int mixedSunFaces;
     private final int size, facesPerRow, faceCount;
@@ -313,11 +314,16 @@ public final class DiffuseField {
 
     public int sunDetailRadius() { return quality == Quality.FAST ? 8 : 12; }
 
-    private boolean detailReceiver(int normal) {
-        int radius = sunDetailRadius();
+    /** A face that turns to the Sun and may be drawn with a Sun mask. */
+    private boolean sunReceiver(int normal) {
         return detailKey >= 0 && VoxelTransport.diffuse(surface) && sun.power() > 0
             && VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y()
-                + VoxelTransport.DZ[normal] * sun.z() > 0
+                + VoxelTransport.DZ[normal] * sun.z() > 0;
+    }
+
+    private boolean detailReceiver(int normal) {
+        int radius = sunDetailRadius();
+        return sunReceiver(normal)
             && Math.abs((long) blockX - detailX) <= radius
             && Math.abs((long) blockY - detailY) <= radius
             && Math.abs((long) blockZ - detailZ) <= radius;
@@ -654,20 +660,29 @@ public final class DiffuseField {
         } else if (phase == 2) {
             if (current.topologyChanged || current.resolvedDomain != domain) resolveLinks();
             boolean detail = detailReceiver(normal);
+            // Out of the camera's cube a face is still drawn in thirds where the Sun comes through leaves:
+            // a canopy's shade is light and dark in patches smaller than a block at any distance.
+            boolean leafCandidate = !detail && sunReceiver(normal);
             boolean certify = false;
+            if (detail || leafCandidate) sunFootprint.begin(scene, normal);
             if (detail) {
                 detailCandidates++;
-                sunFootprint.begin(scene, normal);
                 double endNormal = VoxelTransport.DX[normal] != 0 ? px + 56 * sun.x()
                     : VoxelTransport.DY[normal] != 0 ? py + 56 * sun.y() : pz + 56 * sun.z();
                 // Conservative DDA contacts can straddle the range cutoff on this slab.
                 certify = ray.dependencies == null
                     && Math.abs(endNormal - Math.rint(endNormal)) > 1e-8 + 4 * Math.ulp(endNormal);
             }
-            ray.primary.begin(certify ? sunFootprint : scene, sun, ray, px, py, pz, normal, current.directSky, heldLights);
+            ray.primary.begin(detail || leafCandidate ? sunFootprint : scene, sun, ray, px, py, pz, normal,
+                current.directSky, heldLights);
             detailMask = 0;
             detailSample = 9;
-            if (detail && (ray.primary.sunlit() || ray.fullCubeHit)) {
+            // A mask traced through leaves holds wherever the camera goes: the Region does not fade it.
+            detailUnbounded = (detail || leafCandidate) && sunFootprint.leaves;
+            if (leafCandidate && sunFootprint.leaves && (ray.primary.sunlit() || ray.fullCubeHit)) {
+                detailMask = ray.primary.sunlit() ? SunDetail.MASK : 0;
+                detailSample = 0;
+            } else if (detail && (ray.primary.sunlit() || ray.fullCubeHit)) {
                 if (certify && sunFootprint.uniform) {
                     detailCertified++;
                     // Every lane passes the captured blocks as the centre did. Over far terrain each
@@ -691,7 +706,7 @@ public final class DiffuseField {
             byte emission = (byte) scene.emission(blockX, blockY, blockZ);
             // A retrace can select identical sky and radiance even when its donor
             // links change. The links still drive every affected Jacobi gather.
-            short word = Float.floatToFloat16(SunDetail.word(detailMask, detailKey));
+            short word = Float.floatToFloat16(SunDetail.word(detailMask, detailKey, detailUnbounded));
             if (changed || changedMaterial || previousSkyClass != current.skyClass || current.sunlit != ray.primary.sunlit()
                 || current.emission != emission || current.sunDetail != word) changedOutput(face);
             current.sunDetail = word;

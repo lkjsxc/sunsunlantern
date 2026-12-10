@@ -173,4 +173,17 @@ final class SunDetailTest {
         }
         return new double[] {total / (steps * steps), correction / (steps * steps)};
     }
+
+    @Test void anUnboundedWordKeepsItsMaskKeyAndCentre() {
+        int word = SunDetail.word(292 | 1 << SunDetail.CENTER, 3, true);
+        assertTrue(SunDetail.unbounded(word));
+        assertEquals(3, SunDetail.key(word));
+        assertEquals(1, SunDetail.center(word));
+        assertEquals(word, (int) Float.float16ToFloat(Float.floatToFloat16(word)), "exact in binary16");
+        var region = new SunDetail.Region(0, 0, 0, 2);
+        // Far out of the Region a bounded word fades to its centre; an unbounded one keeps its thirds.
+        assertEquals(0, SunDetail.meanDifference(SunDetail.word(292 | 1 << SunDetail.CENTER, 3), region, 40, 0, 0, 1));
+        assertEquals(SunDetail.meanDifference(-word), SunDetail.meanDifference(word, region, 40, 0, 0, 1), 1e-6);
+        assertEquals(0, SunDetail.word(0, 1, true));
+    }
 }

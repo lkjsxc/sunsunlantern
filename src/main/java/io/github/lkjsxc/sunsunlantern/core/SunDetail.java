@@ -2,7 +2,9 @@ package io.github.lkjsxc.sunsunlantern.core;
 
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 
-/** Shading-only 3x3 visibility. All nonzero words are exact integers below 2048 in binary16. */
+/** Shading-only 3x3 visibility. All nonzero words are exact integers below 2048 in size in binary16.
+ * A negative word holds its mask for good: it was traced for a face out of the ticket's Region (a shadow
+ * through leaves), and the Region's fade does not apply to it. */
 public final class SunDetail {
     public static final int MASK = 511, CENTER = 4, KEYS = 4, UNIFORM_BYTES = KEYS * 48;
     /** Camera block and inclusive receiver-cell radius fixed when the ticket is issued. */
@@ -15,19 +17,28 @@ public final class SunDetail {
         return mask | key << 9;
     }
 
-    public static int key(int word) { return word >>> 9; }
-    public static int center(int word) { return word >>> CENTER & 1; }
+    /** A word whose mask stands wherever the face is: the Region does not fade it. */
+    public static int word(int mask, int key, boolean unbounded) {
+        int word = word(mask, key);
+        return unbounded ? -word : word;
+    }
+
+    public static boolean unbounded(int word) { return word < 0; }
+    /** The Region a word's lookup fades by: none for an unbounded word. */
+    public static Region region(int word, Region region) { return word < 0 ? null : region; }
+    public static int key(int word) { return Math.abs(word) >>> 9; }
+    public static int center(int word) { return Math.abs(word) >>> CENTER & 1; }
 
     public static int sample(double u, double v) {
         return Math.clamp((int) Math.floor(u * 3), 0, 2) + 3 * Math.clamp((int) Math.floor(v * 3), 0, 2);
     }
 
     public static float difference(int word, int sample) {
-        return word == 0 ? 0 : (word >>> sample & 1) - center(word);
+        return word == 0 ? 0 : (Math.abs(word) >>> sample & 1) - center(word);
     }
 
     public static float meanDifference(int word) {
-        return word == 0 ? 0 : Integer.bitCount(word & MASK) / 9.0f - center(word);
+        return word == 0 ? 0 : Integer.bitCount(Math.abs(word) & MASK) / 9.0f - center(word);
     }
 
     /** Move a mask boundary toward the face edge as detail leaves the ticket's cube. */
@@ -53,7 +64,7 @@ public final class SunDetail {
 
     /** Area mean of the binary lookup correction. Only band faces use quadrature. */
     public static float meanDifference(int word, Region region, int x, int y, int z, int normal) {
-        return word == 0 ? 0 : area(region, x, y, z, normal).difference(word);
+        return word == 0 ? 0 : area(region(word, region), x, y, z, normal).difference(word);
     }
 
     // A fixed midpoint grid resolves the moved boundaries. The histogram is
@@ -68,8 +79,8 @@ public final class SunDetail {
 
         float difference(int word) {
             if (word == 0) return 0;
-            int lit = 0;
-            for (int bit = 0; bit < 9; bit++) if ((word & (1 << bit)) != 0) lit += counts[bit];
+            int lit = 0, bits = Math.abs(word);
+            for (int bit = 0; bit < 9; bit++) if ((bits & (1 << bit)) != 0) lit += counts[bit];
             return (float) lit / total - center(word);
         }
     }

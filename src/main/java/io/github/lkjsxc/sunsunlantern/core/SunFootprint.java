@@ -14,6 +14,11 @@ final class SunFootprint implements Scene {
     private Scene scene;
     private int axis;
     boolean uniform;
+    /** A visited cell is leaves (or another partial block) or has one beside it: lanes across the face may
+     * find their own gaps. */
+    boolean leaves;
+    // Bits of a cell's byte above the three axes' pairs: its neighbourhood was searched for leaves, and held some.
+    private static final int LEAF_TESTED = 1 << 6, LEAF_NEAR = 1 << 7;
 
     // A direct-mapped cache per worker. Each byte holds the three axis results
     // for one cell. Section tags make collisions and world translations exact.
@@ -40,17 +45,19 @@ final class SunFootprint implements Scene {
         scene = next;
         axis = normal >> 1;
         uniform = true;
+        leaves = false;
     }
 
     @Override public int cell(int x, int y, int z) {
         int value = scene.cell(x, y, z);
+        if (!leaves) leaves = partial(value) || leavesBeside(x, y, z);
         if (!uniform) return value;
         // Each lane finds its own gaps through leaves.
-        uniform = value != LEAVES && !VoxelTransport.shaped(value) && uniformCell(x, y, z, value);
+        uniform = !partial(value) && !VoxelTransport.shaped(value) && uniformCell(x, y, z, value);
         return value;
     }
 
-    private boolean uniformCell(int x, int y, int z, int material) {
+    private Section section(int x, int y, int z) {
         int sx = x >> 4, sy = y >> 4, sz = z >> 4;
         if (last == null || sx != lastX || sy != lastY || sz != lastZ) {
             int slot = ((sy & 3) << 4) | ((sz & 3) << 2) | (sx & 3);
@@ -65,6 +72,26 @@ final class SunFootprint implements Scene {
             lastY = sy;
             lastZ = sz;
         }
+        return last;
+    }
+
+    /** Whether leaves or another partial block stand in the block's 3 by 3 by 3 neighbourhood. */
+    private boolean leavesBeside(int x, int y, int z) {
+        Section section = section(x, y, z);
+        int at = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15);
+        int bits = section.tests[at];
+        if ((bits & LEAF_TESTED) == 0) {
+            boolean found = false;
+            for (int dx = -1; dx <= 1 && !found; dx++) for (int dy = -1; dy <= 1 && !found; dy++)
+                for (int dz = -1; dz <= 1 && !found; dz++) found = partial(scene.cell(x + dx, y + dy, z + dz));
+            bits |= LEAF_TESTED | (found ? LEAF_NEAR : 0);
+            section.tests[at] = (byte) bits;
+        }
+        return (bits & LEAF_NEAR) != 0;
+    }
+
+    private boolean uniformCell(int x, int y, int z, int material) {
+        section(x, y, z);
         int at = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15);
         int tested = 1 << (2 * axis), same = tested << 1;
         int bits = last.tests[at];
