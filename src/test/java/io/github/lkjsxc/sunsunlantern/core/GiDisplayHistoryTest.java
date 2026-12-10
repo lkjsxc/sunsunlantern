@@ -6,8 +6,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GiDisplayHistoryTest {
+    // These scripts step time for an ordinary fade of 1/0.54 s; the released fade is shorter.
+    private static final double SCRIPT_FADE = 1 / .54;
     private static final int SIZE = 2;
-    private final GiDisplayHistory history = new GiDisplayHistory(SIZE);
+    private final GiDisplayHistory history = new GiDisplayHistory(SIZE, SCRIPT_FADE);
     private final GiPublication publications = new GiPublication(SIZE);
     private long time;
     private ShortBuffer packed;
@@ -910,4 +912,13 @@ final class GiDisplayHistoryTest {
         assertEquals(0, value(15));
     }
 
+
+    @Test void theReleasedOrdinaryFadeTakesHalfASecond() {
+        var shipped = new GiDisplayHistory(SIZE);
+        shipped.frame(0);
+        assertEquals(.5, GiDisplayHistory.FADE_SECONDS);
+        // The clock runs one unit a fade: a quarter of a second of frames is half a fade.
+        for (int i = 1; i <= 120; i++) shipped.frame(i * 1_000_000_000L / 480);
+        assertEquals(.5, shipped.displayClock(), 1e-6);
+    }
 }

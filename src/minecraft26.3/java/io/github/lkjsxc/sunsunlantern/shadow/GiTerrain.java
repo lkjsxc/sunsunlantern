@@ -114,6 +114,10 @@ public final class GiTerrain extends RenderPipeline {
     // The Sun issued before issuedSun, and for each running release the Sun its faces showed before it;
     // the last entry is for faces solved for issuedSun and not yet released.
     private static final int PRIOR_SUNS = GiDisplayHistory.SUN_GROUPS + 1;
+    /** The share of a frame's time the near solver works for, and the longest it works without handing back. */
+    private static final double SLICE_SHARE = Double.parseDouble(System.getProperty("sunsunlantern.giSliceShare", "0.6"));
+    private static final long MAX_SLICE_NS = 25_000_000;
+    private static long lastFrame, frameNs;
     private static Sun beforeIssuedSun;
     private static final Sun[] priorSuns = new Sun[PRIOR_SUNS];
     private static final float[] releaseTags = new float[GiDisplayHistory.SUN_GROUPS];
@@ -405,6 +409,8 @@ public final class GiTerrain extends RenderPipeline {
             mask = MemoryUtil.memAlloc(SIZE * SIZE * SIZE);
         }
         long now = System.nanoTime();
+        frameNs = lastFrame == 0 ? 0 : now - lastFrame;
+        lastFrame = now;
         history.frame(now);
         var lightingKey = CoarseTerrain.admit(level, volume, camera.blockPos, nextQuality, nextSun,
             celestialKey.timeBin(), celestialKey.rainBin(), celestialKey.thunderBin(), history.displayClock());
@@ -770,6 +776,10 @@ public final class GiTerrain extends RenderPipeline {
                 System.nanoTime(), ticket.visibility(), ticket.source(), unread.cardinality());
         }
         var passes = workerPasses;
+        // The worker has its own thread: it works through most of the time to the next frame, which
+        // takes what is finished. With a fixed half millisecond a frame an edit's solve of a tenth
+        // of a second took two hundred frames, three seconds at sixty frames a second.
+        long slice = Math.max(passes.sliceBudgetNs(preset), Math.min(MAX_SLICE_NS, (long) (SLICE_SHARE * frameNs)));
         var editEvidence = evidenceRows;
         // Capture the mask for this immutable ticket; a subsequent edit assigns a different BitSet.
         var editRefresh = lastEditMask;
@@ -791,7 +801,7 @@ public final class GiTerrain extends RenderPipeline {
                 if (passes == PublicationPasses.REOPEN) task.enableReopening(earlyCells);
             }
             long rebuilds = task.visibilityRebuilds();
-            var bands = task.advanceSparse(Math.max(0, passes.sliceBudgetNs(preset) - (System.nanoTime() - start)), passes);
+            var bands = task.advanceSparse(Math.max(0, slice - (System.nanoTime() - start)), passes);
             long elapsed = System.nanoTime() - start;
             long memoryStart = System.nanoTime();
             long coreBytes = TRACE != null && task.complete() ? task.bufferBytes() : -1;

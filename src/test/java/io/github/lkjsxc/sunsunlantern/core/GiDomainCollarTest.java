@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GiDomainCollarTest {
+    // These scripts step time for an ordinary fade of 1/0.54 s; the released fade is shorter.
+    private static final double SCRIPT_FADE = 1 / .54;
     private static final Domain A = new Domain(0, 0, 0, 32);
     private static final Domain B = new Domain(-8, 0, 0, 32);
     private static final Domain C = new Domain(-16, 0, 0, 32);
@@ -143,7 +145,7 @@ final class GiDomainCollarTest {
     }
 
     @Test void historyUsesTheAcceptedTicketAndItsStallLimitedDrawClock() {
-        var history = new GiDisplayHistory(32);
+        var history = new GiDisplayHistory(32, SCRIPT_FADE);
         history.frame(0);
         history.domain(A, true);
         var cold = new GiPublication.Ticket(A, 1, 0, false);
@@ -171,7 +173,7 @@ final class GiDomainCollarTest {
 
     @Test void aSettledBlackReceiverRetainsCoverageThroughoutRelocationStaging() {
         int size = 32, y = 16, z = 16, x = 16;
-        var history = new GiDisplayHistory(size);
+        var history = new GiDisplayHistory(size, SCRIPT_FADE);
         var publication = new GiPublication(size);
         var plane = new GiTracePlane(size, y);
         history.frame(0);

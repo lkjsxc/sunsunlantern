@@ -77,10 +77,10 @@ final class CoarseTiles {
     private static final long SLICE_NS = 500_000;
     /** Tiles this many tiles from the camera's lead a Sun change. */
     private static final int LEAD = 1;
-    /** Seconds over which a table replaces the one shown before it, when no release times the change. */
-    private static final double FADE = 0.5;
-    /** Seconds over which a tile's first table replaces the light a mesh brought itself (Distant Horizons' own). */
-    private static final double APPEAR = 1;
+    /** Display-clock units (0.93 s) over which a table replaces the one shown before it, when no release times the change. */
+    private static final double FADE = 0.93 * GiDisplayHistory.RATE;
+    /** Display-clock units (1.85 s) over which a tile's first table replaces the light a mesh brought itself (Distant Horizons' own). */
+    private static final double APPEAR = 1.85 * GiDisplayHistory.RATE;
     /** Ray links kept for the next Sun. Farther tiles give theirs up first and pay a fresh solve. */
     private static final long FIELD_BYTES = 256L << 20;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");

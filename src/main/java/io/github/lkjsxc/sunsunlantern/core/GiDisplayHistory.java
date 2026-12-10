@@ -29,9 +29,16 @@ public final class GiDisplayHistory {
     private Sun issued;
     private GiPublication.Ticket warm;
     // A long release is at least one ordinary fade after the preceding release and lasts
-    // at most 3.24 ordinary fades. Four releases therefore cover every possible overlap.
+    // at most a key interval of six seconds. Four releases therefore cover every possible overlap.
     public static final int SUN_GROUPS = 4;
-    private static final double KEY_INTERVAL = 6 * .54;
+    /**
+     * Seconds an ordinary change takes to fade in, and the display clock's units a second: one unit is one
+     * ordinary fade. At 1.85 s a block's shadow was still arriving two seconds after the block; half a second
+     * still hides the order in which rows arrive.
+     */
+    public static final double FADE_SECONDS = Double.parseDouble(System.getProperty("sunsunlantern.giFadeSeconds", "0.5"));
+    public static final double RATE = 1 / FADE_SECONDS;
+    private final double rate, keyInterval;
     private final double[] sunStarts = new double[SUN_GROUPS], sunLengths = new double[SUN_GROUPS];
     private final float[] sunTags = new float[SUN_GROUPS], sunWeights = new float[SUN_GROUPS];
     private final BitSet solar = new BitSet(), ordinary = new BitSet();
@@ -74,7 +81,12 @@ public final class GiDisplayHistory {
 
     public FarOptics.CollarFrame collarFrame() { return collar.snapshot(); }
 
-    public GiDisplayHistory(int size) {
+    public GiDisplayHistory(int size) { this(size, FADE_SECONDS); }
+
+    /** A history whose ordinary fade lasts the given seconds. */
+    public GiDisplayHistory(int size, double fadeSeconds) {
+        rate = 1 / fadeSeconds;
+        keyInterval = 6 * rate;
         int slots = Math.multiplyExact(size, Math.multiplyExact(size, size));
         started = new long[slots];
         tags = new short[slots];
@@ -162,7 +174,7 @@ public final class GiDisplayHistory {
 
     /** Absolute time sets the ordinary rate. A stalled frame may advance at most 9% on resumption. */
     public void frame(long now) {
-        if (ticking) clock += Math.clamp((now - lastTime) * 5.4e-10, 0, 0.09);
+        if (ticking) clock += Math.clamp((now - lastTime) * 1e-9 * rate, 0, 0.09);
         lastTime = now;
         ticking = true;
         double ticks = clock * STEPS;
@@ -342,7 +354,7 @@ public final class GiDisplayHistory {
     }
 
     private int releaseSunGroup() {
-        double cadence = Double.isNaN(lastRelease) ? KEY_INTERVAL : Math.min(KEY_INTERVAL, clock - lastRelease);
+        double cadence = Double.isNaN(lastRelease) ? keyInterval : Math.min(keyInterval, clock - lastRelease);
         // Reserve this ticket's solve and staging lead plus one bounded draw. The next
         // ticket can freeze the first row well before releasing its last row.
         double length = cadence - (clock - stagingStart) - .09;

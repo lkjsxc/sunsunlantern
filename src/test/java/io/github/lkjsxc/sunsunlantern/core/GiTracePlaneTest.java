@@ -9,6 +9,8 @@ import java.nio.ShortBuffer;
 import org.junit.jupiter.api.Test;
 
 final class GiTracePlaneTest {
+    // These scripts step time for an ordinary fade of 1/0.54 s; the released fade is shorter.
+    private static final double SCRIPT_FADE = 1 / .54;
     private static final int SIZE = 4, WORDS = (DiffuseField.LAYERS + 1) * 4;
     private static final float PHASE = 0.375f;
     private final GiTracePlane plane = new GiTracePlane(SIZE, -1);
@@ -116,7 +118,7 @@ final class GiTracePlaneTest {
     private static void checkRelightPromotion(boolean emitter, boolean revoked, boolean interrupt) {
         var bounds = new Domain(0, 0, 0, SIZE);
         var publication = new GiPublication(SIZE);
-        var history = new GiDisplayHistory(SIZE);
+        var history = new GiDisplayHistory(SIZE, SCRIPT_FADE);
         var trace = new GiTracePlane(SIZE, 0);
         var region = new java.util.BitSet();
         region.set(SIZE + 1);
@@ -384,7 +386,7 @@ final class GiTracePlaneTest {
         for (boolean initiallyLit : new boolean[]{false, true}) {
             var bounds = new Domain(0, 0, 0, SIZE);
             var publication = new GiPublication(SIZE);
-            var history = new GiDisplayHistory(SIZE);
+            var history = new GiDisplayHistory(SIZE, SCRIPT_FADE);
             var trace = new GiTracePlane(SIZE, 0);
             publication.domain(bounds);
             history.frame(0);

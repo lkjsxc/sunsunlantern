@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GiSparseTransfersTest {
+    // These scripts step time for an ordinary fade of 1/0.54 s; the released fade is shorter.
+    private static final double SCRIPT_FADE = 1 / .54;
     private static final int FACE = DiffuseField.LAYERS * 4, CELL = 6 * FACE;
 
     private static Band band(int size, int y, int z, int sweep, IntPredicate active, IntPredicate lit) {
@@ -160,7 +162,7 @@ final class GiSparseTransfersTest {
     @Test void reopeningIntermediatesCanOnlyLightPreviouslyBlackCellsOnce() {
         var domain = new Domain(-2, 0, 0, 8);
         var a = new Atlas(domain);
-        var history = new GiDisplayHistory(8);
+        var history = new GiDisplayHistory(8, SCRIPT_FADE);
         var old = a.pub.solve(false);
         var prior = band(8, 0, 0, 6, x -> x != 3, x -> x == 1);
         prior.texels()[CELL + 3] = Float.floatToFloat16(1); // x=1 has a black face and a lit exterior face
