@@ -65,7 +65,7 @@ public final class CoarseTerrain {
     private static final int LEVEL = 1, LEVEL_ROWS = 2048;
     private static final CoarseScene LEVEL_CAPTURE = new CoarseScene(LEVEL);
     private static final CoarseTiles LEVEL_TILES = new CoarseTiles(LEVEL, STORE,
-        Math.clamp(Integer.getInteger("sunsunlantern.levelWorkers", 1), 1, CoarseTiles.WORKERS));
+        Math.clamp(Integer.getInteger("sunsunlantern.levelWorkers", CoarseTiles.WORKERS), 1, CoarseTiles.WORKERS));
     private static CoarseScene.Snapshot levelCaptured;
     private static boolean levelFailed, levelShown;
     /** Block-detail solves between two level solves while the block-detail tiles stay busy. */

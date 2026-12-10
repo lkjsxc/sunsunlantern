@@ -496,6 +496,54 @@ final class CoarseFieldTest {
         assertEquals(0, sunDetail(field, 4, 0, 3, 1));
         assertEquals(0, sunDetail(field, 5, 0, 3, 1));
         assertEquals(0, sunDetail(field, 6, 0, 3, 1));
+        // Far away the edge is not traced: the face keeps its centre's answer and every other light.
+        field.restart(world, sun);
+        finish(field);
+        assertEquals(1 << 2 | 1 << 5 | 1 << 8, sunDetail(field, 4, 0, 3, 1));
+        field.edgeDetail(false);
+        field.restart(world, sun);
+        finish(field);
+        assertEquals(0, sunDetail(field, 4, 0, 3, 1));
+        assertFalse(sample(field, 4, 0, 3, 1).members().stream().anyMatch(m -> m.x() == 4 && m.z() == 3 && m.sunlit()));
+        assertTrue(field.incident(5, 0, 3, 1)[0] > 0.5f);
+        assertEquals(0, field.incident(4, 0, 3, 1)[0]);
+    }
+
+    @Test void aWarmRestartGivesWhatAFreshSolveGives() {
+        // Faces, groups and links live in flat arrays that a restart reuses: lamps coming and going change their layout.
+        var world = new World();
+        for (int z = -6; z < 10; z++) for (int x = -6; x < 10; x++) world.set(x, 0, z, WHITE);
+        for (int y = 1; y < 4; y++) for (int z = 0; z < 5; z++) world.set(3, y, z, VoxelTransport.DIFFUSE | 0xc04020);
+        for (int x = 0; x < 3; x++) world.set(x, 3, 2, VoxelTransport.LEAVES);
+        Bounds bounds = new Bounds(-4, -2, -4, 12, 8, 12);
+        var first = new Sun(0.5, 0.8, 0.33, 1);
+        var second = new Sun(-0.6, 0.7, 0.39, 1);
+        var field = solve(world, bounds, first, Quality.FAST);
+        field.snapshot();
+        field.releaseSnapshot();
+        long kept = field.approximateBytes();
+        world.lights = List.of(new Emitter(1.5, 1.5, 1.5, 1.4f, 0.7f, 0.25f));
+        field.restart(world, second);
+        finish(field);
+        assertSameLight(solve(world, bounds, second, Quality.FAST), field, bounds);
+        world.lights = List.of();
+        field.restart(world, first);
+        finish(field);
+        assertSameLight(solve(world, bounds, first, Quality.FAST), field, bounds);
+        // What a tile keeps between two Suns does not grow, and is a fraction of the 500 bytes a face that objects took.
+        field.releaseSnapshot();
+        assertEquals(kept, field.approximateBytes());
+        assertTrue(kept < 400L * field.faceCount(), kept + " bytes for " + field.faceCount() + " faces");
+    }
+
+    private static void assertSameLight(CoarseField fresh, CoarseField warm, Bounds bounds) {
+        assertEquals(fresh.faceCount(), warm.faceCount());
+        var expected = fresh.snapshot().samples();
+        var actual = warm.snapshot().samples();
+        assertEquals(expected, actual);
+        for (int y = bounds.y(); y < bounds.y() + bounds.height(); y++)
+            for (int normal = 0; normal < 6; normal++)
+                assertArrayEquals(fresh.incident(1, y, 1, normal), warm.incident(1, y, 1, normal));
     }
 
     @Test void lowSunLeavingTheCaptureSidewaysNeedsACertifiedOpenEdge() {
