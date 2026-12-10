@@ -16,10 +16,30 @@ public final class VoxelTransport {
     public static final int SHAPED = 3;
     /** Leaves: a cube of foliage with gaps. Each ray finds its own way through: whether it passes depends
      * on where it enters the cell and how far it runs inside, so a canopy throws broken shade and lets sky
-     * light through. Everything else treats it as BLOCKER. */
+     * light through. Everything else treats it as BLOCKER. The other {@link #partial} blocks work alike. */
     public static final int LEAVES = 4;
+    /** See-through full blocks the Sun partly passes, each by its own share, as leaves do and without
+     * colour: ice, honey, slime and stained glass. */
+    public static final int ICE = 5, HONEY = 6, SLIME = 7, STAINED_GLASS = 8;
     /** The share of rays that pass one block of leaves. */
     static final double LEAF_PASS = 0.55;
+
+    /** A block a ray may pass, by {@link #passRate}. */
+    public static boolean partial(int material) {
+        return material >= LEAVES && material <= STAINED_GLASS;
+    }
+
+    /** The share of rays that pass one block of a {@link #partial} material. */
+    static double passRate(int material) {
+        return switch (material) {
+            case LEAVES -> LEAF_PASS;
+            case ICE -> 0.75;
+            case HONEY -> 0.4;
+            case SLIME -> 0.6;
+            case STAINED_GLASS -> 0.6;
+            default -> 0;
+        };
+    }
     public static final int DIFFUSE = 1 << 24;
     public static final int[] DX = {0, 0, 0, 0, -1, 1};
     public static final int[] DY = {-1, 1, 0, 0, 0, 0};
@@ -169,8 +189,8 @@ public final class VoxelTransport {
         long casts;
         // Classification only: the transport return values and DDA hit order stay unchanged.
         boolean fullCubeHit;
-        /** The last ray met leaves on its way, whether it found a gap through them or not. */
-        boolean crossedLeaves;
+        /** The last ray met leaves or another {@link #partial} block, whether it got through them or not. */
+        boolean crossedPartial;
         /** Blocks to a side of one of the scene's cells: the path through a merged cell of leaves is longer. */
         double cellBlocks = 1;
         SectionDependencies.Recorder dependencies;
@@ -215,7 +235,7 @@ public final class VoxelTransport {
                  double dx, double dy, double dz, double end, boolean sky) {
             casts++;
             fullCubeHit = false;
-            crossedLeaves = false;
+            crossedPartial = false;
             int cx = (int) Math.floor(ox), cy = (int) Math.floor(oy), cz = (int) Math.floor(oz);
             int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1, sz = dz < 0 ? -1 : 1;
             double tx = dx == 0 ? Double.POSITIVE_INFINITY : (cx + (sx > 0 ? 1 : 0) - ox) / dx;
@@ -238,8 +258,8 @@ public final class VoxelTransport {
                 for (int side = (mask - 1) & mask; side > 0; side = (side - 1) & mask) {
                     int contact = cell(scene, cx + ((side & 1) != 0 ? sx : 0),
                         cy + ((side & 2) != 0 ? sy : 0), cz + ((side & 4) != 0 ? sz : 0));
-                    // A ray along the edge of leaves passes between them.
-                    if (contact == LEAVES) crossedLeaves = true;
+                    // A ray along the edge of leaves (or of another partial block) passes between them.
+                    if (partial(contact)) crossedPartial = true;
                     else if (contact != AIR) {
                         fullCubeHit = diffuse(contact);
                         return OCCLUDED;
@@ -251,10 +271,10 @@ public final class VoxelTransport {
                 if (crossZ) { cz += sz; tz += iz; }
                 material = cell(scene, cx, cy, cz);
                 if (material == AIR) continue;
-                if (material == LEAVES) {
-                    crossedLeaves = true;
+                if (partial(material)) {
+                    crossedPartial = true;
                     double exit = Math.min(tx, Math.min(ty, tz));
-                    if (passesLeaves(cx, cy, cz, ox + dx * t, oy + dy * t, oz + dz * t,
+                    if (passes(material, cx, cy, cz, ox + dx * t, oy + dy * t, oz + dz * t,
                         (Math.min(exit, end) - t) * cellBlocks)) continue;
                     x = cx;
                     y = cy;
@@ -286,6 +306,11 @@ public final class VoxelTransport {
      * every solve, and rays a third of a face apart find different gaps.
      */
     static boolean passesLeaves(int cx, int cy, int cz, double ex, double ey, double ez, double blocks) {
+        return passes(LEAVES, cx, cy, cz, ex, ey, ez, blocks);
+    }
+
+    /** {@link #passesLeaves} for any {@link #partial} material, by its own {@link #passRate}. */
+    static boolean passes(int material, int cx, int cy, int cz, double ex, double ey, double ez, double blocks) {
         long h = cx * 0x9E3779B97F4A7C15L ^ cy * 0xC2B2AE3D27D4EB4FL ^ cz * 0x165667B19E3779F9L;
         h ^= (long) Math.floor(ex * 4) * 0x27D4EB2F165667C5L ^ (long) Math.floor(ey * 4) * 0x94D049BB133111EBL
             ^ (long) Math.floor(ez * 4) * 0xBF58476D1CE4E5B9L;
@@ -293,7 +318,7 @@ public final class VoxelTransport {
         h = (h ^ (h >>> 29)) * 0x94D049BB133111EBL;
         h ^= h >>> 32;
         double unit = (h >>> 11) * 0x1.0p-53;
-        return unit < Math.pow(LEAF_PASS, Math.max(blocks, 0));
+        return unit < Math.pow(passRate(material), Math.max(blocks, 0));
     }
 
     /** Resumable primary injection: one directional ray, then at most one point

@@ -121,7 +121,7 @@ public final class CoarseField {
         int group, emission;
         float skyVisibility, skyClass;
         boolean sunlit;
-        // The Sun's ray from the centre met leaves: the face's lanes may each find their own gap.
+        // The Sun's ray from the centre met leaves or another partial block: its lanes may each find their own gap.
         boolean throughLeaves;
         // The Sun on a 3 by 3 grid across a face the shadow's edge crosses (SunDetail's mask), or zero.
         int sunDetail;
@@ -431,7 +431,7 @@ public final class CoarseField {
                 member.normal, member.skyVisibility, held, sunReach, cellBlocks);
             double cosine = VoxelTransport.DX[member.normal] * sun.x() + VoxelTransport.DY[member.normal] * sun.y()
                 + VoxelTransport.DZ[member.normal] * sun.z();
-            member.throughLeaves = sun.power() > 0 && cosine > 0 && ray.crossedLeaves;
+            member.throughLeaves = sun.power() > 0 && cosine > 0 && ray.crossedPartial;
             ray.primary.write(member.primary, 3);
             ray.primary.writeSources(sources, 0);
             System.arraycopy(sources, 0, member.primary, 6, 3);

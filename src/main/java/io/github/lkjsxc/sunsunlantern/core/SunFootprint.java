@@ -14,7 +14,8 @@ final class SunFootprint implements Scene {
     private Scene scene;
     private int axis;
     boolean uniform;
-    /** A visited cell is leaves or has leaves beside it: lanes across the face may find their own gaps. */
+    /** A visited cell is leaves (or another partial block) or has one beside it: lanes across the face may
+     * find their own gaps. */
     boolean leaves;
     // Bits of a cell's byte above the three axes' pairs: its neighbourhood was searched for leaves, and held some.
     private static final int LEAF_TESTED = 1 << 6, LEAF_NEAR = 1 << 7;
@@ -49,10 +50,10 @@ final class SunFootprint implements Scene {
 
     @Override public int cell(int x, int y, int z) {
         int value = scene.cell(x, y, z);
-        if (!leaves) leaves = value == LEAVES || leavesBeside(x, y, z);
+        if (!leaves) leaves = partial(value) || leavesBeside(x, y, z);
         if (!uniform) return value;
         // Each lane finds its own gaps through leaves.
-        uniform = value != LEAVES && uniformCell(x, y, z, value);
+        uniform = !partial(value) && uniformCell(x, y, z, value);
         return value;
     }
 
@@ -74,7 +75,7 @@ final class SunFootprint implements Scene {
         return last;
     }
 
-    /** Whether leaves stand in the block's 3 by 3 by 3 neighbourhood, so a lane through it may meet them. */
+    /** Whether leaves or another partial block stand in the block's 3 by 3 by 3 neighbourhood. */
     private boolean leavesBeside(int x, int y, int z) {
         Section section = section(x, y, z);
         int at = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15);
@@ -82,7 +83,7 @@ final class SunFootprint implements Scene {
         if ((bits & LEAF_TESTED) == 0) {
             boolean found = false;
             for (int dx = -1; dx <= 1 && !found; dx++) for (int dy = -1; dy <= 1 && !found; dy++)
-                for (int dz = -1; dz <= 1 && !found; dz++) found = scene.cell(x + dx, y + dy, z + dz) == LEAVES;
+                for (int dz = -1; dz <= 1 && !found; dz++) found = partial(scene.cell(x + dx, y + dy, z + dz));
             bits |= LEAF_TESTED | (found ? LEAF_NEAR : 0);
             section.tests[at] = (byte) bits;
         }

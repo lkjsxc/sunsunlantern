@@ -217,6 +217,39 @@ final class VoxelTransportTest {
         assertTrue(changes > samples / 6, "changes " + changes);
     }
 
+    @Test void eachPartialBlockPassesItsOwnShareOfTheSun() {
+        var ray = new VoxelTransport.Ray();
+        var sun = new Sun(0, 1, 0, 1);
+        double previous = 1;
+        // Ice passes the most, then slime and stained glass, then leaves and honey.
+        for (int material : new int[] {VoxelTransport.ICE, VoxelTransport.SLIME, VoxelTransport.LEAVES,
+                                       VoxelTransport.HONEY}) {
+            assertTrue(VoxelTransport.partial(material));
+            Scene layer = new Scene() {
+                public int cell(int x, int y, int z) { return y == 4 ? material : VoxelTransport.AIR; }
+                public boolean openSky(int x, int y, int z) { return y > 4; }
+                public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+            };
+            int lit = 0, samples = 0;
+            for (int i = 0; i < 60; i++) for (int j = 0; j < 60; j++) {
+                boolean through = ray.castSun(layer, sun, i / 3.0 + 1 / 6.0, 1.0001, j / 3.0 + 1 / 6.0, 56, 1)
+                    == VoxelTransport.SKY;
+                assertTrue(ray.crossedPartial);
+                assertEquals(!through, ray.fullCubeHit, "a stopped ray keeps its own answer");
+                lit += through ? 1 : 0;
+                samples++;
+            }
+            double share = (double) lit / samples;
+            assertEquals(VoxelTransport.passRate(material), share, 0.06, "material " + material);
+            assertTrue(share <= previous + 0.06);
+            previous = share;
+        }
+        assertFalse(VoxelTransport.partial(VoxelTransport.AIR));
+        assertFalse(VoxelTransport.partial(VoxelTransport.BLOCKER));
+        assertFalse(VoxelTransport.partial(VoxelTransport.SHAPED));
+        assertEquals(VoxelTransport.passRate(VoxelTransport.SLIME), VoxelTransport.passRate(VoxelTransport.STAINED_GLASS));
+    }
+
     @Test void shadeUnderLeavesBreaksInThirdsOutOfTheCamerasCube() {
         // Ground at y = 0 and two layers of leaves at y 4..5 over x, z 2..13.
         Scene canopy = new Scene() {
