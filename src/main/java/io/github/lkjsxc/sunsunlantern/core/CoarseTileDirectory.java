@@ -65,6 +65,8 @@ public final class CoarseTileDirectory {
 
     public int usedRows() { return used.cardinality() - ROWS; }
     public int rows() { return rows; }
+    /** Rows no table holds. Tables are aligned to their height, so a run this long may still not be free. */
+    public int freeRows() { return rows - used.cardinality(); }
 
     /** @param appearMs length of the fade from the mesh's own light that began at {@code appearStartMs}, or zero */
     public void set(int tx, int ty, int tz, int row, int mask, int appearStartMs, int appearMs) {
