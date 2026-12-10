@@ -171,8 +171,11 @@ public final class CoarseField {
     private double[][] linkDirections;
     private int primaryCursor, detailCursor, bounceCursor, sweep = 1;
     // As in the near solver, the last order goes round again in place until a pass moves no group by a
-    // step a screen can show. The last sweep itself says whether any pass is wanted: dark stone wants none.
-    private boolean settles = !Boolean.getBoolean("sunsunlantern.fixedBounces"), unsettled;
+    // step a screen can show. The last sweep itself says which groups it moved: dark stone, none. A pass
+    // gathers only the groups that see a group moved in the pass before or earlier in its own, so a pale
+    // house does not send the hills around it round again.
+    private boolean settles = !Boolean.getBoolean("sunsunlantern.fixedBounces");
+    private java.util.BitSet movedBefore = new java.util.BitSet(), movedNow = new java.util.BitSet();
     private long settlePasses;
     private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight;
     private boolean edgeDetail = true;
@@ -241,7 +244,8 @@ public final class CoarseField {
         primaryStarted = false;
         Arrays.fill(phaseNs, 0);
         sweep = 1;
-        unsettled = false;
+        movedBefore.clear();
+        movedNow.clear();
         if (topologyComplete) phase = memberCount == 0 ? Phase.COMPLETE : Phase.PRIMARY;
     }
 
@@ -622,6 +626,12 @@ public final class CoarseField {
         } else {
             // The order before this one is in spareOrder, or in firstOrder for the second.
             float[] before = sweep == 2 ? firstOrder : spareOrder;
+            boolean settling = sweep > quality.finalSweep(), due = !settling, moved = false;
+            for (int i = from; i < to && !due; i++) {
+                int seen = memberGroup[hitMember[i]];
+                due = movedBefore.get(seen) || movedNow.get(seen);
+            }
+            if (!due) kinds = 0;
             for (int kind = 0; kind < kinds; kind++) {
                 int offset = kind == kinds - 1 ? 6 : 3 * kind;
                 double red = 0, green = 0, blue = 0;
@@ -633,30 +643,34 @@ public final class CoarseField {
                     blue += VoxelTransport.albedo(material, 2) * ((double) primary[donor + 2] + before[indirect + 2]);
                 }
                 float r = (float) (red / rays), g = (float) (green / rays), b = (float) (blue / rays);
-                if (sweep >= quality.finalSweep() && settles && !unsettled) {
+                if (sweep >= quality.finalSweep() && settles && !moved) {
                     // Against the order before in the last sweep, against the pass before in a settling pass.
-                    float[] was = sweep > quality.finalSweep() ? finalOrder : before;
+                    float[] was = settling ? finalOrder : before;
                     int lit = 9 * groupRepresentative[group] + offset, old = at + 3 * kind;
-                    unsettled = settleStep(r, was[old], primary[lit]) || settleStep(g, was[old + 1], primary[lit + 1])
+                    moved = settleStep(r, was[old], primary[lit]) || settleStep(g, was[old + 1], primary[lit + 1])
                         || settleStep(b, was[old + 2], primary[lit + 2]);
                 }
                 finalOrder[at + 3 * kind] = r;
                 finalOrder[at + 3 * kind + 1] = g;
                 finalOrder[at + 3 * kind + 2] = b;
             }
+            if (moved) movedNow.set(group);
         }
         if (++bounceCursor == groupCount) {
             bounceCursor = 0;
             if (++sweep > quality.finalSweep()) {
-                if (unsettled && sweep <= quality.finalSweep() + DiffuseField.SETTLE_PASSES) {
+                if (!movedNow.isEmpty() && sweep <= quality.finalSweep() + DiffuseField.SETTLE_PASSES) {
                     // Another pass, reading the last order where it is written.
-                    unsettled = false;
+                    var swap = movedBefore; movedBefore = movedNow; movedNow = swap;
+                    movedNow.clear();
                     spareOrder = finalOrder;
                     settlePasses++;
                     return;
                 }
                 // The order before the last is of no more use until the next Sun.
                 spareOrder = null;
+                movedBefore.clear();
+                movedNow.clear();
                 phase = Phase.COMPLETE;
             } else if (sweep > 2) {
                 float[] swap = spareOrder; spareOrder = finalOrder; finalOrder = swap;
