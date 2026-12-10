@@ -555,6 +555,9 @@ final class CoarseTiles {
 
     private void settle(Tile tile, Job job, CoarseAtlas atlas) {
         tile.celestial = atlas.celestialPeak();
+        // A tile that leaves the Sun's steps out has no use for its ray links: at a render distance of 16 chunks
+        // the caves' links filled the memory and eight sunlit tiles a step were solved whole for want of theirs.
+        if (tile.celestial <= SUNLESS && !leads(tile.key)) { tile.field = null; tile.fieldBytes = 0; }
         tile.solved = job.plan; tile.scene = job.scene; tile.generation = job.generation; tile.sun = job.sun;
         tile.checked = false;
     }
