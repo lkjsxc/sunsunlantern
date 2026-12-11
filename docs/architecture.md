@@ -675,6 +675,19 @@ draw never reads a half-written table. The shader finds a face through its
 tile's directory entry, inside the captured sections, and applies the coplanar
 filter; both sides of a tile border are entries of one table.
 
+Within a table, the faces of one direction that lie side by side in their plane
+share a block of sixteen entries, four by four as they lie (CoarseAtlas.place),
+so neighbouring fragments read neighbouring texels. A table also says where it
+holds nothing: for each cube of eight cells with a cell in reach of one of its
+faces (a cell to each side, one below the face and five above it) it keeps a
+marker entry with one bit for each layer of the cube that holds such a cell. A
+fragment whose cell has no marker bit in its own tile, nor at a border in the
+tile beside it, finds no face and takes its mesh light after one look
+(lanternCoarseNone). Faces under water are never solved, so before the markers
+every seabed pixel asked for ten faces in turn and found none: on a Radeon 780M
+at render distance 32 over an ocean a frame took 13.7 ms, and takes 9.7 ms with
+the markers and the blocks, with the same picture.
+
 A tile is solved once every resident section its rays can read has been
 captured, because an unread neighbour would stop rays and publish shade that is
 not there. An 18-block gather ray reads two sections past the solve; the

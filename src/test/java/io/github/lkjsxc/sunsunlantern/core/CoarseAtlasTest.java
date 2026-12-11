@@ -108,6 +108,76 @@ class CoarseAtlasTest {
         assertTrue(atlas.maximumProbes() <= CoarseAtlas.MAX_PROBES);
     }
 
+    @Test void facesSideBySideInTheirPlaneLieInOneBlockOfTexels() {
+        // A hillside: a floor of 64 by 64 with a step in it, and the step's wall. Over 4 rows of table.
+        var faces = new ArrayList<CoarseAtlas.Face>();
+        for (int x = -32; x < 32; x++) for (int z = 96; z < 160; z++) {
+            faces.add(face(x, x < 0 ? 70 : 73, z, 1, .5f));
+            if (x == 0) for (int y = 71; y <= 73; y++) faces.add(face(x, y, z, 4, .25f));
+        }
+        var atlas = new CoarseAtlas(faces);
+        assertTrue(atlas.height() >= 4);
+        assertTrue(atlas.maximumProbes() <= 4, "blocks move whole: " + atlas.maximumProbes());
+        for (var f : faces) {
+            int slot = atlas.slot(f.x(), f.y(), f.z(), f.normal());
+            assertTrue(slot >= 0);
+            int row = slot / CoarseAtlas.WIDTH, column = slot % CoarseAtlas.WIDTH;
+            // The face's place in its block of four by four is its place among its neighbours.
+            int u = f.normal() == 1 ? f.x() : f.z(), v = f.normal() == 1 ? f.z() : f.y();
+            assertEquals(u & 3, column & 3);
+            assertEquals(v & 3, row & 3);
+        }
+        // A whole patch of the floor: one block, unless another patch took some of its places first.
+        int together = 0, patches = 0;
+        for (int x = -32; x < 32; x += 4) for (int z = 96; z < 160; z += 4, patches++) {
+            int first = atlas.slot(x, x < 0 ? 70 : 73, z, 1);
+            boolean one = true;
+            for (int i = 1; i < 16; i++) {
+                int slot = atlas.slot(x + (i & 3), x < 0 ? 70 : 73, z + (i >> 2), 1);
+                one &= slot / CoarseAtlas.WIDTH / 4 == first / CoarseAtlas.WIDTH / 4
+                    && slot % CoarseAtlas.WIDTH / 4 == first % CoarseAtlas.WIDTH / 4;
+            }
+            if (one) together++;
+        }
+        assertTrue(together >= patches * 3 / 4, together + " of " + patches);
+        // A table of one row keeps a block's sixteen places in a line.
+        var small = new CoarseAtlas(faces.subList(0, 40));
+        assertEquals(1, small.height());
+        for (var f : faces.subList(0, 40)) assertTrue(small.slot(f.x(), f.y(), f.z(), f.normal()) >= 0);
+        assertEquals(-1, atlas.slot(-33, 70, 96, 1));
+    }
+
+    @Test void aTableSaysWhereNoFaceIsInReach() {
+        // A water's surface at 62 and a shore; the seabed below is no face of the table.
+        var faces = new ArrayList<CoarseAtlas.Face>();
+        for (int x = -64; x < 0; x++) for (int z = 0; z < 64; z++) faces.add(face(x, x < -8 ? 62 : 66, z, 1, .5f));
+        faces.add(face(-40, 20, 30, 3, .5f));
+        for (var atlas : List.of(new CoarseAtlas(faces), CoarseAtlas.grouped(faces, 2))) {
+            int none = 0;
+            for (int x = -64; x < 0; x++) for (int y = 0; y < 64; y++) for (int z = 0; z < 64; z++) {
+                boolean reached = atlas.reached(x, y, z);
+                if (!reached) none++;
+                // Exact where it says none: no face a cell to a side, one above or up to five below.
+                if (reached) continue;
+                for (var f : faces)
+                    assertFalse(Math.abs(f.x() - x) <= 1 && Math.abs(f.z() - z) <= 1 && f.y() - y <= 1 && y - f.y() <= 5,
+                        x + " " + y + " " + z);
+            }
+            // The seabed forty blocks down, and most of the tile, finds nothing at one look.
+            assertFalse(atlas.reached(-30, 40, 30));
+            // In height the reach is exact: one below a face to five above it (a cube of four at lower detail).
+            assertEquals(atlas.grouped(), atlas.reached(-30, 60, 30));
+            assertTrue(atlas.reached(-30, 61, 30) && !atlas.reached(-30, atlas.grouped() ? 58 : 60, 30));
+            assertTrue(atlas.reached(-30, atlas.grouped() ? 68 : 67, 30) && !atlas.reached(-30, 69, 30));
+            // A cell of the tile beside, in reach of a face at this one's border.
+            assertTrue(atlas.reached(-65, 62, 10) && atlas.reached(-10, 66, -1) && !atlas.reached(-73, 62, 10));
+            assertTrue(atlas.reached(-30, 62, 30) && atlas.reached(-30, 67, 30) && atlas.reached(-41, 20, 31));
+            assertTrue(none > 64 * 64 * 40, "cells without a face in reach: " + none);
+            assertEquals(atlas.grouped() ? 64 * 64 / 16 + 1 : faces.size(), atlas.faces());
+            for (var f : faces) assertTrue(atlas.grouped() || atlas.slot(f.x(), f.y(), f.z(), f.normal()) >= 0);
+        }
+    }
+
     @Test void knownBlackIsACompletedRecordAndNeverAnEmptyHashSlot() {
         var black = new CoarseAtlas.Face(-1, 3, -1, 1, new float[3], new float[3],
             new float[3], 0, false, 0, false);

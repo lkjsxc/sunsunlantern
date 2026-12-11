@@ -20,6 +20,19 @@ public final class CoarseAtlas {
      * cells, its key the cube's position; MIXED, that a face of the cube that glows has its own entry besides.
      */
     public static final int GROUP = 1 << 13, MIXED = 1 << 14;
+    /**
+     * A table also says where it holds nothing. What is drawn at a cell reads the faces of cells beside it,
+     * one above and up to five below, and at a cell that none of the table's faces lies within that reach of
+     * there is nothing for it to find. The cells are taken in cubes of {@code 1 << CUBE_SHIFT}: a cube with a
+     * cell in reach of a face has an entry of its own, its key the cube's position and its direction MARKER,
+     * one past the six of a face, and from bit LAYER_SHIFT up one bit for each of the cube's layers of cells,
+     * from the lowest, that holds such a cell. A fragment in a cube without an entry, or in a layer without
+     * its bit, stops there. The cube may lie in the tile beside the face's: the entry is in the face's table.
+     * Without them every pixel of a seabed, whose faces under water are never solved, asked for ten faces in
+     * turn and found none: most of what the tiles cost a frame over an ocean at a long render distance. As
+     * lanternCoarseNone.
+     */
+    public static final int MARKER = 6, CUBE_SHIFT = 3, LAYER_SHIFT = 16;
     /** @param sunDetail the Sun on a 3 by 3 grid across the face (SunDetail's mask), or zero for one value */
     public record Face(int x, int y, int z, int normal, float[] primary,
                        float[] first, float[] higher, float sky, boolean sunlit,
@@ -89,7 +102,10 @@ public final class CoarseAtlas {
         private int capacity, row, maximum;
         private float celestialPeak, basePeak;
         private boolean grouped;
+        private int shift;
         private Iterator<Face> iterator;
+        private final HashMap<Long, Integer> cubes = new HashMap<>();
+        private Iterator<java.util.Map.Entry<Long, Integer>> markers;
         private CoarseAtlas result;
         public Builder(List<Face> entries) { this(entries.size(), entries::iterator); }
         private Builder(int faces, Supplier<Iterator<Face>> source) {
@@ -117,9 +133,9 @@ public final class CoarseAtlas {
         }
         private Builder(Grouped grouped) {
             this(grouped.faces);
-            basePeak = celestialPeak = grouped.peak; this.grouped = true;
+            basePeak = celestialPeak = grouped.peak; this.grouped = true; shift = grouped.shift;
         }
-        private record Grouped(List<Face> faces, float peak) {}
+        private record Grouped(List<Face> faces, float peak, int shift) {}
         private static final class Group {
             final int x, y, z, normal;
             // Sums over the faces that do not glow, and over every face: primary, first, higher, celestial,
@@ -161,7 +177,7 @@ public final class CoarseAtlas {
                 else { Group.add(group.plain, face); group.plainCount++; }
             }
             for (Group group : groups.values()) entries.add(group.face());
-            return new Grouped(entries, peak);
+            return new Grouped(entries, peak, shift);
         }
         private static int count(CoarseField.Snapshot snapshot, CoarseField.Bounds only) {
             int count = 0;
@@ -225,6 +241,7 @@ public final class CoarseAtlas {
             this.capacity = capacity; row = maximum = 0; celestialPeak = basePeak;
             keys = new int[capacity / WIDTH][]; light = new short[capacity / WIDTH][];
             iterator = source.get();
+            cubes.clear(); markers = null;
         }
         public void advance(long budgetNs) { advance(budgetNs, System::nanoTime); }
         void advance(long budgetNs, LongSupplier clock) {
@@ -236,19 +253,48 @@ public final class CoarseAtlas {
                 } else if (iterator.hasNext()) {
                     Face face = iterator.next();
                     if (face.normal < 0 || face.normal >= 6) throw new IllegalArgumentException("face normal");
-                    int slot = hash(face.x, face.y, face.z, face.normal) & (capacity - 1), probes = 1;
-                    while (key(slot, 3) != 0) {
-                        if (key(slot, 0) == face.x && key(slot, 1) == face.y && key(slot, 2) == face.z
-                            && (key(slot, 3) & (FACE_MASK | GROUP)) == (face.normal + 1 | face.group & GROUP))
-                            throw new IllegalArgumentException("duplicate world face");
-                        if (++probes > MAX_PROBES) break;
-                        slot = (slot + 1) & (capacity - 1);
+                    int slot = free(face.x, face.y, face.z, face.normal, face.group & GROUP);
+                    if (slot < 0) reset(Math.multiplyExact(capacity, 2));
+                    else { encode(slot, face); reach(face); }
+                } else if (markers == null) {
+                    markers = cubes.entrySet().iterator();
+                } else if (markers.hasNext()) {
+                    var marker = markers.next();
+                    long cube = marker.getKey();
+                    int x = (int) (cube >> 38), z = (int) (cube << 26 >> 38), y = (int) (cube << 52 >> 52);
+                    int slot = free(x, y, z, MARKER, 0);
+                    if (slot < 0) reset(Math.multiplyExact(capacity, 2));
+                    else {
+                        int[] key = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
+                        key[at] = x; key[at + 1] = y; key[at + 2] = z; key[at + 3] = MARKER + 1 | marker.getValue() << LAYER_SHIFT;
                     }
-                    if (probes > MAX_PROBES) reset(Math.multiplyExact(capacity, 2));
-                    else { encode(slot, face); maximum = Math.max(maximum, probes); }
                 } else result = new CoarseAtlas(this);
                 if (clock.getAsLong() - start >= budgetNs) return;
             }
+        }
+        /** The empty slot for a new entry, or -1 when the table is too full for it. */
+        private int free(int x, int y, int z, int normal, int group) {
+            int probes = 1, slot = place(x, y, z, normal, 0, capacity);
+            while (key(slot, 3) != 0) {
+                if (key(slot, 0) == x && key(slot, 1) == y && key(slot, 2) == z
+                    && (key(slot, 3) & (FACE_MASK | GROUP)) == (normal + 1 | group))
+                    throw new IllegalArgumentException("duplicate world face");
+                if (++probes > MAX_PROBES) return -1;
+                slot = place(x, y, z, normal, probes - 1, capacity);
+            }
+            maximum = Math.max(maximum, probes);
+            return slot;
+        }
+        /** Notes the cubes with a cell in reach of the entry: one to each side, one below and five above the
+         * cells it stands for, whose faces a fragment there may read. */
+        private void reach(Face face) {
+            int cells = (face.group & GROUP) != 0 ? shift : 0, last = (1 << cells) - 1;
+            int x = face.x << cells, y = face.y << cells, z = face.z << cells;
+            for (int layer = y - 1; layer <= y + last + 5; layer++)
+                for (int cz = z - 1 >> CUBE_SHIFT; cz <= z + last + 1 >> CUBE_SHIFT; cz++)
+                    for (int cx = x - 1 >> CUBE_SHIFT; cx <= x + last + 1 >> CUBE_SHIFT; cx++)
+                        cubes.merge((long) cx << 38 | (cz & 0x3ffffffL) << 12 | layer >> CUBE_SHIFT & 0xfffL,
+                            1 << (layer & (1 << CUBE_SHIFT) - 1), (a, b) -> a | b);
         }
         private int key(int slot, int channel) { return keys[slot / WIDTH][slot % WIDTH * 4 + channel]; }
         private void encode(int slot, Face face) {
@@ -289,16 +335,40 @@ public final class CoarseAtlas {
         int h = x * 73856093 ^ y * 19349663 ^ z * 83492791 ^ (normal + 1) * 1640531513;
         return h ^ h >>> 16;
     }
+    /**
+     * The slot a face's entry is looked for at its {@code probe}-th try, in a table of {@code capacity} slots.
+     * Faces of one direction that lie side by side in their plane share a block of sixteen slots, four by four
+     * as they lie: the hash is of the block, and a later try moves the whole block elsewhere. In a table of
+     * four rows or more the block is four texels square in the texture, else sixteen in a row. A fragment's
+     * neighbours on the screen then read texels beside its own. With one hash for every face the faces of
+     * one hillside lay scattered over the whole table, and at a long render distance, where a face is a
+     * pixel wide, every pixel read memory no other pixel had: most of the frame's time on a small GPU.
+     * Must match lanternCoarseSlot in coarse_diffuse.glsl.
+     */
+    public static int place(int x, int y, int z, int normal, int probe, int capacity) {
+        int u, v, h;
+        if (normal < 2) { u = x; v = z; h = hash(x >> 2, y, z >> 2, normal); }
+        else if (normal < 4) { u = x; v = y; h = hash(x >> 2, y >> 2, z, normal); }
+        else { u = z; v = y; h = hash(x, y >> 2, z >> 2, normal); }
+        int block = h + probe * (h >>> 11 << 1 | 1) & (capacity >> 4) - 1;
+        u &= 3; v &= 3;
+        return capacity >= 4 * WIDTH ? (((block >>> 7) * 4 + v) * WIDTH) + (block & 127) * 4 + u
+            : block * 16 + 4 * v + u;
+    }
+    /** Whether a fragment at the cell may find a face of this table: its cube has a marker with its layer's bit. */
+    public boolean reached(int x, int y, int z) {
+        int slot = slot(x >> CUBE_SHIFT, y >> CUBE_SHIFT, z >> CUBE_SHIFT, MARKER);
+        return slot >= 0 && (keys[slot / WIDTH][slot % WIDTH * 4 + 3] >> LAYER_SHIFT + (y & (1 << CUBE_SHIFT) - 1) & 1) != 0;
+    }
     public int slot(int x, int y, int z, int normal) { return slot(x, y, z, normal, false); }
     /** @param group the entry of a cube of cells at that position (GROUP), not a single face's */
     public int slot(int x, int y, int z, int normal, boolean group) {
-        int slot = hash(x, y, z, normal) & mask;
         for (int probe = 0; probe < MAX_PROBES; probe++) {
+            int slot = place(x, y, z, normal, probe, mask + 1);
             int[] row = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
             if (row[at + 3] == 0) return -1;
             if (row[at] == x && row[at + 1] == y && row[at + 2] == z
                 && (row[at + 3] & (FACE_MASK | GROUP)) == (normal + 1 | (group ? GROUP : 0))) return slot;
-            slot = (slot + 1) & mask;
         }
         return -1;
     }

@@ -64,10 +64,19 @@ float lanternCoarseInBeam(float visibility) {
 
 // The texel of a table's entry and its flags, or x below zero. group is 8192 for the entry of a cube of
 // cells (its position the key) and zero for a single face's.
+// Faces of one direction side by side in their plane share a block of sixteen entries, four by four as they
+// lie, four texels square in a table of four rows or more: neighbouring fragments read neighbouring texels.
+// The hash is of the block, and each later try moves the whole block. As CoarseAtlas.place.
 ivec3 lanternCoarseSlot(int mask, int firstRow, ivec3 cell, int face, int group) {
-    uint slot = lanternCoarseHash(cell, face) & uint(mask);
+    ivec2 low = (face < 2 ? cell.xz : face < 4 ? cell.xy : cell.zy) & 3;
+    ivec3 dropped = face < 2 ? ivec3(2, 0, 2) : face < 4 ? ivec3(2, 2, 0) : ivec3(0, 2, 2);
+    uint h = lanternCoarseHash(cell >> dropped, face);
+    uint step = ((h >> 11u) << 1u) | 1u, blocks = uint(mask + 1) >> 4u;
     int pageRows = textureSize(LanternCoarseKeys, 0).y;
     for (int probe = 0; probe < 32; probe++) {
+        uint block = (h + uint(probe) * step) & (blocks - 1u);
+        uint slot = mask >= 2047 ? ((block >> 7u) * 4u + uint(low.y)) * 512u + (block & 127u) * 4u + uint(low.x)
+            : block * 16u + uint(4 * low.y + low.x);
         // Past the texture's height the rows go on in pages 512 texels wide beside the first.
         int row = firstRow + int(slot >> 9u);
         int page = row / pageRows;
@@ -75,7 +84,6 @@ ivec3 lanternCoarseSlot(int mask, int firstRow, ivec3 cell, int face, int group)
         ivec4 key = texelFetch(LanternCoarseKeys, at, 0);
         if (key.w == 0) break;
         if ((key.w & 8199) == (face + 1 | group) && all(equal(key.xyz, cell))) return ivec3(at, key.w);
-        slot = (slot + 1u) & uint(mask);
     }
     return ivec3(-1);
 }
@@ -337,6 +345,30 @@ vec4 lanternCoarseFind(ivec3 cell, vec3 local, vec3 axis, int face, bool fullFac
     return found;
 }
 
+// Whether a fragment at this cell of a level can find no face there. Every receiver it may read lies within
+// a cell to each side, one above and five below: in the cell's own tile or, at a tile's border, one beside
+// it. Each of those tiles either has no table, or its table says so: it keeps an entry (direction 6, one
+// past a face's) for each cube of eight cells with a cell in reach of one of its faces, with a bit from
+// bit 16 up for each layer of the cube that holds such a cell. See CoarseAtlas.MARKER.
+bool lanternCoarseNone(int level, ivec3 cell) {
+    ivec3 low = (cell - ivec3(1, 5, 1)) >> 6, high = (cell + 1) >> 6;
+    for (int z = low.z; z <= high.z; z++) for (int y = low.y; y <= high.y; y++) for (int x = low.x; x <= high.x; x++) {
+        ivec4 entry = texelFetch(LanternCoarseKeys, lanternCoarseEntry(level, ivec3(x, y, z) << 6), 0);
+        if (entry.y == 0) continue;
+        ivec3 marker = lanternCoarseSlot((entry.y & ~511) - 1, entry.x, cell >> 3, 6, 0);
+        if (marker.x >= 0 && ((marker.z >> (16 + (cell.y & 7))) & 1) != 0) return false;
+    }
+    return true;
+}
+
+// The same for both details. A seabed's faces under water are never solved: asking for each receiver in
+// turn, at both details, cost a frame over an ocean at a long render distance more than everything else
+// the tiles do.
+bool lanternCoarseEmpty(ivec3 cell) {
+    int level = CoarseLevelOrigin.w;
+    return lanternCoarseNone(0, cell) && (level <= 0 || lanternCoarseNone(level, cell >> level));
+}
+
 // Normal terrain and DH both sample the same world-space completed faces. Past
 // the block-detail tiles, Distant Horizons' merged cells are found in the
 // tiles of their level.
@@ -366,6 +398,10 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out b
             : axis.z >= axis.x ? 2 + int(normal.z > 0.0) : 4 + int(normal.x > 0.0);
     }
     if (shaped) cell = CoarseCamera.xyz + ivec3(floor(local - 0.025 * normal));
+    if (lanternCoarseEmpty(cell)) {
+        useMesh = mode == 0;
+        return vec3(0.0);
+    }
     const ivec3 down = ivec3(0, -1, 0);
     // Set where the face found is a top standing in for a face of another direction.
     bool turned = false;
