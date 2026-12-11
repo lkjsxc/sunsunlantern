@@ -505,14 +505,21 @@ final class CoarseTiles {
     private long uploadNs, uploadPeakNs;
     private boolean failed;
 
-    /** @param jobs solves this set may have running at once */
-    // Idle transient arrays are separate from the retained tile topology budget.
-    // At most one bank per worker, and no more than a small fraction of FIELD_BYTES.
-    private CoarseFieldBuffers.Pool buffers;
+    /**
+     * The arrays a solve works in, kept between solves: one bank for each worker, whichever set of tiles its
+     * solve is for, since the sets share the workers. A bank grows to its worker's largest tile, 17 MB at a
+     * render distance of 32, and several of its arrays are then more than half a heap region, which the
+     * collector sets apart and frees only by marking the whole heap. The limit was once 24 MB for all of a
+     * set's banks: banks past it were thrown away after every solve, 380 such arrays in a three minute
+     * flight against 41 from the rest of the game, and the collector answered with ten full collections of
+     * a third of a second each where the game alone has three.
+     */
+    private static final long BANK_BYTES = 32L << 20;
+    private static CoarseFieldBuffers.Pool buffers = new CoarseFieldBuffers.Pool(WORKERS, WORKERS * BANK_BYTES);
 
+    /** @param jobs solves this set may have running at once */
     CoarseTiles(int level, Store store, int jobs) {
         this.level = level; this.store = store; this.jobs = jobs;
-        buffers = new CoarseFieldBuffers.Pool(jobs, FIELD_BYTES / 16);
     }
 
     boolean ready() { return !failed && store.keysView != null; }
@@ -1209,8 +1216,9 @@ final class CoarseTiles {
     void reset() {
         for (Job job : running) job.result.cancel(false);
         running.clear(); lastStarted = null;
+        // The other set's solves give their banks up too when they end: a reset is a new world or quality.
         buffers.close();
-        buffers = new CoarseFieldBuffers.Pool(jobs, FIELD_BYTES / 16);
+        buffers = new CoarseFieldBuffers.Pool(WORKERS, WORKERS * BANK_BYTES);
         if (store.directory != null && epoch == store.epoch) {
             for (Tile tile : tiles.values()) release(tile);
             if (uploading != null) store.directory.free(uploading.row, uploading.atlas.height());

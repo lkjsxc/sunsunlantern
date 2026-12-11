@@ -17,7 +17,7 @@ public final class CoarseFieldBuffers {
 
     int[] emission(int length) {
         if (emission == null || emission.length < length) {
-            emission = new int[length];
+            emission = new int[room(emission == null, length)];
             allocations++;
         }
         return emission; // Every member is written by primaryStep.
@@ -33,7 +33,7 @@ public final class CoarseFieldBuffers {
 
     short[] detail(int length) {
         if (detail == null || detail.length < length) {
-            detail = new short[length];
+            detail = new short[room(detail == null, length)];
             allocations++;
         }
         return detail; // Written by detailStep, or cleared when detail is off.
@@ -41,7 +41,7 @@ public final class CoarseFieldBuffers {
 
     float[] primary(int length) {
         if (primary == null || primary.length < length) {
-            primary = new float[length];
+            primary = new float[room(primary == null, length)];
             allocations++;
         }
         return primary; // All nine components of every face are written before bouncing.
@@ -58,10 +58,19 @@ public final class CoarseFieldBuffers {
     private float[] floats(float[][] arrays, int slot, int length) {
         float[] array = arrays[slot];
         if (array == null || array.length < length) {
-            arrays[slot] = array = new float[length];
+            arrays[slot] = array = new float[room(array == null, length)];
             allocations++;
         }
         return array;
+    }
+
+    /**
+     * The length to make an array that must hold this many. A bank's first arrays are as long as its first
+     * tile needs; one that has to grow takes a quarter more, or it would be made again for every tile a
+     * little larger than the last, each time an array the collector sets apart.
+     */
+    private static int room(boolean first, int length) {
+        return first ? length : (int) Math.min(Integer.MAX_VALUE - 8L, length + (length >> 2));
     }
 
     // Conservative accounting of payload, headers and the bank's references.

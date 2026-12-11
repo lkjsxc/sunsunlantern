@@ -204,6 +204,28 @@ final class CoarseFieldBuffersTest {
         }
     }
 
+    @Test void aBankThatGrowsTakesRoomForTheTilesALittleLarger() {
+        var bank = new CoarseFieldBuffers();
+        int length = 1 << 18;
+        float[] primary = bank.primary(length), order = bank.order(0, length), smooth = bank.smoothing(1, length);
+        assertEquals(length, primary.length, "the first tile's arrays are as long as it needs");
+        assertEquals(3, bank.allocations());
+        float[] grown = bank.primary(length + 1);
+        assertEquals(length + 1 + (length + 1 >> 2), grown.length);
+        assertNotSame(order, bank.order(0, length + 1));
+        assertNotSame(smooth, bank.smoothing(1, length + 1));
+        bank.emission(length);
+        int half = length + (length >> 1);
+        assertEquals(half + (half >> 2), bank.emission(half).length);
+        long allocations = bank.allocations();
+        // Every tile up to a quarter larger finds the arrays long enough.
+        for (int larger = length + 2; larger <= grown.length; larger += 4099) {
+            assertSame(grown, bank.primary(larger));
+            bank.order(0, larger); bank.smoothing(1, larger);
+        }
+        assertEquals(allocations, bank.allocations());
+    }
+
     @Test void humongousSizedBanksAllocateOnlyOnFirstUseAndClearLogicalTable() {
         // A 2 MiB G1 region has a 1 MiB humongous cutoff. Each of these arrays
         // exceeds it, even without its header. Exercise the actual production bank.
