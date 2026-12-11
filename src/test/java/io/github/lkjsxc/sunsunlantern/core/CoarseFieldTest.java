@@ -510,7 +510,7 @@ final class CoarseFieldTest {
     }
 
     @Test void aWarmRestartGivesWhatAFreshSolveGives() {
-        // Faces, groups and links live in flat arrays that a restart reuses: lamps coming and going change their layout.
+        // Faces, groups and links live in primitive arrays that a restart reuses; lamps change the logical order width.
         var world = new World();
         for (int z = -6; z < 10; z++) for (int x = -6; x < 10; x++) world.set(x, 0, z, WHITE);
         for (int y = 1; y < 4; y++) for (int z = 0; z < 5; z++) world.set(3, y, z, VoxelTransport.DIFFUSE | 0xc04020);
@@ -526,14 +526,28 @@ final class CoarseFieldTest {
         field.restart(world, second);
         finish(field);
         assertSameLight(solve(world, bounds, second, Quality.FAST), field, bounds);
+        field.releaseSnapshot();
+        long highWater = field.approximateBytes();
+        assertTrue(highWater >= kept);
         world.lights = List.of();
         field.restart(world, first);
         finish(field);
         assertSameLight(solve(world, bounds, first, Quality.FAST), field, bounds);
-        // What a tile keeps between two Suns does not grow, and is a fraction of the 500 bytes a face that objects took.
+        // An active bank intentionally keeps its largest transient capacity.
+        // Returning to the smaller logical stride cannot grow it, nor can
+        // another lamp transition. The parked-field test below separately
+        // checks that a tile retains only its topology.
         field.releaseSnapshot();
-        assertEquals(kept, field.approximateBytes());
-        assertTrue(kept < 400L * field.faceCount(), kept + " bytes for " + field.faceCount() + " faces");
+        assertEquals(highWater, field.approximateBytes());
+        world.lights = List.of(new Emitter(1.5, 1.5, 1.5, 1.4f, 0.7f, 0.25f));
+        field.restart(world, second);
+        finish(field);
+        assertSameLight(solve(world, bounds, second, Quality.FAST), field, bounds);
+        field.releaseSnapshot();
+        assertEquals(highWater, field.approximateBytes());
+        assertTrue(highWater < 400L * field.faceCount(), highWater + " bytes for " + field.faceCount() + " faces");
+        field.park();
+        assertTrue(field.approximateBytes() < kept);
     }
 
     @Test void aParkedFieldLitAgainGivesWhatAFreshSolveGives() {
