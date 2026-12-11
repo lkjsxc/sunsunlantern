@@ -760,7 +760,10 @@ final class CoarseScene {
             var frozen = new HashMap<Integer, List<Emitter>>();
             lists.forEach((key, value) -> frozen.put(key, List.copyOf(value)));
             var result = new Snapshot(owner, generation, bounds, columns, receivers, Map.copyOf(frozen), hole);
-            result.regions = regions;
+            // Found once for the capture and shared by every solve from it: each tile's solve used to list the
+            // receiver sections of the whole domain again, and the tiles that kept their ray links kept the lists
+            // (1.3 million of them at a render distance of 32 chunks).
+            result.regions = receiverRegions();
             return result;
         }
 
