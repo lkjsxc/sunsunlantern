@@ -1113,12 +1113,24 @@ public final class DiffuseField {
         return light[6] > light[3] || light[7] > light[4] || light[8] > light[5];
     }
 
+    /**
+     * Set where the white beam is traced toward each frame's own Sun as the faces are drawn (live_beam.glsl).
+     * A face's published light then leaves out what the beam itself gave it: the beam's bounces, the sky and
+     * lamps stay, and so does a beam that glass coloured. Its class still says whether the solved Sun reached it.
+     * The exposure meter reads published faces and reads them without that beam.
+     */
+    public static volatile boolean liveBeam;
+
     private void encodeFace(int i) {
         var state = states[localSlot(pendingRow * facesPerRow + i)];
         if (state == null) return;
         int to = i * LAYERS * 4;
+        int normal = (pendingRow * facesPerRow + i) % 6;
+        double cosine = VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y() + VoxelTransport.DZ[normal] * sun.z();
+        boolean live = liveBeam && state.sunlit && !state.colouredSun && cosine > 0;
         for (int c = 0; c < 3; c++) {
-            float direct = state.light[c];
+            float own = live ? Math.min(state.sources[c], (float) cosine * sun.power() * tint(sun, c)) : 0;
+            float direct = state.light[c] - own;
             float first = sweep == 0 ? 0 : state.light[3 + c];
             float higher = sweep < 2 ? 0 : Math.max(0, state.light[shown(sweep) * 3 + c] - first);
             // Only matching shaded faces can interpolate their incident light.
@@ -1128,7 +1140,7 @@ public final class DiffuseField {
             // one, and lamps. A frame gives the first two the strength the Sun and the sky have now;
             // see lanternSourced in the shaders.
             int order = sweep < 2 || higher == 0 ? Math.min(sweep, 1) : shown(sweep);
-            float beam = state.sources[c] + (order == 0 ? 0 : state.sources[order * 6 + c]);
+            float beam = state.sources[c] - own + (order == 0 ? 0 : state.sources[order * 6 + c]);
             float sky = state.sources[3 + c] + (order == 0 ? 0 : state.sources[order * 6 + 3 + c]);
             pendingTexels[to + 4 + c] = Float.floatToFloat16(VoxelTransport.unit(beam, sun.power() * tint(sun, c)));
             pendingTexels[to + 8 + c] = Float.floatToFloat16(VoxelTransport.unit(sky, sun.skyPower() * skyTint(sun, c)));

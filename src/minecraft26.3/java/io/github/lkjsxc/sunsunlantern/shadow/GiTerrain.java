@@ -97,6 +97,7 @@ public final class GiTerrain extends RenderPipeline {
     /** Whether the beam near the camera is traced toward each frame's own Sun (live_beam.glsl). */
     private static final boolean LIVE_BEAM = !"false".equals(System.getProperty("sunsunlantern.liveBeam"));
     private static GpuTextureView liveBlocks;
+    static { DiffuseField.liveBeam = LIVE_BEAM; }
     private static final java.util.concurrent.ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
         var thread = new Thread(task, "Sunsun Lantern diffuse field");
         thread.setDaemon(true);
