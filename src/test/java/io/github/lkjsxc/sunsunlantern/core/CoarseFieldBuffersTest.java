@@ -301,4 +301,16 @@ final class CoarseFieldBuffersTest {
         assertTrue(4L * CoarseField.HitLinks.PAGE_SIZE < MIB);
         assertTrue(links.bytes() < 4L * count + 64 * 1024);
     }
+
+    @Test void rayLinksOfASmallFieldTakeTwoBytesEach() {
+        var links = new CoarseField.HitLinks(CoarseField.HitLinks.NARROW_MEMBERS);
+        int count = (1 << 19) + 17;
+        for (int i = 0; i < count; i++) links.add(i * 40503 & 0xffff);
+        assertEquals(count, links.size());
+        for (int i = 0; i < count; i++) assertEquals(i * 40503 & 0xffff, links.get(i));
+        assertTrue(links.bytes() < 2L * count + 64 * 1024);
+        var wide = new CoarseField.HitLinks(CoarseField.HitLinks.NARROW_MEMBERS + 1);
+        wide.add(CoarseField.HitLinks.NARROW_MEMBERS);
+        assertEquals(CoarseField.HitLinks.NARROW_MEMBERS, wide.get(0));
+    }
 }

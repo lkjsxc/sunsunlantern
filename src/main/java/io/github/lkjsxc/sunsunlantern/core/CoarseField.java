@@ -164,7 +164,7 @@ public final class CoarseField {
     // every ray that meets the face finds the same, is kept once with the face.
     // A group's rays end at groupHitEnd; the mean is over all its directions, those that met nothing too.
     private int[] groupHitEnd, memberMaterial;
-    private final HitLinks hitMember = new HitLinks();
+    private HitLinks hitMember = new HitLinks(0);
     // Bounced light a group: all of it, the Sun's and the sky's without lamps when lamps make that
     // another number, the Sun's alone. First order, the final order, and the order before while sweeping.
     private int stride;
@@ -201,27 +201,53 @@ public final class CoarseField {
 
     /** Append-only ray links. Pages avoid repeatedly copying a multi-MiB array
      * when a tile grows, then copying it again to trim it before the solve.
-     * The final partially used page costs less than 16 KiB of slack. */
+     * The final partially used page costs less than 16 KiB of slack.
+     * A parked field is mostly its links, so a field of no more than 65536 faces,
+     * which a tile always is, keeps each in two bytes. */
     static final class HitLinks {
         static final int PAGE_SHIFT = 12, PAGE_SIZE = 1 << PAGE_SHIFT, PAGE_MASK = PAGE_SIZE - 1;
-        private int[][] pages = new int[4][];
+        static final int NARROW_MEMBERS = 1 << 16;
+        private int[][] pages;
+        private char[][] narrow;
         private int size, pageCount;
+
+        HitLinks() { this(Integer.MAX_VALUE); }
+
+        /** @param members every link is below this. */
+        HitLinks(int members) {
+            if (members <= NARROW_MEMBERS) narrow = new char[4][];
+            else pages = new int[4][];
+        }
 
         int size() { return size; }
 
         void add(int member) {
             int offset = size & PAGE_MASK;
-            if (offset == 0) {
-                if (pageCount == pages.length) pages = Arrays.copyOf(pages, 2 * pageCount);
-                pages[pageCount++] = new int[PAGE_SIZE];
+            if (narrow != null) {
+                if (offset == 0) {
+                    if (pageCount == narrow.length) narrow = Arrays.copyOf(narrow, 2 * pageCount);
+                    narrow[pageCount++] = new char[PAGE_SIZE];
+                }
+                narrow[size >>> PAGE_SHIFT][offset] = (char) member;
+            } else {
+                if (offset == 0) {
+                    if (pageCount == pages.length) pages = Arrays.copyOf(pages, 2 * pageCount);
+                    pages[pageCount++] = new int[PAGE_SIZE];
+                }
+                pages[size >>> PAGE_SHIFT][offset] = member;
             }
-            pages[size >>> PAGE_SHIFT][offset] = member;
             size++;
         }
 
-        int get(int index) { return pages[index >>> PAGE_SHIFT][index & PAGE_MASK]; }
+        int get(int index) {
+            return narrow != null ? narrow[index >>> PAGE_SHIFT][index & PAGE_MASK]
+                : pages[index >>> PAGE_SHIFT][index & PAGE_MASK];
+        }
 
-        long bytes() { return 64L + 8L * pages.length + (4L * PAGE_SIZE + 32) * pageCount; }
+        long bytes() {
+            return narrow != null ? 64L + 8L * narrow.length + (2L * PAGE_SIZE + 32) * pageCount
+                : 64L + 8L * pages.length + (4L * PAGE_SIZE + 32) * pageCount;
+        }
     }
 
     /** The field records no dependencies: its owner revalidates whole regions itself. */
@@ -441,6 +467,7 @@ public final class CoarseField {
             groupMask = Arrays.copyOf(groupMask, groupCount);
             groupDirections = Arrays.copyOf(groupDirections, groupCount);
             groupHitEnd = new int[groupCount];
+            hitMember = new HitLinks(memberCount);
             phase = Phase.LINKS;
             return;
         }
