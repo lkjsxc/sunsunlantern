@@ -760,10 +760,21 @@ final class CoarseScene {
             var frozen = new HashMap<Integer, List<Emitter>>();
             lists.forEach((key, value) -> frozen.put(key, List.copyOf(value)));
             var result = new Snapshot(owner, generation, bounds, columns, receivers, Map.copyOf(frozen), hole);
-            // Found once for the capture and shared by every solve from it: each tile's solve used to list the
-            // receiver sections of the whole domain again, and the tiles that kept their ray links kept the lists
-            // (1.3 million of them at a render distance of 32 chunks).
-            result.regions = receiverRegions();
+            // The receiver sections of the solve's own box, in the order receiverRegions() lists them: a solve
+            // keeps only those inside its bounds. Each tile's solve used to list the receiver sections of the
+            // whole domain, and a tile that kept its ray links kept the list (1.3 million entries at a render
+            // distance of 32 chunks).
+            var found = new ArrayList<CoarseField.Bounds>();
+            int rx = bounds.receiverX() - bounds.x, rz = bounds.receiverZ() - bounds.z;
+            for (int y = y0; y <= y1; y++)
+                for (int z = Math.max(z0, rz); z <= Math.min(z1, rz + bounds.receiverDepth() - 1); z++)
+                    for (int x = Math.max(x0, rx); x <= Math.min(x1, rx + bounds.receiverWidth() - 1); x++) {
+                if (hole != null && hole.contains(bounds.x + x, bounds.z + z)) continue;
+                var image = columns[x + bounds.width * z].images[y];
+                if (image != null && image.receivers) found.add(new CoarseField.Bounds(
+                    (bounds.x + x) << 4, (bounds.y + y) << 4, (bounds.z + z) << 4, 16, 16, 16));
+            }
+            result.regions = List.copyOf(found);
             return result;
         }
 
