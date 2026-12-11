@@ -1137,8 +1137,10 @@ final class CoarseTiles {
         if (firstOnly && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0)) return Step.SHOWN;
         boolean again = need == Need.FRESH && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0);
         if (again && solvingAgain()) return Step.SHOWN;
-        CoarseField prior = need == Need.RELIGHT ? tile.field : null;
-        if (need == Need.RELIGHT) plan = tile.solved;
+        // A tile that only goes to block detail and kept its ray links is lit again from them.
+        boolean relight = need == Need.RELIGHT || need == Need.NONE && tile.field != null;
+        CoarseField prior = relight ? tile.field : null;
+        if (relight) plan = tile.solved;
         tile.field = null; tile.fieldBytes = 0;
         if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} level={} tile={} need={} generation={} solve={}",
             now, level, key, need, generation, plan.solve);
@@ -1146,7 +1148,9 @@ final class CoarseTiles {
         var job = new Job(key, plan, captured, generation);
         job.tile = tile; job.again = again; job.sun = target.sun();
         job.detail = blocks(key) <= DETAIL_BLOCKS;
-        job.coarse = level == 0 ? COARSE : 0; job.far = !leads(key);
+        // A tile that shows block detail keeps it until the camera is KEEP tiles away.
+        job.coarse = level == 0 ? COARSE : 0;
+        job.far = !leads(key) && !(tile.row >= 0 && tile.shift == 0 && within(key, KEEP));
         if (TIMING && refine) LanternClient.LOGGER.info("GI tile refine ns={} tile={} need={}", now, key, need);
         running.add(job);
         lastStarted = job;
