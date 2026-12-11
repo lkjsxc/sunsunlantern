@@ -87,8 +87,26 @@ float lanternProgress(float validity, inout float priorCoverage) {
 }
 #endif
 
-// Local nearest detail. A zero word reaches no retained Sun/Region lookup.
-vec3 lanternSunDetail(float encoded, vec3 world, int face) {
+// The thirds of a face of the near field that the Sun reaches, for the endpoint asked for; or -1 where the
+// cell holds no such face. A face without a word is lit whole or not at all, by its place in the beam.
+int lanternGiMask(ivec3 cell, int face, int size, bool old) {
+    if (!lanternGiContains(cell, size)) return -1;
+    ivec3 slot = lanternGiSlot(cell, size);
+    int row = slot.y * size + slot.z;
+    float validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
+    if (validity < 1.5 / 255.0) return -1;
+    ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
+    // A face that is not fading holds one Sun, which is both endpoints.
+    bool before = old && validity != 1.0;
+    float visibility = texelFetch(LanternRadiance, texel + ivec2(before ? 1 : 0, 0), 0).a;
+    if (visibility < 1.0) return -1;
+    int word = abs(int(round(texelFetch(LanternRadiance, texel + ivec2(before ? 3 : 2, 0), 0).a)));
+    return word != 0 ? word & 511 : visibility >= 3.0 ? 511 : 0;
+}
+
+// Local nearest detail. A zero word reaches no retained Sun/Region lookup. cell is the face's own; old asks
+// for the faces beside it as they were under the Sun before.
+vec3 lanternSunDetail(float encoded, vec3 world, int face, ivec3 cell, int size, bool old) {
     int word = int(round(encoded));
     if (word == 0) return vec3(0.0);
     // A negative word was traced out of the Region (a shadow through leaves) and keeps its mask everywhere.
@@ -105,7 +123,17 @@ vec3 lanternSunDetail(float encoded, vec3 world, int face) {
     // two shadow positions. Each endpoint keeps a full-contrast mask (lanternMaskCover).
     vec2 q = fract(plane);
     if (weight < 1.0) q = 0.5 + (q - 0.5) * (1.0 + 2.0 * weight) / 3.0;
-    float difference = lanternMaskCover(word, q) - float((word >> 4) & 1);
+    // Near a border of the face the shadow's edge goes on into the face beside it.
+    ivec3 beside = ivec3(-1);
+    ivec2 sides = lanternMaskSides(q);
+    if (sides != ivec2(0)) {
+        ivec3 u = sides.x * (face >= 4 ? ivec3(0, 1, 0) : ivec3(1, 0, 0));
+        ivec3 v = sides.y * (face >= 2 && face < 4 ? ivec3(0, 1, 0) : ivec3(0, 0, 1));
+        if (sides.x != 0) beside.x = lanternGiMask(cell + u, face, size, old);
+        if (sides.y != 0) beside.y = lanternGiMask(cell + v, face, size, old);
+        if (sides.x != 0 && sides.y != 0) beside.z = lanternGiMask(cell + u + v, face, size, old);
+    }
+    float difference = lanternMaskCover(word & 511, q, beside) - float((word >> 4) & 1);
     if (difference == 0.0) return vec3(0.0);
     float cosine = face < 2 ? source.direction.y : face < 4 ? source.direction.z : source.direction.x;
     cosine *= (face & 1) == 0 ? -1.0 : 1.0;
@@ -355,7 +383,7 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         component *= layer == 1 ? GiPrimary.w * GiBeam.rgb : layer == 2 ? GiSkyLight.w * GiSkyLight.rgb : vec3(1.0);
         if (layer == 1) {
             float word = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
-            vec3 detail = lanternSunDetail(word, world, face);
+            vec3 detail = lanternSunDetail(word, world, face, cell, size, false);
             component = max(vec3(0.0), component + max(detail, -component));
         }
         if (GiOptions.y == 1) component = giToLinear(albedo) * component
@@ -381,7 +409,7 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     vec3 reflectance = giToLinear(albedo);
     emitted = lanternGlow(emitted, reflectance);
     float detailWord = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
-    vec3 detail = lanternSunDetail(detailWord, world, face);
+    vec3 detail = lanternSunDetail(detailWord, world, face, cell, size, false);
     vec3 beamNow = GiPrimary.w * GiBeam.rgb, skyNow = GiSkyLight.w * GiSkyLight.rgb;
     vec3 ratio = lanternSourceRatio(texel, incident.rgb, beamNow, skyNow);
 #ifdef LANTERN_GI_SETTLED
@@ -409,7 +437,7 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
     float oldDetailWord = a > 0.0 && oldVisibility > 0.0
         ? texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a : 0.0;
-    vec3 oldDetail = lanternSunDetail(oldDetailWord, world, face);
+    vec3 oldDetail = lanternSunDetail(oldDetailWord, world, face, cell, size, true);
     vec3 result;
     if (oldVisibility == incident.a) {
         // Retargeting reconstructs RGB but retains a binary mask. Bound each

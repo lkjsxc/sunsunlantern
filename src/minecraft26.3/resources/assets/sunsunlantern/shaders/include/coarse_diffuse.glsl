@@ -228,19 +228,45 @@ vec3 lanternMeshFar(vec3 albedo, vec3 normal, float meshSky) {
     return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
 }
 
+// One third of a face, or of the face beside it when the place is past the face's edge: lit or not. beside
+// holds the masks of the faces of the same plane on the sides the point is nearer, along U, along V and
+// across the corner, each -1 where there is no such face; the edge third of the nearest face that is there
+// stands in for a missing one.
+float lanternMaskBit(int mask, ivec3 beside, ivec2 at) {
+    bvec2 past = bvec2(at.x < 0 || at.x > 2, at.y < 0 || at.y > 2);
+    ivec2 held = clamp(at, ivec2(0), ivec2(2));
+    ivec2 across = ivec2(at.x < 0 ? 2 : at.x > 2 ? 0 : at.x, at.y < 0 ? 2 : at.y > 2 ? 0 : at.y);
+    int from = mask;
+    ivec2 third = held;
+    if (past.x && past.y && beside.z >= 0) { from = beside.z; third = across; }
+    else if (past.x && beside.x >= 0) { from = beside.x; third = ivec2(across.x, held.y); }
+    else if (past.y && beside.y >= 0) { from = beside.y; third = ivec2(held.x, across.y); }
+    return float((from >> (third.x + 3 * third.y)) & 1);
+}
+
 // How much of the beam reaches a point of a face whose nine thirds are each lit or not (bit 0 the low corner,
 // rows of three): the bits stand at the centres of the thirds, and the edge between lit and unlit runs where the
 // value between them passes one half, about a pixel of a block texture soft. A shadow's edge then crosses the
 // face as a line, and one unlit third among lit ones is a round spot, where taking the bit of the third
-// itself drew squares.
-float lanternMaskCover(int mask, vec2 q) {
-    vec2 p = clamp(q * 3.0 - 0.5, 0.0, 2.0);
-    ivec2 low = min(ivec2(p), ivec2(1));
+// itself drew squares. In the outer sixth of a face the value runs on to the thirds of the face beside it,
+// so the line goes on across the faces' border; with no face beside, the edge third is held to the border,
+// which drew a step at every border the edge crossed.
+float lanternMaskCover(int mask, vec2 q, ivec3 beside) {
+    vec2 p = q * 3.0 - 0.5;
+    ivec2 low = ivec2(floor(p));
     vec2 f = p - vec2(low);
-    int at = low.x + 3 * low.y;
-    float value = mix(mix(float((mask >> at) & 1), float((mask >> (at + 1)) & 1), f.x),
-        mix(float((mask >> (at + 3)) & 1), float((mask >> (at + 4)) & 1), f.x), f.y);
+    float value = mix(
+        mix(lanternMaskBit(mask, beside, low), lanternMaskBit(mask, beside, low + ivec2(1, 0)), f.x),
+        mix(lanternMaskBit(mask, beside, low + ivec2(0, 1)), lanternMaskBit(mask, beside, low + ivec2(1, 1)), f.x),
+        f.y);
     return smoothstep(0.4, 0.6, value);
+}
+
+float lanternMaskCover(int mask, vec2 q) { return lanternMaskCover(mask, q, ivec3(-1)); }
+
+// The sides of a face a point of it is nearer than a sixth of a block, along U and V: -1, 0 or 1.
+ivec2 lanternMaskSides(vec2 q) {
+    return ivec2(greaterThan(q, vec2(5.0 / 6.0))) - ivec2(lessThan(q, vec2(1.0 / 6.0)));
 }
 
 // One level's face for the block cell with its filter class, or alpha zero. local is camera relative in blocks.
