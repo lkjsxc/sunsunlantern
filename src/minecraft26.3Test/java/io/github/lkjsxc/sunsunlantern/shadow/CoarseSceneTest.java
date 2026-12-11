@@ -5,6 +5,7 @@ import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
+import io.github.lkjsxc.sunsunlantern.core.CoarseFieldBuffers;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
@@ -89,7 +90,7 @@ class CoarseSceneTest {
         assertEquals(new CoarseTiles.Key(0, 0, 0), CoarseTiles.order(receivers, 1, 0, 0).get(0));
 
         var job = new CoarseTiles.Job(key, plan, capture, 1);
-        job.submit(Runnable::run, null, SUN, Quality.FAST);
+        job.submit(Runnable::run, null, SUN, Quality.FAST, new CoarseFieldBuffers.Pool(0, 0));
         var first = job.result.join();
         assertFalse(first.relit());
         int near = first.atlas().slot(131, 0, 5, 1);
@@ -116,7 +117,7 @@ class CoarseSceneTest {
         tile.field = first.field();
         var dim = new Sun(0, 1, 0, 0.5f, 1, 1, 1, 0, 0, 0, 0);
         var next = new CoarseTiles.Job(key, plan, capture, 2);
-        next.submit(Runnable::run, first.field(), dim, Quality.FAST);
+        next.submit(Runnable::run, first.field(), dim, Quality.FAST, new CoarseFieldBuffers.Pool(0, 0));
         var second = next.result.join();
         assertTrue(second.relit());
         // Half the Sun halves the face's light; what the beam gives it for a Sun of strength one stays.
@@ -155,7 +156,7 @@ class CoarseSceneTest {
         // Around the camera: block detail, and the lower detail beside it for when the camera has left.
         var near = new CoarseTiles.Job(key, plan, capture, 1);
         near.coarse = 1;
-        near.submit(Runnable::run, null, night, Quality.FAST);
+        near.submit(Runnable::run, null, night, Quality.FAST, new CoarseFieldBuffers.Pool(0, 0));
         var both = near.result.join();
         assertEquals(256, both.atlas().faces());
         assertEquals(0, both.celestialPeak());
@@ -177,7 +178,7 @@ class CoarseSceneTest {
         // Away from the camera only the lower detail is made.
         var far = new CoarseTiles.Job(key, plan, capture, 1);
         far.coarse = 1; far.far = true;
-        far.submit(Runnable::run, null, night, Quality.FAST);
+        far.submit(Runnable::run, null, night, Quality.FAST, new CoarseFieldBuffers.Pool(0, 0));
         var lower = far.result.join();
         assertNull(lower.atlas());
         assertEquals(64, lower.coarse().faces());
@@ -186,7 +187,7 @@ class CoarseSceneTest {
         // A tile under the sky keeps block detail at every distance.
         var open = new CoarseTiles.Job(key, plan, capture, 1);
         open.coarse = 1; open.far = true;
-        open.submit(Runnable::run, null, SUN, Quality.FAST);
+        open.submit(Runnable::run, null, SUN, Quality.FAST, new CoarseFieldBuffers.Pool(0, 0));
         var lit = open.result.join();
         assertNull(lit.coarse());
         assertEquals(256, lit.atlas().faces());
@@ -199,7 +200,7 @@ class CoarseSceneTest {
         var key = new CoarseTiles.Key(0, 0, 0);
         var queue = new ArrayDeque<Runnable>();
         var job = new CoarseTiles.Job(key, CoarseTiles.Plan.of(key, CoarseTiles.Box.receivers(capture)), capture, 1);
-        job.submit(queue::add, null, SUN, Quality.FAST);
+        job.submit(queue::add, null, SUN, Quality.FAST, new CoarseFieldBuffers.Pool(0, 0));
         job.result.cancel(false);
         queue.remove().run();
         assertTrue(job.result.isCancelled());

@@ -11,6 +11,7 @@ import io.github.lkjsxc.sunsunlantern.core.CelestialGiKey;
 import io.github.lkjsxc.sunsunlantern.core.CelestialModel;
 import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
+import io.github.lkjsxc.sunsunlantern.core.CoarseFieldBuffers;
 import io.github.lkjsxc.sunsunlantern.core.CoarseTileDirectory;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.GiCelestialAdmission.Source;
@@ -207,10 +208,10 @@ final class CoarseTiles {
         }
 
         /** A prior field is passed only when nothing its links read has changed. */
-        void submit(Executor executor, CoarseField prior, Sun sun, Quality quality) {
+        void submit(Executor executor, CoarseField prior, Sun sun, Quality quality, CoarseFieldBuffers.Pool pool) {
             executor.execute(() -> {
                 if (result.isCancelled()) return;
-                try {
+                try (var lease = pool.borrow()) {
                     long start = System.nanoTime();
                     started = start;
                     Box solve = plan.solve;
@@ -218,9 +219,10 @@ final class CoarseTiles {
                     // moving hand would restart every nearby tile on each frame.
                     var prepared = scene.prepare(solve.minX, solve.minY, solve.minZ, solve.maxX, solve.maxY, solve.maxZ);
                     CoarseField field = prior;
-                    if (field == null) field = new CoarseField(prepared, plan.solve.blocks(), sun, quality, scene.level());
+                    if (field == null) field = new CoarseField(prepared, plan.solve.blocks(), sun, quality,
+                        scene.level(), lease.buffers());
                     field.edgeDetail(detail);
-                    if (prior != null) field.restart(prepared, sun);
+                    if (prior != null) field.restart(prepared, sun, lease.buffers());
                     while (!field.complete()) {
                         if (result.isCancelled()) return;
                         field.advance(SLICE_NS);
@@ -246,6 +248,7 @@ final class CoarseTiles {
                         }
                     }
                     field.park();
+                    lease.recycle();
                     result.complete(new Result(field, atlas, lower, System.nanoTime() - start, prior != null, phaseNs));
                 } catch (Throwable failure) {
                     result.completeExceptionally(failure);
@@ -493,7 +496,14 @@ final class CoarseTiles {
     private boolean failed;
 
     /** @param jobs solves this set may have running at once */
-    CoarseTiles(int level, Store store, int jobs) { this.level = level; this.store = store; this.jobs = jobs; }
+    // Idle transient arrays are separate from the retained tile topology budget.
+    // At most one bank per worker, and no more than a small fraction of FIELD_BYTES.
+    private CoarseFieldBuffers.Pool buffers;
+
+    CoarseTiles(int level, Store store, int jobs) {
+        this.level = level; this.store = store; this.jobs = jobs;
+        buffers = new CoarseFieldBuffers.Pool(jobs, FIELD_BYTES / 16);
+    }
 
     boolean ready() { return !failed && store.keysView != null; }
 
@@ -1163,7 +1173,7 @@ final class CoarseTiles {
         if (TIMING && refine) LanternClient.LOGGER.info("GI tile refine ns={} tile={} need={}", now, key, need);
         running.add(job);
         lastStarted = job;
-        job.submit(WORKER, prior, target.sun(), quality);
+        job.submit(WORKER, prior, target.sun(), quality, buffers);
         return Step.STARTED;
     }
 
@@ -1189,6 +1199,8 @@ final class CoarseTiles {
     void reset() {
         for (Job job : running) job.result.cancel(false);
         running.clear(); lastStarted = null;
+        buffers.close();
+        buffers = new CoarseFieldBuffers.Pool(jobs, FIELD_BYTES / 16);
         if (store.directory != null && epoch == store.epoch) {
             for (Tile tile : tiles.values()) release(tile);
             if (uploading != null) store.directory.free(uploading.row, uploading.atlas.height());

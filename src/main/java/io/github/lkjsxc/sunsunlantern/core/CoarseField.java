@@ -20,7 +20,7 @@ import java.util.function.LongSupplier;
  * A snapshot shows each patch's indirect radiance averaged with the patches it touches
  * on its own plane: see {@link #prepareSnapshot(long)}.
  *
- * <p>Faces, groups and ray links are kept in flat arrays, about a fifth of the storage that an
+ * <p>Faces, groups and ray links are kept in primitive arrays, about a fifth of the storage that an
  * object for each took: a tile keeps its links to follow the Sun without tracing its bounce rays
  * again, and the links of every tile in view have to fit in memory for that.
  */
@@ -128,6 +128,7 @@ public final class CoarseField {
     private final int cellBlocks;
     private final List<Bounds> regions;
     private Scene scene;
+    private CoarseFieldBuffers buffers;
     private Sun sun;
     private List<HeldLight> held;
 
@@ -146,6 +147,7 @@ public final class CoarseField {
     private short[] sunDetail;
     // Open addressing from a face's cell and normal to its index plus one.
     private int[] table;
+    private int tableMask;
 
     // Groups: the connected faces of one 2x2 patch that share sky and bounced light.
     private int groupCount;
@@ -155,8 +157,8 @@ public final class CoarseField {
     // The rays of a group that met a face, in the order they were cast: the face. Its voxel's material, which
     // every ray that meets the face finds the same, is kept once with the face.
     // A group's rays end at groupHitEnd; the mean is over all its directions, those that met nothing too.
-    private int[] groupHitEnd, hitMember = new int[1024], memberMaterial;
-    private int hitCount;
+    private int[] groupHitEnd, memberMaterial;
+    private final HitLinks hitMember = new HitLinks();
     // Bounced light a group: all of it, the Sun's and the sky's without lamps when lamps make that
     // another number, the Sun's alone. First order, the final order, and the order before while sweeping.
     private int stride;
@@ -190,6 +192,31 @@ public final class CoarseField {
     // Time spent in each phase since the field was made or restarted.
     private final long[] phaseNs = new long[Phase.values().length];
 
+    /** Append-only ray links. Pages avoid repeatedly copying a multi-MiB array
+     * when a tile grows, then copying it again to trim it before the solve.
+     * The final partially used page costs less than 16 KiB of slack. */
+    static final class HitLinks {
+        static final int PAGE_SHIFT = 12, PAGE_SIZE = 1 << PAGE_SHIFT, PAGE_MASK = PAGE_SIZE - 1;
+        private int[][] pages = new int[4][];
+        private int size, pageCount;
+
+        int size() { return size; }
+
+        void add(int member) {
+            int offset = size & PAGE_MASK;
+            if (offset == 0) {
+                if (pageCount == pages.length) pages = Arrays.copyOf(pages, 2 * pageCount);
+                pages[pageCount++] = new int[PAGE_SIZE];
+            }
+            pages[size >>> PAGE_SHIFT][offset] = member;
+            size++;
+        }
+
+        int get(int index) { return pages[index >>> PAGE_SHIFT][index & PAGE_MASK]; }
+
+        long bytes() { return 64L + 8L * pages.length + (4L * PAGE_SIZE + 32) * pageCount; }
+    }
+
     /** The field records no dependencies: its owner revalidates whole regions itself. */
     public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality) {
         this(scene, bounds, sun, quality, 0);
@@ -202,6 +229,12 @@ public final class CoarseField {
      *     Point lights, whose positions the scene gives in cells, fall off and end by blocks too.
      */
     public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality, int level) {
+        this(scene, bounds, sun, quality, level, new CoarseFieldBuffers());
+    }
+
+    /** The supplied buffers belong exclusively to this solve until it parks. */
+    public CoarseField(Scene scene, Bounds bounds, Sun sun, Quality quality, int level, CoarseFieldBuffers buffers) {
+        this.buffers = Objects.requireNonNull(buffers);
         if (level < 0 || level > 4) throw new IllegalArgumentException("detail level " + level);
         cellBlocks = 1 << level;
         ray.cellBlocks = cellBlocks;
@@ -234,6 +267,13 @@ public final class CoarseField {
      * field. Complete donor/sky topology is retained; partial topology safely resumes.
      */
     public void restart(Scene scene, Sun sun) {
+        restart(scene, sun, parked ? new CoarseFieldBuffers() : buffers);
+    }
+
+    /** A parked field can use another worker's transient buffers on relight. */
+    public void restart(Scene scene, Sun sun, CoarseFieldBuffers buffers) {
+        if (!parked && this.buffers != buffers) throw new IllegalStateException("field still owns its buffers");
+        this.buffers = Objects.requireNonNull(buffers);
         this.scene = Objects.requireNonNull(scene);
         this.sun = Objects.requireNonNull(sun);
         held = VoxelTransport.snapshotHeldLights(scene);
@@ -251,9 +291,9 @@ public final class CoarseField {
             parked = false;
             // Parked: what the last Sun wrote was given up, and every value of it is written again.
             int count = memberCount;
-            memberEmission = new int[count];
-            primary = new float[9 * count];
-            sunDetail = new short[count];
+            memberEmission = buffers.emission(count);
+            primary = buffers.primary(9 * count);
+            sunDetail = buffers.detail(count);
             index();
         }
     }
@@ -269,6 +309,7 @@ public final class CoarseField {
         snapshotSamples = null; smooth = smoothNext = null;
         primary = null; sunDetail = null; memberEmission = null; table = null;
         firstOrder = finalOrder = spareOrder = null;
+        buffers = null;
         scene = null; held = null;
         parked = true;
     }
@@ -357,12 +398,12 @@ public final class CoarseField {
         memberFlags = Arrays.copyOf(memberFlags, count);
         memberGroup = new int[count];
         Arrays.fill(memberGroup, -1);
-        memberEmission = new int[count];
+        memberEmission = buffers.emission(count);
         memberMaterial = new int[count];
-        primary = new float[9 * count];
+        primary = buffers.primary(9 * count);
         skyVisibility = new float[count];
         skyClass = new float[count];
-        sunDetail = new short[count];
+        sunDetail = buffers.detail(count);
         index();
         phase = Phase.GROUPS;
     }
@@ -370,7 +411,8 @@ public final class CoarseField {
     private void index() {
         int count = memberCount, size = 16;
         while (size < 2L * count) size <<= 1;
-        table = new int[size];
+        table = buffers.table(size);
+        tableMask = size - 1;
         for (int member = 0; member < count; member++) {
             int at = slot(memberCell[member], memberNormal(member)) & (size - 1);
             while (table[at] != 0) at = (at + 1) & (size - 1);
@@ -470,7 +512,6 @@ public final class CoarseField {
 
     private void linkStep() {
         if (linkGroup == groupCount) {
-            hitMember = Arrays.copyOf(hitMember, hitCount);
             topologyComplete = true;
             phase = memberCount == 0 ? Phase.COMPLETE : Phase.PRIMARY;
             return;
@@ -499,13 +540,12 @@ public final class CoarseField {
         if (representative && !refiningSky && VoxelTransport.diffuse(result)) {
             int hit = find(ray.x, ray.y, ray.z, ray.normal);
             if (hit >= 0) {
-                if (hitCount == hitMember.length) hitMember = Arrays.copyOf(hitMember, 2 * hitCount);
-                hitMember[hitCount++] = hit;
+                hitMember.add(hit);
                 // Material is the actual hit voxel, never the patch representative.
                 memberMaterial[hit] = result;
             }
         }
-        if (representative && !refiningSky) groupHitEnd[group] = hitCount;
+        if (representative && !refiningSky) groupHitEnd[group] = hitMember.size();
         if (++linkSample < directions.length) return;
         if (!refiningSky) {
             skyClass[member] = (float) skyHits / directions.length;
@@ -563,7 +603,7 @@ public final class CoarseField {
         if (++primaryCursor == memberCount) {
             if (edgeDetail) phase = Phase.DETAIL;
             else {
-                Arrays.fill(sunDetail, (short) 0);
+                Arrays.fill(sunDetail, 0, memberCount, (short) 0);
                 startBounce();
             }
         }
@@ -619,16 +659,14 @@ public final class CoarseField {
 
     private void startBounce() {
         // Lamps make the light without them another number to carry.
-        int wanted = hasEmitterLight ? 9 : 6;
-        if (wanted != stride || firstOrder == null) {
-            stride = wanted;
-            firstOrder = new float[stride * groupCount];
-            finalOrder = spareOrder = null;
-        }
-        if (quality.finalSweep() > 1) {
-            if (finalOrder == null || finalOrder == firstOrder) finalOrder = new float[stride * groupCount];
-            if (quality.finalSweep() > 2 && spareOrder == null) spareOrder = new float[stride * groupCount];
-        } else finalOrder = firstOrder;
+        stride = hasEmitterLight ? 9 : 6;
+        int length = stride * groupCount;
+        // Start from distinct banks each time: later sweeps swap the last two
+        // references and settling aliases them. Each non-settling sweep writes
+        // every group before that order is read, so no previous values survive.
+        firstOrder = buffers.order(0, length);
+        finalOrder = quality.finalSweep() > 1 ? buffers.order(1, length) : firstOrder;
+        spareOrder = quality.finalSweep() > 2 ? buffers.order(2, length) : null;
         phase = Phase.BOUNCE;
     }
 
@@ -642,7 +680,7 @@ public final class CoarseField {
                 int offset = kind == kinds - 1 ? 6 : 3 * kind;
                 float red = 0, green = 0, blue = 0;
                 for (int i = from; i < to; i++) {
-                    int hit = hitMember[i], donor = 9 * hit + offset, material = memberMaterial[hit];
+                    int hit = hitMember.get(i), donor = 9 * hit + offset, material = memberMaterial[hit];
                     red += VoxelTransport.albedo(material, 0) * primary[donor];
                     green += VoxelTransport.albedo(material, 1) * primary[donor + 1];
                     blue += VoxelTransport.albedo(material, 2) * primary[donor + 2];
@@ -656,7 +694,7 @@ public final class CoarseField {
             float[] before = sweep == 2 ? firstOrder : spareOrder;
             boolean settling = sweep > quality.finalSweep(), due = !settling, moved = false;
             for (int i = from; i < to && !due; i++) {
-                int seen = memberGroup[hitMember[i]];
+                int seen = memberGroup[hitMember.get(i)];
                 due = movedBefore.get(seen) || movedNow.get(seen);
             }
             if (!due) kinds = 0;
@@ -664,7 +702,7 @@ public final class CoarseField {
                 int offset = kind == kinds - 1 ? 6 : 3 * kind;
                 double red = 0, green = 0, blue = 0;
                 for (int i = from; i < to; i++) {
-                    int hit = hitMember[i], donor = 9 * hit + offset, material = memberMaterial[hit];
+                    int hit = hitMember.get(i), donor = 9 * hit + offset, material = memberMaterial[hit];
                     int indirect = memberGroup[hit] * stride + 3 * kind;
                     red += VoxelTransport.albedo(material, 0) * ((double) primary[donor] + before[indirect]);
                     green += VoxelTransport.albedo(material, 1) * ((double) primary[donor + 1] + before[indirect + 1]);
@@ -709,7 +747,7 @@ public final class CoarseField {
     /** The face at this place, or -1. */
     private int find(int x, int y, int z, int normal) {
         if (!bounds.contains(x, y, z) || table == null) return -1;
-        int cell = cellIndex(x, y, z), mask = table.length - 1;
+        int cell = cellIndex(x, y, z), mask = tableMask;
         for (int at = slot(cell, normal) & mask; ; at = (at + 1) & mask) {
             int member = table[at] - 1;
             if (member < 0) return -1;
@@ -783,8 +821,9 @@ public final class CoarseField {
         // The beam's orders come last, after the copy emitters add.
         int beam = hasEmitterLight ? 12 : 6, width = beam + 6, count = groupCount;
         if (smooth == null) {
-            smooth = new float[width * count];
-            smoothNext = new float[width * count];
+            // Pass zero and each of the following two passes overwrite the entire logical range.
+            smooth = buffers.smoothing(0, width * count);
+            smoothNext = buffers.smoothing(1, width * count);
         }
         if (beside == null && count > 0) {
             beside = new int[4 * count];
@@ -909,12 +948,9 @@ public final class CoarseField {
     public long approximateBytes() {
         // Each face: its cell, flags, group, material and two sky values; then what a parked field gives up.
         long bytes = 512L + 4L * memberCell.length + memberFlags.length + 6L * groupRepresentative.length
-            + 4L * hitMember.length + 16L * memberCount;
-        if (table != null) bytes += 4L * table.length;
-        if (primary != null) bytes += 42L * memberCount;
+            + hitMember.bytes() + 16L * memberCount;
+        if (buffers != null) bytes += buffers.bytes();
         if (groupHitEnd != null) bytes += 4L * groupCount;
-        for (float[] orders : new float[][] {firstOrder, finalOrder == firstOrder ? null : finalOrder, spareOrder})
-            if (orders != null) bytes += 4L * orders.length;
         if (beside != null) bytes += 16L * groupCount;
         if (snapshot != null) bytes += 256L * groupCount + 104L * memberCount;
         return bytes;
