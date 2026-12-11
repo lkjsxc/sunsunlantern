@@ -55,6 +55,10 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
     private static final int PUDDLE_EARTH = 70;
     private static final int HAS_CASTERS = 128;
     private static final int CAPTURED = 128;
+    /** In a cell's second byte: the cell holds a block of boxes, whose number is in {@link #shapes}. */
+    private static final int SHAPED_CELL = 64;
+    /** The shapes the occupancy atlas has room to describe. */
+    static final int LIVE_SHAPES = 2048;
     // These materials also work when a multiplayer server supplies only vanilla block tags.
     private static final Set<Block> PUDDLE_STONE_BLOCKS = Set.of(
         Blocks.COBBLESTONE, Blocks.MOSSY_COBBLESTONE, Blocks.COBBLED_DEEPSLATE,
@@ -112,7 +116,8 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
     private int sourceCount;
     private boolean lightGridDirty = true;
 
-    private record Section(byte[] blocks, byte[] columnMasks, List<Source> sources, boolean hasLantern,
+    // shapes: for each cell two bytes, the number of its shape and one, or nothing; null without shaped cells.
+    private record Section(byte[] blocks, byte[] columnMasks, byte[] shapes, List<Source> sources, boolean hasLantern,
                            TransportSection transport) {}
 
     /**
@@ -327,7 +332,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
             if (old.cells() != cells || old.tops() != tops || old.sources() != sources) {
                 var patched = new TransportSection(cells, tops, sources);
                 // The shadow grid owns its source list and consumes it when capture() runs.
-                sections[slot] = new Section(section.blocks(), section.columnMasks(), section.sources(), section.hasLantern(), patched);
+                sections[slot] = new Section(section.blocks(), section.columnMasks(), section.shapes(), section.sources(), section.hasLantern(), patched);
             }
             if (sy == editedY || editableTops.get(slot)) dirty(level, sx, sy, sz);
         }
@@ -346,6 +351,10 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
 
     byte[] data(int slot) {
         return sections[slot] == null ? null : sections[slot].blocks();
+    }
+
+    byte[] shapes(int slot) {
+        return sections[slot] == null ? null : sections[slot].shapes();
     }
 
     byte[] columnMasks(int slot) {
@@ -501,10 +510,10 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         var after = next == null ? List.<Source>of() : next.sources();
         sourceCount += after.size() - before.size();
         lightGridDirty |= !before.equals(after);
-        byte[] previousBlocks = data(slot);
+        byte[] previousBlocks = data(slot), previousShapes = shapes(slot);
         byte[] nextBlocks = next == null ? null : next.blocks();
         sections[slot] = next;
-        if (!Arrays.equals(previousBlocks, nextBlocks)) {
+        if (!Arrays.equals(previousBlocks, nextBlocks) || !Arrays.equals(previousShapes, shapes(slot))) {
             uploadDirty[slot] = true;
             lightGridDirty |= sourceCount > 0 && lanternNearSection(slot);
         }
@@ -542,6 +551,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         var cursor = new BlockPos.MutableBlockPos();
         var bytes = new byte[4096 * 2];
         var columnMasks = new byte[16 * 16 * 2];
+        byte[] shapes = null;
         boolean empty = section.hasOnlyAir();
         int[] cells = !trackTransport ? null : empty ? OPEN_AIR.cells() : new int[4096];
         int[] tops = cells == null ? null : new int[256];
@@ -573,14 +583,24 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
                     hasCasters |= solid || type == LEAVES;
                     int skyLight = solid ? 0 : light == null ? inherited : light.get(ox, oy, oz);
                     int index = blockIndex(ox, oy, oz);
+                    int shaped = 0;
                     if (cells != null && !empty) {
                         cursor.set((x << 4) + ox, (y << 4) + oy, (z << 4) + oz);
-                        cells[ox + 16 * (oz + 16 * oy)] = transportMaterial(type, state, level, cursor);
+                        int material = transportMaterial(type, state, level, cursor);
+                        cells[ox + 16 * (oz + 16 * oy)] = material;
+                        int number = solid || type == LEAVES || material == VoxelTransport.AIR ? -1 : liveShape(state, material);
+                        if (number >= 0) {
+                            if (shapes == null) shapes = new byte[4096 * 2];
+                            shapes[2 * index] = (byte) (number + 1);
+                            shapes[2 * index + 1] = (byte) ((number + 1) >> 8);
+                            shaped = SHAPED_CELL;
+                            hasCasters = true;
+                        }
                     }
                     // Non-solid entries use two material bits and four sky bits. Solids start at 64.
                     bytes[2 * index] = (byte) (type | (skyLight << 2));
                     // Cleared atlas slots have no light data. Keep loaded darkness distinguishable from them.
-                    bytes[2 * index + 1] = (byte) (CAPTURED | emission);
+                    bytes[2 * index + 1] = (byte) (CAPTURED | shaped | emission);
                 }
                 int column = 2 * (ox + 16 * oz);
                 columnMasks[column] = (byte) solidMask;
@@ -599,7 +619,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
             var previous = sections[slot(x, y, z)];
             if (previous != null) transport = transport.reuseGeometry(previous.transport());
         }
-        return new Section(bytes, columnMasks, immutableSources,
+        return new Section(bytes, columnMasks, shapes, immutableSources,
             sources.stream().anyMatch(source -> source.spill() == Spill.VERTICAL), transport);
     }
 
@@ -638,6 +658,29 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<BlockState, Integer> SHAPES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final IdentityHashMap<BlockState, Integer> LIVE_SHAPE_NUMBERS = new IdentityHashMap<>();
+    private static final float[] WHOLE_CELL = {0, 0, 0, 1, 1, 1};
+
+    /**
+     * The number of the boxes that stand for a block in the trace of the live Sun, or -1 for a block it passes.
+     * A block the solver stops rays at whole (tinted glass, a shape of too many boxes) is the whole cell; a
+     * lower slab, which the solver takes for a cube, is its own box here. Water, ice and stained glass are
+     * no boxes: their shade stays as solved.
+     */
+    private static int liveShape(BlockState state, int material) {
+        int number = VoxelTransport.shapeNumber(material);
+        if (number < 0) {
+            if (material != VoxelTransport.BLOCKER && material != VoxelTransport.INSET_TOP
+                && material != VoxelTransport.SHAPED || !state.getFluidState().isEmpty()) return -1;
+            number = LIVE_SHAPE_NUMBERS.computeIfAbsent(state, key -> {
+                var boxes = key.getOcclusionShape().toAabbs();
+                boolean whole = material == VoxelTransport.BLOCKER || boxes.isEmpty() || boxes.size() > 8;
+                return VoxelTransport.shapeNumber(VoxelTransport.shape(whole ? WHOLE_CELL : boxes(boxes)));
+            });
+        }
+        return number < LIVE_SHAPES ? number : -1;
+    }
 
     private static final java.util.concurrent.ConcurrentHashMap<BlockState, Integer> CASTERS = new java.util.concurrent.ConcurrentHashMap<>();
 

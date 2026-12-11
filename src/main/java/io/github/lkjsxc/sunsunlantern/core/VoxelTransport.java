@@ -48,6 +48,15 @@ public final class VoxelTransport {
 
     static boolean shaped(int material) { return material >= SHAPE_BASE && material < DIFFUSE; }
 
+    /** How many shapes {@link #shape} has numbered so far. A shape keeps its number. */
+    public static int shapeCount() { synchronized (SHAPES) { return shapeCount; } }
+
+    /** The boxes of the shape of this number, as given to {@link #shape}. */
+    public static float[] shapeBoxes(int number) { synchronized (SHAPES) { return SHAPES[number]; } }
+
+    /** The number of a shaped material's shape, or -1 for a material that has none. */
+    public static int shapeNumber(int material) { return shaped(material) ? (material & ~CAST_ONLY) - SHAPE_BASE : -1; }
+
     /** Whether light can enter the cell: air, or a shaped block, which fills only part of it. */
     public static boolean open(int material) { return material == AIR || shaped(material); }
 

@@ -5,7 +5,8 @@
 // The solver keeps, for each face, whether the Sun it was solved for reached it. That Sun is some
 // seconds old and its shadow is drawn in thirds of a face, so a shadow stood still and then stepped.
 // Here the beam's share of a fragment is traced through the same blocks the solver reads, toward the
-// Sun this frame has, and takes the place of the solved share. Light of the sky, bounced light and
+// Sun this frame has, and takes the place of the solved share. Stairs, slabs, fences and the like stop the
+// ray at the boxes the solver knows them by. Light of the sky, bounced light and
 // lamps stay as solved. The trace sees blocks up to LIVE_RANGE away: a shadow the solver found and
 // no block within that range explains is a far caster's, and is kept.
 #include <sunsunlantern:world_blocks.glsl>
@@ -13,9 +14,45 @@
 const int LIVE_HAS_CASTERS = 128;
 const int LIVE_LEAVES = 2;
 const float LIVE_RANGE = 52.0;
+// In a cell's second byte: a block of boxes. The atlas holds each such cell's shape number below its
+// occupancy tiles and column masks, and each shape's boxes below those (see ShadowRenderer).
+const int LIVE_SHAPED = 64;
+const int LIVE_SHAPE_TILES = 1632;
+const int LIVE_SHAPE_TABLE = 3168;
+
+ivec2 lanternLiveCell(ivec3 cell) {
+    return worldVoxel(cell, GiLiveAtlas.xyz);
+}
 
 int lanternLiveVoxel(ivec3 cell) {
-    return worldVoxel(cell, GiLiveAtlas.xyz).r;
+    return lanternLiveCell(cell).r;
+}
+
+// Whether a ray is stopped by the boxes of a shaped cell between two distances along it. A box the ray
+// starts inside is passed over: the fragment is part of it.
+bool lanternLiveShape(ivec3 cell, vec3 start, vec3 direction, float from, float to) {
+    ivec3 local = cell & 15;
+    int slot = worldSectionSlot(cell, GiLiveAtlas.xyz);
+    ivec2 texel = (ivec2(slot & 15, slot >> 4) << 6)
+        + ivec2(local.x + ((local.y & 3) << 4), local.z + ((local.y >> 2) << 4) + LIVE_SHAPE_TILES);
+    ivec2 word = ivec2(texelFetch(WorldBlocks, texel, 0).rg * 255.0 + 0.5);
+    int number = word.x + 256 * word.y - 1;
+    if (number < 0) return false;
+    ivec2 entry = ivec2(32 * (number & 31), LIVE_SHAPE_TABLE + (number >> 5));
+    int count = int(texelFetch(WorldBlocks, entry, 0).r * 255.0 + 0.5);
+    vec3 origin = start - vec3(cell);
+    vec3 inverse = 1.0 / mix(direction, vec3(0.00001), lessThan(abs(direction), vec3(0.00001)));
+    for (int box = 0; box < count; box++) {
+        vec2 a = texelFetch(WorldBlocks, entry + ivec2(1 + 3 * box, 0), 0).rg;
+        vec2 b = texelFetch(WorldBlocks, entry + ivec2(2 + 3 * box, 0), 0).rg;
+        vec2 c = texelFetch(WorldBlocks, entry + ivec2(3 + 3 * box, 0), 0).rg;
+        vec3 low = vec3(a, b.x) * (255.0 / 240.0), high = vec3(b.y, c) * (255.0 / 240.0);
+        if (all(greaterThan(origin, low - 0.01)) && all(lessThan(origin, high + 0.01))) continue;
+        vec3 first = (low - origin) * inverse, second = (high - origin) * inverse;
+        vec3 enter = min(first, second), leave = max(first, second);
+        if (max(from, max(enter.x, max(enter.y, enter.z))) <= min(to, min(leave.x, min(leave.y, leave.z)))) return true;
+    }
+    return false;
 }
 
 int lanternLiveMaterial(int packed) {
@@ -126,7 +163,8 @@ vec2 lanternLiveTrace(vec3 start, vec3 direction) {
                 continue;
             }
         }
-        int block = lanternLiveMaterial(lanternLiveVoxel(cell));
+        ivec2 voxel = lanternLiveCell(cell);
+        int block = lanternLiveMaterial(voxel.r);
         float exitDistance = min(next.x, min(next.y, next.z));
         if ((block == OPAQUE || block == LIVE_LEAVES) && any(notEqual(cell, own))) {
             float radius = clamp(distance * 0.022, 0.005, 0.45);
@@ -141,6 +179,11 @@ vec2 lanternLiveTrace(vec3 start, vec3 direction) {
                 }
             } else {
                 leafPath += hit * (exitDistance - distance);
+            }
+        } else if ((voxel.g & LIVE_SHAPED) != 0 && lanternLiveShape(cell, start, direction, distance, exitDistance)) {
+            solid += (1.0 - solid) * (1.0 - smoothstep(35.0, LIVE_RANGE, distance));
+            if (solid > 0.97) {
+                break;
             }
         }
         distance = exitDistance;

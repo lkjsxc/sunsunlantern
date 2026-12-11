@@ -1,5 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
+import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
+import java.util.Arrays;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
@@ -107,6 +109,14 @@ public final class ShadowRenderer {
     private static GpuTextureView sceneColorView;
     private static GpuTexture atlas;
     private static GpuTextureView atlasView;
+    // Below the occupancy tiles and the column masks: a tile of shape numbers for each section, then the
+    // shapes' boxes. live_beam.glsl reads both at these rows.
+    private static final int SHAPE_TILES_Y = ShadowVolume.ATLAS_HEIGHT + 16 * ShadowVolume.SLOT_COUNT / ShadowVolume.MASK_COLUMNS;
+    private static final int SHAPE_TABLE_Y = SHAPE_TILES_Y + ShadowVolume.ATLAS_HEIGHT;
+    private static final int SHAPE_TEXELS = 32;
+    private static final int SHAPES_PER_ROW = ShadowVolume.TILE_SIZE * ShadowVolume.ATLAS_COLUMNS / SHAPE_TEXELS;
+    private static final boolean[] shapeTiles = new boolean[ShadowVolume.SLOT_COUNT];
+    private static int shapesWritten;
     private static final BounceAtlas BOUNCE = new BounceAtlas();
     private static boolean loggedWet;
     private static boolean loggedTorch;
@@ -351,7 +361,9 @@ public final class ShadowRenderer {
             atlas = device.createTexture("Sunsun Lantern world occupancy",
                 GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT,
                 GpuFormat.RG8_UNORM, tile * ShadowVolume.ATLAS_COLUMNS,
-                ShadowVolume.ATLAS_HEIGHT + 16 * ShadowVolume.SLOT_COUNT / ShadowVolume.MASK_COLUMNS, 1, 1);
+                SHAPE_TABLE_Y + ShadowVolume.LIVE_SHAPES / SHAPES_PER_ROW, 1, 1);
+            Arrays.fill(shapeTiles, false);
+            shapesWritten = 0;
             atlasView = device.createTextureView(atlas);
             encoder.clearColorTexture(atlas, new Vector4f());
             var info = device.getDeviceInfo();
@@ -380,6 +392,27 @@ public final class ShadowRenderer {
                 int maskX = (slot % ShadowVolume.MASK_COLUMNS) * 16;
                 int maskY = ShadowVolume.ATLAS_HEIGHT + (slot / ShadowVolume.MASK_COLUMNS) * 16;
                 TextureUpload.write(encoder, atlas, masks, maskX, maskY, 16, 16);
+                byte[] shapes = volume.shapes(slot);
+                if (shapes != null || shapeTiles[slot]) {
+                    if (shapes == null) {
+                        org.lwjgl.system.MemoryUtil.memSet(bytes, 0);
+                    } else {
+                        bytes.put(0, shapes, 0, shapes.length);
+                    }
+                    TextureUpload.write(encoder, atlas, bytes, x, SHAPE_TILES_Y + y, tile, tile);
+                    shapeTiles[slot] = shapes != null;
+                }
+            }
+            // A shape's row: how many boxes, then each box's least and greatest corner, in 240ths of a block.
+            int count = Math.min(VoxelTransport.shapeCount(), ShadowVolume.LIVE_SHAPES);
+            var row = bytes.slice(0, SHAPE_TEXELS * 2);
+            for (; shapesWritten < count; shapesWritten++) {
+                float[] boxes = VoxelTransport.shapeBoxes(shapesWritten);
+                org.lwjgl.system.MemoryUtil.memSet(row, 0);
+                row.put(0, (byte) (boxes.length / 6));
+                for (int i = 0; i < boxes.length && i < 48; i++) row.put(2 + i, (byte) Math.round(240 * boxes[i]));
+                TextureUpload.write(encoder, atlas, row, (shapesWritten % SHAPES_PER_ROW) * SHAPE_TEXELS,
+                    SHAPE_TABLE_Y + shapesWritten / SHAPES_PER_ROW, SHAPE_TEXELS, 1);
             }
         }
         return atlasView;
