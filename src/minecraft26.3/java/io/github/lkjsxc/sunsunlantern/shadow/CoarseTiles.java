@@ -235,15 +235,15 @@ final class CoarseTiles {
                     CoarseAtlas atlas = null, lower = null;
                     var only = plan.core.blocks();
                     if (coarse > 0 && far) {
-                        lower = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only, coarse));
+                        lower = build(new CoarseAtlas.Builder(field, prepared, only, coarse));
                         if (lower == null) return;
                         if (lower.faces() == 0 || lower.celestialPeak() > SUNLESS) lower = null;
                     }
                     if (lower == null) {
-                        atlas = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only));
+                        atlas = build(new CoarseAtlas.Builder(field, prepared, only));
                         if (atlas == null) return;
                         if (coarse > 0 && !far && atlas.faces() != 0 && atlas.celestialPeak() <= SUNLESS) {
-                            lower = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only, coarse));
+                            lower = build(new CoarseAtlas.Builder(field, prepared, only, coarse));
                             if (lower == null) return;
                         }
                     }

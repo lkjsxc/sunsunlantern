@@ -189,9 +189,10 @@ public final class CoarseField {
     private boolean edgeDetail = true, parked;
     private long visibilityRays, knownCells, unknownCells;
     private Snapshot snapshot;
-    private List<Sample> snapshotSamples;
-    private int snapshotCursor, smoothCursor;
-    // Each group's first and final indirect order, twice when emitters add a second copy, while a snapshot is built.
+    // The averaged orders are whole: the faces can be read until the snapshot is released.
+    private boolean frozen;
+    private int smoothCursor;
+    // Each group's first and final indirect order, twice when emitters add a second copy, while there is a snapshot.
     private float[] smooth, smoothNext;
     private final float[] sources = new float[6], value = new float[3];
     private final int[] lanes = new int[4];
@@ -283,8 +284,7 @@ public final class CoarseField {
         this.scene = Objects.requireNonNull(scene);
         this.sun = Objects.requireNonNull(sun);
         held = VoxelTransport.snapshotHeldLights(scene);
-        snapshot = null; snapshotSamples = null; snapshotCursor = smoothCursor = 0;
-        smooth = smoothNext = null;
+        releaseSnapshot();
         primaryCursor = detailCursor = bounceCursor = 0;
         hasEmitterLight = false;
         primaryStarted = false;
@@ -312,7 +312,6 @@ public final class CoarseField {
     public void park() {
         if (!complete()) throw new IllegalStateException("coarse solve is not complete");
         releaseSnapshot();
-        snapshotSamples = null; smooth = smoothNext = null;
         primary = null; sunDetail = null; memberEmission = null; table = null;
         firstOrder = finalOrder = spareOrder = null;
         buffers = null;
@@ -801,13 +800,86 @@ public final class CoarseField {
         return value;
     }
 
+    /**
+     * The frozen faces as records, a patch and its faces each an object with one more for every colour. Tests
+     * and tools read these; the atlas is made from {@link #faces()}, which makes none.
+     */
     public Snapshot snapshot() {
         while (!prepareSnapshot(Long.MAX_VALUE)) { }
+        if (snapshot == null) snapshot = records();
         return snapshot;
     }
 
+    /** The Sun of this solve. */
+    Sun sun() { return sun; }
+
     /**
-     * Freeze at most one small patch between clock checks, just like the solve.
+     * The frozen faces one after another, in the snapshot's order, read where the solve keeps them. Each was
+     * a record once, in a record for its patch, with a record for each of nine colours: at a long render
+     * distance the atlas builder threw away tens of megabytes of them a second. Good until the snapshot is
+     * released or the field is restarted or parked.
+     */
+    final class Faces {
+        private final int beam = hasEmitterLight ? 12 : 6, width = beam + 6;
+        private final float[] orders = smooth;
+        private int group = -1, lane = 4, mask, member, at, keyX, keyY, keyZ, normal;
+
+        /** Moves to the next face; false when there is none. */
+        boolean next() {
+            while (true) {
+                while (++lane < 4) {
+                    if ((mask & (1 << lane)) == 0) continue;
+                    member = patchMember(keyX, keyY, keyZ, normal, lane);
+                    return true;
+                }
+                if (group + 1 >= groupCount) { lane = 4; return false; }
+                mask = groupMask[++group];
+                int representative = groupRepresentative[group];
+                normal = memberNormal(representative);
+                keyX = anchorX(memberX(representative), normal);
+                keyY = anchorY(memberY(representative), normal);
+                keyZ = anchorZ(memberZ(representative), normal);
+                at = group * width;
+                lane = -1;
+            }
+        }
+
+        int x() { return memberX(member); }
+        int y() { return memberY(member); }
+        int z() { return memberZ(member); }
+        int normal() { return normal; }
+        float skyClass() { return skyClass[member]; }
+        boolean sunlit() { return flag(member, SUNLIT); }
+        int emission() { return memberEmission[member]; }
+        int sunDetail() { return sunDetail[member]; }
+        /** The Sun's beam on the face itself, one channel. */
+        float beam(int channel) { return primary[9 * member + 6 + channel]; }
+        /** All the light on the face itself. */
+        void primary(float[] to) { System.arraycopy(primary, 9 * member, to, 0, 3); }
+        /** Its patch's first bounced order, averaged with the patches beside it. */
+        void first(float[] to) { System.arraycopy(orders, at, to, 0, 3); }
+        /** The orders past the first. */
+        void higher(float[] to) { for (int c = 0; c < 3; c++) to[c] = past(at, c); }
+        /** The Sun's and the sky's light without lamps, on the face and bounced to it. */
+        void celestial(float[] to) {
+            int from = hasEmitterLight ? at + 6 : at;
+            for (int c = 0; c < 3; c++) to[c] = primary[9 * member + 3 + c] + orders[from + c] + past(from, c);
+        }
+        /** The Sun's beam alone, on the face and bounced to it. */
+        void solar(float[] to) {
+            int from = at + beam;
+            for (int c = 0; c < 3; c++) to[c] = primary[9 * member + 6 + c] + orders[from + c] + past(from, c);
+        }
+        private float past(int from, int c) { return Math.max(0, orders[from + 3 + c] - orders[from + c]); }
+    }
+
+    Faces faces() {
+        if (!frozen) throw new IllegalStateException("no frozen snapshot");
+        return new Faces();
+    }
+
+    /**
+     * Freezes a bounded run of patches between clock checks, just like the solve.
      *
      * <p>A patch gathers its indirect light along 24 rays from one face, so on a wall beside sunlit
      * ground a single ray carries a fifth of it, and one fence post or bush in that ray's way darkened
@@ -822,7 +894,7 @@ public final class CoarseField {
     boolean prepareSnapshot(long budgetNs, LongSupplier clock) {
         if (!complete()) throw new IllegalStateException("coarse solve is not complete");
         if (budgetNs < 0) throw new IllegalArgumentException("negative snapshot budget");
-        if (snapshot != null) return true;
+        if (frozen) return true;
         long start = clock.getAsLong();
         // The beam's orders come last, after the copy emitters add.
         int beam = hasEmitterLight ? 12 : 6, width = beam + 6, count = groupCount;
@@ -866,12 +938,15 @@ public final class CoarseField {
             }
             if ((index & 63) == 63 && clock.getAsLong() - start >= budgetNs) return false;
         }
-        if (snapshotSamples == null) {
-            snapshotSamples = new ArrayList<>(groupCount);
-        }
-        while (snapshotCursor < groupCount) {
-            int at = snapshotCursor * width;
-            int group = snapshotCursor++, mask = groupMask[group];
+        frozen = true;
+        return true;
+    }
+
+    private Snapshot records() {
+        int beam = hasEmitterLight ? 12 : 6, width = beam + 6;
+        List<Sample> samples = new ArrayList<>(groupCount);
+        for (int group = 0; group < groupCount; group++) {
+            int at = group * width, mask = groupMask[group];
             int representative = groupRepresentative[group], normal = memberNormal(representative);
             int keyX = anchorX(memberX(representative), normal), keyY = anchorY(memberY(representative), normal), keyZ = anchorZ(memberZ(representative), normal);
             List<Member> values = new ArrayList<>(Integer.bitCount(mask));
@@ -886,18 +961,14 @@ public final class CoarseField {
             Spectrum first = spectrum(smooth, at), higher = higher(smooth, at);
             Spectrum celestialFirst = hasEmitterLight ? spectrum(smooth, at + 6) : first;
             Spectrum celestialHigher = hasEmitterLight ? higher(smooth, at + 6) : higher;
-            snapshotSamples.add(new Sample(keyX, keyY, keyZ, normal, mask,
+            samples.add(new Sample(keyX, keyY, keyZ, normal, mask,
                 memberX(representative), memberY(representative), memberZ(representative),
                 spectrum(primary, 9 * representative),
                 skyVisibility[representative], skyClass[representative], flag(representative, SUNLIT),
                 first, higher, celestialFirst, celestialHigher, spectrum(smooth, at + beam), higher(smooth, at + beam),
                 memberEmission[representative], values));
-            if (clock.getAsLong() - start >= budgetNs) return false;
         }
-        snapshot = new Snapshot(bounds, sun, quality, snapshotSamples, knownCells, unknownCells);
-        snapshotSamples = null;
-        smooth = smoothNext = null;
-        return true;
+        return new Snapshot(bounds, sun, quality, samples, knownCells, unknownCells);
     }
 
     /** Finds the groups that lie edge to edge with this one on its plane. Geometry and sky classes outlive a restart. */
@@ -943,7 +1014,8 @@ public final class CoarseField {
 
     /** Drops the frozen copy once its consumer is done; the solve and its links stay for a restart. */
     public void releaseSnapshot() {
-        snapshot = null; snapshotCursor = smoothCursor = 0;
+        snapshot = null; frozen = false; smoothCursor = 0;
+        smooth = smoothNext = null;
     }
 
     private static Spectrum spectrum(float[] values, int offset) {

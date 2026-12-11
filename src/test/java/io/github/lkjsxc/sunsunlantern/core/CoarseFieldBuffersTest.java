@@ -46,10 +46,42 @@ final class CoarseFieldBuffersTest {
         return field.snapshot();
     }
 
+    /** The table from the snapshot's records, each face worked out here as the builder once did from them. */
     private static CoarseAtlas atlas(CoarseField.Snapshot snapshot, World world, boolean grouped) {
-        var builder = grouped ? new CoarseAtlas.Builder(snapshot, world, world.bounds(), 1)
-            : new CoarseAtlas.Builder(snapshot, world, world.bounds());
+        var faces = new java.util.ArrayList<CoarseAtlas.Face>();
+        var sun = snapshot.sun();
+        for (var sample : snapshot.samples()) for (var m : sample.members()) {
+            float[] celestial = sum(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher());
+            float[] beam = sum(m.solarPrimary(), sample.solarFirst(), sample.solarHigher()), sky = new float[3];
+            for (int c = 0; c < 3; c++) {
+                float solar = Math.min(beam[c], celestial[c]);
+                beam[c] = VoxelTransport.unit(solar, sun.power() * (c == 0 ? sun.red() : c == 1 ? sun.green() : sun.blue()));
+                sky[c] = VoxelTransport.unit(celestial[c] - solar,
+                    sun.skyPower() * (c == 0 ? sun.skyRed() : c == 1 ? sun.skyGreen() : sun.skyBlue()));
+            }
+            int material = world.cell(m.x(), m.y(), m.z());
+            boolean side = !VoxelTransport.diffuse(material) && m.normal() != 1;
+            faces.add(new CoarseAtlas.Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), rgb(sample.firstBounce()),
+                rgb(sample.higherBounce()), m.skyClass(), m.sunlit(), side ? 0 : m.emission(),
+                m.normal() == 1 && material == VoxelTransport.INSET_TOP, celestial, m.sunDetail(), beam, sky,
+                m.sunlit() && VoxelTransport.colouredBeam(m.solarPrimary().r(), m.solarPrimary().g(), m.solarPrimary().b(), sun)));
+        }
+        return grouped ? CoarseAtlas.grouped(faces, 1) : new CoarseAtlas(faces);
+    }
+
+    private static float[] rgb(VoxelTransport.Spectrum c) { return new float[]{c.r(), c.g(), c.b()}; }
+    private static float[] sum(VoxelTransport.Spectrum a, VoxelTransport.Spectrum b, VoxelTransport.Spectrum c) {
+        return new float[]{a.r() + b.r() + c.r(), a.g() + b.g() + c.g(), a.b() + b.b() + c.b()};
+    }
+
+    /** The table as a tile makes it: from the field's own arrays, with no record for a face. */
+    private static CoarseAtlas direct(CoarseField field, World world, boolean grouped) {
+        var builder = grouped ? new CoarseAtlas.Builder(field, world, world.bounds(), 1)
+            : new CoarseAtlas.Builder(field, world, world.bounds());
         while (!builder.complete()) builder.advance(1_000_000);
+        var all = new CoarseAtlas.Builder(field, world);
+        while (!all.complete()) all.advance(1_000_000);
+        if (!grouped) equalAtlas(all.result(), builder.result());
         return builder.result();
     }
 
@@ -89,6 +121,8 @@ final class CoarseFieldBuffersTest {
                 field = new CoarseField(large, large.bounds(), SUN, Quality.FULL, 0, bank);
                 frozen = finish(field);
                 frozenAtlas = atlas(frozen, large, false);
+                equalAtlas(frozenAtlas, direct(field, large, false));
+                equalAtlas(atlas(frozen, large, true), direct(field, large, true));
                 assertTrue(frozen.samples().stream().anyMatch(s -> !s.celestialFirst().equals(s.firstBounce())),
                     "fixture must exercise the lamp-specific order");
                 var fresh = finish(new CoarseField(large, large.bounds(), SUN, Quality.FULL));
@@ -110,6 +144,8 @@ final class CoarseFieldBuffersTest {
                 var actual = finish(next);
                 assertEquals(expected, actual);
                 equalAtlas(atlas(expected, small, true), atlas(actual, small, true));
+                equalAtlas(atlas(expected, small, true), direct(next, small, true));
+                equalAtlas(atlas(expected, small, false), direct(next, small, false));
                 next.park();
                 assertEquals(allocations, bank.allocations());
                 lease.recycle();
@@ -122,6 +158,8 @@ final class CoarseFieldBuffersTest {
                     var expected = finish(new CoarseField(world, world.bounds(), DIM, Quality.FULL));
                     assertEquals(expected, actual);
                     equalAtlas(atlas(expected, world, false), atlas(actual, world, false));
+                    equalAtlas(atlas(expected, world, false), direct(field, world, false));
+                    equalAtlas(atlas(expected, world, true), direct(field, world, true));
                     field.park();
                     assertEquals(allocations, bank.allocations());
                     lease.recycle();
@@ -158,6 +196,7 @@ final class CoarseFieldBuffersTest {
                 var next = finish(field);
                 assertEquals(frozen, next);
                 equalAtlas(published, atlas(next, world, false));
+                equalAtlas(published, direct(field, world, false));
                 assertEquals(allocations, bank.allocations(), "no replacement of warm solve/snapshot arrays");
                 field.park();
                 lease.recycle();

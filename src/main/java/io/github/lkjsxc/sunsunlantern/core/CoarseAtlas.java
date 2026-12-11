@@ -15,7 +15,7 @@ public final class CoarseAtlas {
     // Matches coarse_diffuse.glsl. An empty slot still has a zero fourth component.
     private static final int FACE_MASK = 7, EMISSIVE = 8, DETAIL_SHIFT = 4;
     /**
-     * In a table held at lower detail (see {@link Builder#Builder(CoarseField.Snapshot, VoxelTransport.Scene,
+     * In a table held at lower detail (see {@link Builder#Builder(CoarseField, VoxelTransport.Scene,
      * CoarseField.Bounds, int)}): GROUP marks an entry that stands for every face of one direction in a cube of
      * cells, its key the cube's position; MIXED, that a face of the cube that glows has its own entry besides.
      */
@@ -82,10 +82,10 @@ public final class CoarseAtlas {
         faces = source.faces; probes = source.maximum; celestialPeak = source.celestialPeak;
         grouped = source.grouped;
     }
-    /** The faces at lower detail, as {@link Builder#Builder(CoarseField.Snapshot, VoxelTransport.Scene,
+    /** The faces at lower detail, as {@link Builder#Builder(CoarseField, VoxelTransport.Scene,
      * CoarseField.Bounds, int)} makes them. */
     public static CoarseAtlas grouped(List<Face> entries, int shift) {
-        return finish(new Builder(Builder.group(entries.iterator(), shift)));
+        return finish(new Builder(Builder.group(Builder.listed(entries), shift)));
     }
     private static CoarseAtlas finish(Builder builder) {
         while (!builder.complete()) builder.advance(Long.MAX_VALUE);
@@ -95,7 +95,28 @@ public final class CoarseAtlas {
     /** Allocates one row or encodes one face between deadline checks; rehashing
      * also yields, so completion encoding cannot monopolize the near worker. */
     public static final class Builder {
-        private final Supplier<Iterator<Face>> source;
+        /** One entry's values while it is placed and encoded. A source fills the same one for every face. */
+        private static final class Entry {
+            int x, y, z, normal, emission, sunDetail, group;
+            float sky;
+            boolean sunlit, inset, colouredSun;
+            float[] primary, first, higher, celestial, beamLight, skyLight;
+            void set(Face face) {
+                x = face.x; y = face.y; z = face.z; normal = face.normal; emission = face.emission;
+                sunDetail = face.sunDetail; group = face.group; sky = face.sky; sunlit = face.sunlit;
+                inset = face.inset; colouredSun = face.colouredSun; primary = face.primary; first = face.first;
+                higher = face.higher; celestial = face.celestial; beamLight = face.beamLight; skyLight = face.skyLight;
+            }
+            /** A face of its own: the source writes the next entry over these arrays. */
+            Face face() {
+                return new Face(x, y, z, normal, primary.clone(), first.clone(), higher.clone(), sky, sunlit, emission,
+                    inset, celestial.clone(), sunDetail, beamLight.clone(), skyLight.clone(), colouredSun, group);
+            }
+        }
+        /** Faces in turn: fills the entry and answers true, or answers false when there is none left. */
+        private interface Source { boolean next(Entry into); }
+
+        private final Supplier<Source> source;
         private final int faces;
         private int[][] keys;
         private short[][] light;
@@ -103,26 +124,30 @@ public final class CoarseAtlas {
         private float celestialPeak, basePeak;
         private boolean grouped;
         private int shift;
-        private Iterator<Face> iterator;
+        private Source entries;
+        // Every face is in the table, and what remains is the cubes' markers.
+        private boolean drained;
+        private final Entry entry = new Entry();
         // The cubes in reach of a face and their layers' bits (zero: no cube), in an open table of their own:
         // a boxed map here was megabytes a second for the collector.
         private long[] cubes = new long[64];
         private int[] cubeLayers = new int[64];
         private int cubeCount, marker;
         private CoarseAtlas result;
-        public Builder(List<Face> entries) { this(entries.size(), entries::iterator); }
-        private Builder(int faces, Supplier<Iterator<Face>> source) {
+        public Builder(List<Face> entries) { this(entries.size(), () -> listed(entries)); }
+        private Builder(int faces, Supplier<Source> source) {
             this.source = source; this.faces = faces;
             int capacity = WIDTH;
             while (capacity < (long) faces * 2) capacity = Math.multiplyExact(capacity, 2);
             reset(capacity);
         }
-        public Builder(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene, int faces) {
-            this(faces, () -> faces(snapshot, scene, null));
+        /** Every face of a field whose snapshot is prepared; it must stay so until the table is complete. */
+        public Builder(CoarseField field, VoxelTransport.Scene scene) {
+            this(field.faceCount(), () -> faces(field, scene, null));
         }
         /** Only the faces inside {@code only}: a tile solves a collar that it does not publish. */
-        public Builder(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene, CoarseField.Bounds only) {
-            this(count(snapshot, only), () -> faces(snapshot, scene, only));
+        public Builder(CoarseField field, VoxelTransport.Scene scene, CoarseField.Bounds only) {
+            this(count(field, only), () -> faces(field, scene, only));
         }
         /**
          * The same faces at lower detail, for a tile far from the camera that neither the beam nor the sky
@@ -131,8 +156,8 @@ public final class CoarseAtlas {
          * its own entry, and its light stays out of the mean of the faces around it. The peak is that of the
          * single faces.
          */
-        public Builder(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene, CoarseField.Bounds only, int shift) {
-            this(group(faces(snapshot, scene, only), shift));
+        public Builder(CoarseField field, VoxelTransport.Scene scene, CoarseField.Bounds only, int shift) {
+            this(group(faces(field, scene, only), shift));
         }
         private Builder(Grouped grouped) {
             this(grouped.faces);
@@ -146,7 +171,7 @@ public final class CoarseAtlas {
             final float[] plain = new float[20], all = new float[20];
             int plainCount, count;
             Group(int x, int y, int z, int normal) { this.x = x; this.y = y; this.z = z; this.normal = normal; }
-            static void add(float[] sums, Face face) {
+            static void add(float[] sums, Entry face) {
                 for (int c = 0; c < 3; c++) {
                     sums[c] += face.primary[c]; sums[3 + c] += face.first[c]; sums[6 + c] += face.higher[c];
                     sums[9 + c] += face.celestial[c]; sums[12 + c] += face.beamLight[c]; sums[15 + c] += face.skyLight[c];
@@ -163,87 +188,78 @@ public final class CoarseAtlas {
                     parts[3], 0, parts[4], parts[5], false, plainCount < count ? GROUP | MIXED : GROUP);
             }
         }
-        private static Grouped group(Iterator<Face> faces, int shift) {
+        private static Grouped group(Source faces, int shift) {
             float peak = 0;
             if (shift < 1 || shift > 4) throw new IllegalArgumentException("group shift");
             var groups = new HashMap<Long, Group>();
             var entries = new ArrayList<Face>();
-            while (faces.hasNext()) {
-                Face face = faces.next();
+            var face = new Entry();
+            while (faces.next(face)) {
                 for (int c = 0; c < 3; c++) peak = Math.max(peak, Math.max(face.beamLight[c], face.skyLight[c]));
-                int x = face.x >> shift, y = face.y >> shift, z = face.z >> shift;
+                int x = face.x >> shift, y = face.y >> shift, z = face.z >> shift, normal = face.normal;
                 // Halved at the least: 25 bits hold a world's width and 11 its height.
-                long key = ((x & 0x1ffffffL) << 39) | ((z & 0x1ffffffL) << 14) | ((y & 0x7ffL) << 3) | face.normal;
-                Group group = groups.computeIfAbsent(key, k -> new Group(x, y, z, face.normal));
+                long key = ((x & 0x1ffffffL) << 39) | ((z & 0x1ffffffL) << 14) | ((y & 0x7ffL) << 3) | normal;
+                Group group = groups.computeIfAbsent(key, k -> new Group(x, y, z, normal));
                 Group.add(group.all, face); group.count++;
-                if ((face.emission & 15) != 0) entries.add(face);
+                if ((face.emission & 15) != 0) entries.add(face.face());
                 else { Group.add(group.plain, face); group.plainCount++; }
             }
             for (Group group : groups.values()) entries.add(group.face());
             return new Grouped(entries, peak, shift);
         }
-        private static int count(CoarseField.Snapshot snapshot, CoarseField.Bounds only) {
+        private static int count(CoarseField field, CoarseField.Bounds only) {
             int count = 0;
-            for (var sample : snapshot.samples()) for (var m : sample.members())
-                if (only.contains(m.x(), m.y(), m.z())) count++;
+            for (var faces = field.faces(); faces.next(); ) if (only.contains(faces.x(), faces.y(), faces.z())) count++;
             return count;
         }
-        private static Iterator<Face> faces(CoarseField.Snapshot snapshot, VoxelTransport.Scene scene,
-                                            CoarseField.Bounds only) {
-            return new Iterator<>() {
-                private final Iterator<CoarseField.Sample> samples = snapshot.samples().iterator();
-                private Iterator<CoarseField.Member> members = List.<CoarseField.Member>of().iterator();
-                private CoarseField.Sample sample;
-                private CoarseField.Member member;
-                private float[] first, higher;
-                @Override public boolean hasNext() {
-                    while (member == null) {
-                        if (members.hasNext()) {
-                            var m = members.next();
-                            if (only == null || only.contains(m.x(), m.y(), m.z())) member = m;
-                        } else if (samples.hasNext()) {
-                            sample = samples.next(); members = sample.members().iterator();
-                            first = rgb(sample.firstBounce()); higher = rgb(sample.higherBounce());
-                        } else return false;
-                    }
-                    return true;
-                }
-                @Override public Face next() {
-                    if (!hasNext()) throw new java.util.NoSuchElementException();
-                    var m = member;
-                    member = null;
-                    int material = scene.cell(m.x(), m.y(), m.z());
-                    // A block that is not a cube shows its glow on its top alone; see DiffuseField.encodeFace.
-                    boolean side = !VoxelTransport.diffuse(material) && m.normal() != 1;
-                    // The beam's light and the sky's, each as a source of strength one would give it.
-                    var sun = snapshot.sun();
-                    float[] celestial = celestial(m.celestialPrimary(), sample.celestialFirst(), sample.celestialHigher());
-                    float[] beam = celestial(m.solarPrimary(), sample.solarFirst(), sample.solarHigher());
-                    float[] sky = new float[3];
-                    for (int c = 0; c < 3; c++) {
-                        float solar = Math.min(beam[c], celestial[c]);
-                        beam[c] = VoxelTransport.unit(solar, sun.power() * (c == 0 ? sun.red() : c == 1 ? sun.green() : sun.blue()));
-                        sky[c] = VoxelTransport.unit(celestial[c] - solar,
-                            sun.skyPower() * (c == 0 ? sun.skyRed() : c == 1 ? sun.skyGreen() : sun.skyBlue()));
-                    }
-                    return new Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), first, higher,
-                        m.skyClass(), m.sunlit(), side ? 0 : m.emission(),
-                        m.normal() == 1 && material == VoxelTransport.INSET_TOP,
-                        celestial, m.sunDetail(), beam, sky, m.sunlit() && VoxelTransport.colouredBeam(
-                            m.solarPrimary().r(), m.solarPrimary().g(), m.solarPrimary().b(), sun));
-                }
+        private static Source listed(List<Face> faces) {
+            Iterator<Face> iterator = faces.iterator();
+            return entry -> {
+                if (!iterator.hasNext()) return false;
+                entry.set(iterator.next());
+                return true;
             };
         }
-        private static float[] rgb(VoxelTransport.Spectrum c) { return new float[]{c.r(), c.g(), c.b()}; }
-        private static float[] celestial(VoxelTransport.Spectrum primary, VoxelTransport.Spectrum first,
-                                         VoxelTransport.Spectrum higher) {
-            return new float[]{primary.r() + first.r() + higher.r(), primary.g() + first.g() + higher.g(),
-                primary.b() + first.b() + higher.b()};
+        /** The field's frozen faces, read where the solve keeps them: no object is made for a face. */
+        private static Source faces(CoarseField field, VoxelTransport.Scene scene, CoarseField.Bounds only) {
+            var faces = field.faces();
+            var sun = field.sun();
+            float[] primary = new float[3], first = new float[3], higher = new float[3];
+            float[] celestial = new float[3], beam = new float[3], sky = new float[3];
+            return entry -> {
+                do {
+                    if (!faces.next()) return false;
+                } while (only != null && !only.contains(faces.x(), faces.y(), faces.z()));
+                int x = faces.x(), y = faces.y(), z = faces.z(), normal = faces.normal();
+                int material = scene.cell(x, y, z);
+                // A block that is not a cube shows its glow on its top alone; see DiffuseField.encodeFace.
+                boolean side = !VoxelTransport.diffuse(material) && normal != 1;
+                faces.primary(primary); faces.first(first); faces.higher(higher);
+                // The beam's light and the sky's, each as a source of strength one would give it.
+                faces.celestial(celestial); faces.solar(beam);
+                for (int c = 0; c < 3; c++) {
+                    float solar = Math.min(beam[c], celestial[c]);
+                    beam[c] = VoxelTransport.unit(solar, sun.power() * (c == 0 ? sun.red() : c == 1 ? sun.green() : sun.blue()));
+                    sky[c] = VoxelTransport.unit(celestial[c] - solar,
+                        sun.skyPower() * (c == 0 ? sun.skyRed() : c == 1 ? sun.skyGreen() : sun.skyBlue()));
+                }
+                entry.x = x; entry.y = y; entry.z = z; entry.normal = normal;
+                entry.primary = primary; entry.first = first; entry.higher = higher;
+                entry.sky = faces.skyClass(); entry.sunlit = faces.sunlit();
+                entry.emission = side ? 0 : faces.emission();
+                entry.inset = normal == 1 && material == VoxelTransport.INSET_TOP;
+                entry.celestial = celestial; entry.sunDetail = faces.sunDetail();
+                entry.beamLight = beam; entry.skyLight = sky;
+                entry.colouredSun = entry.sunlit
+                    && VoxelTransport.colouredBeam(faces.beam(0), faces.beam(1), faces.beam(2), sun);
+                entry.group = 0;
+                return true;
+            };
         }
         private void reset(int capacity) {
-            this.capacity = capacity; row = maximum = 0; celestialPeak = basePeak;
+            this.capacity = capacity; row = maximum = 0; celestialPeak = basePeak; drained = false;
             keys = new int[capacity / WIDTH][]; light = new short[capacity / WIDTH][];
-            iterator = source.get();
+            entries = source.get();
             java.util.Arrays.fill(cubeLayers, 0); cubeCount = marker = 0;
         }
         public void advance(long budgetNs) { advance(budgetNs, System::nanoTime); }
@@ -253,13 +269,14 @@ public final class CoarseAtlas {
             while (result == null) {
                 if (row < keys.length) {
                     keys[row] = new int[WIDTH * 4]; light[row] = new short[WIDTH * LAYERS * 4]; row++;
-                } else if (iterator.hasNext()) {
-                    Face face = iterator.next();
+                } else if (!drained && entries.next(entry)) {
+                    Entry face = entry;
                     if (face.normal < 0 || face.normal >= 6) throw new IllegalArgumentException("face normal");
                     int slot = free(face.x, face.y, face.z, face.normal, face.group & GROUP);
                     if (slot < 0) reset(Math.multiplyExact(capacity, 2));
                     else { encode(slot, face); reach(face); }
                 } else if (marker < cubes.length) {
+                    drained = true;
                     int layers = cubeLayers[marker];
                     long cube = cubes[marker++];
                     if (layers == 0) continue;
@@ -289,7 +306,7 @@ public final class CoarseAtlas {
         }
         /** Notes the cubes with a cell in reach of the entry: one to each side, one below and five above the
          * cells it stands for, whose faces a fragment there may read. */
-        private void reach(Face face) {
+        private void reach(Entry face) {
             int cells = (face.group & GROUP) != 0 ? shift : 0, last = (1 << cells) - 1;
             int x = face.x << cells, y = face.y << cells, z = face.z << cells;
             int side = 1 << CUBE_SHIFT, low = y - 1, high = y + last + 5;
@@ -315,7 +332,7 @@ public final class CoarseAtlas {
             cubeLayers[at] |= layers;
         }
         private int key(int slot, int channel) { return keys[slot / WIDTH][slot % WIDTH * 4 + channel]; }
-        private void encode(int slot, Face face) {
+        private void encode(int slot, Entry face) {
             int[] key = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
             key[at] = face.x; key[at + 1] = face.y; key[at + 2] = face.z; key[at + 3] = face.normal + 1;
             if ((face.emission & 15) != 0) key[at + 3] |= EMISSIVE;

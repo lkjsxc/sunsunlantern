@@ -637,13 +637,16 @@ final class CoarseFieldTest {
 
     @Test void snapshotFreezingYieldsAndMatchesUninterruptedEndpoint() {
         World scene = new World();
-        scene.floor(0); scene.floor(3);
+        for (int z = -4; z < 8; z++) for (int x = -4; x < 8; x++) scene.set(x, 0, z, WHITE);
+        scene.floor(3);
         var field = solve(scene, SMALL, SKY, Quality.FAST);
         var expected = solve(scene, SMALL, SKY, Quality.FAST).snapshot();
         var clock = new java.util.concurrent.atomic.AtomicLong();
         int slices = 0;
         while (!field.prepareSnapshot(1, clock::getAndIncrement)) assertTrue(++slices < 1000);
-        assertEquals(field.groupCount(), slices);
+        // The clock is read after every 64 patches of each of the three passes; no record is made here.
+        assertTrue(field.groupCount() >= 64);
+        assertEquals(3 * (field.groupCount() / 64), slices);
         assertEquals(expected, field.snapshot());
     }
 }
