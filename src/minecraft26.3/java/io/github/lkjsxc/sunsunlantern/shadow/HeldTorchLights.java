@@ -104,7 +104,7 @@ final class HeldTorchLights {
         y = Math.floor(y * 4) / 4 + 0.125;
         z = Math.floor(z * 4) / 4 + 0.125;
         if (prior != null && priorFlags == flags && prior.x() == x && prior.y() == y && prior.z() == z) return prior;
-        float power = 2.2f * (flags & 15) / 15.0f;
+        float power = VoxelTransport.LAMP_POWER * (flags & 15) / 15.0f;
         int palette = flags >> 4;
         return new HeldLight(x, y, z, power * VoxelTransport.emitterTint(palette, 0),
             power * VoxelTransport.emitterTint(palette, 1), power * VoxelTransport.emitterTint(palette, 2), 12);

@@ -875,7 +875,7 @@ final class CoarseScene {
         private void add(List<Emitter> emitters, Source source) {
             double x = source.x() + source.offsetX() / 256.0, y = source.y() + source.offsetY() / 256.0;
             double z = source.z() + source.offsetZ() / 256.0;
-            float power = 2.2f * source.emission() / 15.0f;
+            float power = VoxelTransport.LAMP_POWER * source.emission() / 15.0f;
             float red = power * VoxelTransport.emitterTint(source.palette(), 0);
             float green = power * VoxelTransport.emitterTint(source.palette(), 1), blue = power * VoxelTransport.emitterTint(source.palette(), 2);
             if (owner.level > 0) {
@@ -886,13 +886,22 @@ final class CoarseScene {
                 emitters.add(new Emitter(x, y, z, red, green, blue, source.x(), source.y(), source.z()));
                 return;
             }
+            int open = openSides(source.x(), source.y(), source.z());
             for (int face = 0; face < 6; face++) {
                 int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
                 if (VoxelTransport.open(cell(source.x() + dx, source.y() + dy, source.z() + dz))) {
-                    emitters.add(new Emitter(x + dx * .51, y + dy * .51, z + dz * .51, red / 6, green / 6, blue / 6,
+                    emitters.add(new Emitter(x + dx * .51, y + dy * .51, z + dz * .51, red / open, green / open, blue / open,
                         source.x(), source.y(), source.z()));
                 }
             }
+        }
+        /** How many sides of a cell are open: a glowing block shares its light among them. */
+        private int openSides(int x, int y, int z) {
+            int open = 0;
+            for (int face = 0; face < 6; face++) {
+                if (VoxelTransport.open(cell(x + VoxelTransport.DX[face], y + VoxelTransport.DY[face], z + VoxelTransport.DZ[face]))) open++;
+            }
+            return open;
         }
         /**
          * A light in merged cells. Its cell is solid when any block in it is, the wall a torch hangs on
@@ -908,13 +917,13 @@ final class CoarseScene {
                 emitters.add(new Emitter(x, y, z, red, green, blue, cx, cy, cz));
                 return;
             }
-            int nearest = -1;
+            int nearest = -1, open = source.surface() ? openSides(cx, cy, cz) : 0;
             double distance = Double.MAX_VALUE;
             for (int face = 0; face < 6; face++) {
                 int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
                 if (!VoxelTransport.open(cell(cx + dx, cy + dy, cz + dz))) continue;
                 if (source.surface()) {
-                    emitters.add(past(face, x, y, z, cx, cy, cz, red / 6, green / 6, blue / 6));
+                    emitters.add(past(face, x, y, z, cx, cy, cz, red / open, green / open, blue / open));
                     continue;
                 }
                 double away = dx != 0 ? (dx > 0 ? cx + 1 - x : x - cx) : dy != 0 ? (dy > 0 ? cy + 1 - y : y - cy)

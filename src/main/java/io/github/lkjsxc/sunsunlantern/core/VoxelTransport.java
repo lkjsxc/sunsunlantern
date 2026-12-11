@@ -281,6 +281,9 @@ public final class VoxelTransport {
 
     private VoxelTransport() {}
 
+    /** The light a full-strength lamp gives, on the scale where the noon Sun's beam is 2.45. */
+    public static final float LAMP_POWER = Float.parseFloat(System.getProperty("sunsunlantern.lampPower", "8.8"));
+
     public static float emitterTint(int palette, int channel) {
         return EMITTER_TINT[palette][channel];
     }

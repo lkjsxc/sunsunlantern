@@ -244,7 +244,7 @@ final class GiScene implements VoxelTransport.Scene {
         double px = s.x() + s.offsetX() / 256.0;
         double py = s.y() + s.offsetY() / 256.0;
         double pz = s.z() + s.offsetZ() / 256.0;
-        float power = 2.2f * s.emission() / 15.0f;
+        float power = VoxelTransport.LAMP_POWER * s.emission() / 15.0f;
         float red = power * VoxelTransport.emitterTint(s.palette(), 0);
         float green = power * VoxelTransport.emitterTint(s.palette(), 1);
         float blue = power * VoxelTransport.emitterTint(s.palette(), 2);
@@ -252,10 +252,16 @@ final class GiScene implements VoxelTransport.Scene {
             lights.add(new Emitter(px, py, pz, red, green, blue));
             return;
         }
+        // A glowing block gives the light of a torch of its strength, shared by its open faces.
+        int open = 0;
+        for (int face = 0; face < 6; face++) {
+            if (VoxelTransport.open(cell(s.x() + VoxelTransport.DX[face], s.y() + VoxelTransport.DY[face],
+                s.z() + VoxelTransport.DZ[face]))) open++;
+        }
         for (int face = 0; face < 6; face++) {
             int dx = VoxelTransport.DX[face], dy = VoxelTransport.DY[face], dz = VoxelTransport.DZ[face];
             if (VoxelTransport.open(cell(s.x() + dx, s.y() + dy, s.z() + dz))) {
-                lights.add(new Emitter(px + dx * 0.51, py + dy * 0.51, pz + dz * 0.51, red / 6, green / 6, blue / 6));
+                lights.add(new Emitter(px + dx * 0.51, py + dy * 0.51, pz + dz * 0.51, red / open, green / open, blue / open));
             }
         }
     }
