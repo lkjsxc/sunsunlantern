@@ -1065,17 +1065,26 @@ final class CoarseTiles {
         return false;
     }
 
-    /** Starts the tile whose edit has waited longest and may lead. One that cannot start yet
-     * goes back to the walk outward. */
+    /** Starts the tile whose edit has waited longest and may lead. One whose capture is not
+     * read yet goes back to the walk outward. */
     private boolean startEdited(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading,
                                 long now) {
         if (edited.isEmpty()) return false;
         for (int pass = 0; pass < 2; pass++) {
             boolean near = pass == 0;
             if (editNs >= (near ? NEAR_LEAD : 1) * EDIT_LEAD_NS) continue;
+            boolean again = !near && solvingAgain();
             for (var keys = edited.iterator(); keys.hasNext(); ) {
                 Key key = keys.next();
                 if (leads(key) != near) continue;
+                // An edit whose tile is being solved or uploaded from blocks read before it, or that waits for
+                // the one worker that solves shown tiles again, keeps its turn. Given back to the walk, a lamp-lit
+                // hall built 270 blocks from the camera showed the table from before its lamps for 30 s at a
+                // render distance of 32 chunks, while 131 tiles that showed nothing were solved, and was dark
+                // for the first second and a half after the camera went in.
+                Tile held = tiles.get(key);
+                if (held != null && (runningFor(key) != null || uploading != null && uploading.tile == held
+                    || again && (held.row >= 0 || held.stagedRow >= 0))) continue;
                 keys.remove();
                 Step step = consider(key, capture, captured, shown, leading, now, false);
                 if (step == Step.WAITING) retry = 0;
