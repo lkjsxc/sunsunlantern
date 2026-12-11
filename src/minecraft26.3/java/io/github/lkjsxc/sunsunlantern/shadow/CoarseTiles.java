@@ -271,15 +271,16 @@ final class CoarseTiles {
 
     static final class Tile {
         final Key key;
-        // The plan, capture and Sun of the solve whose result this tile shows.
+        // The plan and Sun of the solve whose result this tile shows, and the columns of its capture that the
+        // solve's rays read.
         Plan solved;
-        CoarseScene.Snapshot scene;
+        CoarseScene.Witness scene;
+        // The token of the capture last found to hold the blocks of this tile's solve unchanged.
+        Object unchanged;
         long generation, checkedGeneration;
         // The Sun of that solve, and whether the last need() found nothing but the Sun changed.
         Sun sun;
         boolean sunOnly;
-        // The capture last found to hold the blocks of this tile's solve unchanged.
-        CoarseScene.Snapshot unchanged;
         // The most light from the beam or the sky any face of that solve holds (CoarseAtlas.celestialPeak).
         float celestial = Float.POSITIVE_INFINITY;
         // Needs nothing for checkedGeneration, and no section its rays read has changed since that was found.
@@ -312,12 +313,12 @@ final class CoarseTiles {
             Box link = solved.link, sun = solved.sun;
             // The capture is the same object until a section changes: with nothing changed since the last step of
             // the Sun, the walk past 240 tiles reads no section at all. Reading them took it 0.3 s of frames.
-            boolean sameBlocks = captured == unchanged;
+            boolean sameBlocks = captured.token() == unchanged;
             if (!sameBlocks) {
                 if (!captured.unchangedSince(scene, link.minX, link.minY, link.minZ, link.maxX, link.maxY, link.maxZ))
                     return Need.FRESH;
                 sameBlocks = captured.unchangedSince(scene, sun.minX, sun.minY, sun.minZ, sun.maxX, sun.maxY, sun.maxZ);
-                if (sameBlocks) unchanged = captured;
+                if (sameBlocks) unchanged = captured.token();
             }
             if (generation == sunGeneration && sameBlocks) return Need.NONE;
             sunOnly = sameBlocks;
@@ -654,8 +655,10 @@ final class CoarseTiles {
         // A tile that leaves the Sun's steps out has no use for its ray links: at a render distance of 16 chunks
         // the caves' links filled the memory and eight sunlit tiles a step were solved whole for want of theirs.
         if (tile.celestial <= SUNLESS && !leads(tile.key)) { tile.field = null; tile.fieldBytes = 0; }
-        tile.solved = job.plan; tile.scene = job.scene; tile.generation = job.generation; tile.sun = job.sun;
-        tile.unchanged = null;
+        tile.solved = job.plan; tile.generation = job.generation; tile.sun = job.sun;
+        // Plan.sun, the widest box the solve read.
+        Box read = job.plan.sun;
+        tile.scene = job.scene.witness(read.minX, read.minZ, read.maxX, read.maxZ); tile.unchanged = null;
         tile.checked = false;
     }
 
@@ -756,7 +759,7 @@ final class CoarseTiles {
             Tile far = tiles.get(key);
             if (far == null || far.row < 0) continue;
             release(far);
-            far.solved = null; far.field = null; far.fieldBytes = 0;
+            far.solved = null; far.scene = null; far.field = null; far.fieldBytes = 0;
             if (TIMING) LanternClient.LOGGER.info("GI tile rows short: {} gave up its table for {}", far.key, target.key);
             row = store.directory.allocate(rows);
         }
@@ -1142,7 +1145,7 @@ final class CoarseTiles {
         Box core = plan.core;
         if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) {
             release(tile);
-            tile.solved = null; tile.field = null; tile.fieldBytes = 0;
+            tile.solved = null; tile.scene = null; tile.field = null; tile.fieldBytes = 0;
             tile.checked = true; tile.checkedGeneration = generation;
             return Step.SETTLED;
         }

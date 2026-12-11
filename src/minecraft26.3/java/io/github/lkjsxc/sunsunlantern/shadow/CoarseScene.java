@@ -696,7 +696,31 @@ final class CoarseScene {
         }
     }
 
+    /**
+     * The columns of a capture that a tile's rays read, kept to find later whether a newer capture changed
+     * them. A tile that kept the capture itself kept every section of it: in a flight at a render distance
+     * of 32 chunks the tiles held 87 MB of sections that the newest capture had left behind.
+     */
+    static final class Witness {
+        private final int x, y, z, width, height, depth;
+        private final Column[] columns;
+        private Witness(int x, int y, int z, int width, int height, int depth, Column[] columns) {
+            this.x = x; this.y = y; this.z = z; this.width = width; this.height = height; this.depth = depth;
+            this.columns = columns;
+        }
+        private Column column(int sx, int sz) {
+            int cx = sx - x, cz = sz - z;
+            return cx < 0 || cz < 0 || cx >= width || cz >= depth ? null : columns[cx + width * cz];
+        }
+        private Image section(int sx, int sy, int sz) {
+            var column = column(sx, sz);
+            int cy = sy - y;
+            return column == null || cy < 0 || cy >= height ? null : column.images[cy];
+        }
+    }
+
     static final class Snapshot implements CoarseField.RegionalScene {
+        private final Object token = new Object();
         private final CoarseScene owner;
         private final long generation;
         private final Bounds sectionBounds;
@@ -784,19 +808,44 @@ final class CoarseScene {
             return x < 0 || y < 0 || z < 0 || x >= b.width || y >= b.height || z >= b.depth
                 ? null : columns[x + b.width * z].images[y];
         }
-        /** Whether a solve from {@code other} still holds here: every section of the
-         * range that this capture has is the one it read. A section this capture
-         * no longer addresses has left the domain and changes nothing. */
+        private Column column(int sx, int sz) {
+            var b = sectionBounds;
+            int x = sx - b.x, z = sz - b.z;
+            return x < 0 || z < 0 || x >= b.width || z >= b.depth ? null : columns[x + b.width * z];
+        }
+        /** This capture and no other; it holds nothing. */
+        Object token() { return token; }
+        /** What {@link #unchangedSince} needs of this capture for a range of columns, and no more of it. */
+        Witness witness(int minX, int minZ, int maxX, int maxZ) {
+            var b = sectionBounds;
+            int x = Math.max(minX, b.x), z = Math.max(minZ, b.z);
+            int width = Math.max(0, Math.min(maxX, b.x + b.width - 1) - x + 1);
+            int depth = Math.max(0, Math.min(maxZ, b.z + b.depth - 1) - z + 1);
+            var kept = new Column[width * depth];
+            for (int i = 0; i < kept.length; i++) kept[i] = column(x + i % width, z + i / width);
+            return new Witness(x, b.y, z, width, b.height, depth, kept);
+        }
+        /** As for the columns of {@code other} that the range reads. */
         boolean unchangedSince(Snapshot other, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
             if (other == this) return true;
+            return other != null && unchangedSince(other.witness(minX, minZ, maxX, maxZ), minX, minY, minZ, maxX, maxY, maxZ);
+        }
+        /** Whether a solve from the capture of {@code other} still holds here: every
+         * section of the range that this capture has is the one it read. A section
+         * this capture no longer addresses has left the domain and changes nothing. */
+        boolean unchangedSince(Witness other, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
             if (other == null) return false;
-            for (int sz = minZ; sz <= maxZ; sz++) for (int sx = minX; sx <= maxX; sx++)
+            for (int sz = minZ; sz <= maxZ; sz++) for (int sx = minX; sx <= maxX; sx++) {
+                // A column is the same object until one of its sections changes, also when the domain slides.
+                var column = column(sx, sz);
+                if (column == null || column == other.column(sx, sz)) continue;
                 for (int sy = minY; sy <= maxY; sy++) {
                     var a = section(sx, sy, sz);
                     if (a == null) continue;
                     var b = other.section(sx, sy, sz);
                     if (a != b && (b == null || a.data != b.data || a.receivers != b.receivers)) return false;
                 }
+            }
             return true;
         }
         boolean hasReceivers(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {

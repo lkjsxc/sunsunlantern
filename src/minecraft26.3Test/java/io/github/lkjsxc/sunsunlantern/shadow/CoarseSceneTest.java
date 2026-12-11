@@ -107,7 +107,9 @@ class CoarseSceneTest {
 
         var tile = new CoarseTiles.Tile(key);
         assertEquals(CoarseTiles.Need.FRESH, tile.need(plan, capture, 1));
-        tile.solved = plan; tile.scene = capture; tile.generation = 1; tile.field = first.field();
+        tile.solved = plan; tile.generation = 1;
+        tile.scene = capture.witness(plan.sun().minX(), plan.sun().minZ(), plan.sun().maxX(), plan.sun().maxZ());
+        tile.field = first.field();
         assertEquals(CoarseTiles.Need.NONE, tile.need(plan, capture, 1));
         // An unchanged neighbourhood keeps its ray links for the next Sun.
         assertEquals(CoarseTiles.Need.RELIGHT, tile.need(plan, capture, 2));
