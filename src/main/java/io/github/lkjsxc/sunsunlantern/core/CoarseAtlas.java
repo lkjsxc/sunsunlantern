@@ -104,8 +104,11 @@ public final class CoarseAtlas {
         private boolean grouped;
         private int shift;
         private Iterator<Face> iterator;
-        private final HashMap<Long, Integer> cubes = new HashMap<>();
-        private Iterator<java.util.Map.Entry<Long, Integer>> markers;
+        // The cubes in reach of a face and their layers' bits (zero: no cube), in an open table of their own:
+        // a boxed map here was megabytes a second for the collector.
+        private long[] cubes = new long[64];
+        private int[] cubeLayers = new int[64];
+        private int cubeCount, marker;
         private CoarseAtlas result;
         public Builder(List<Face> entries) { this(entries.size(), entries::iterator); }
         private Builder(int faces, Supplier<Iterator<Face>> source) {
@@ -241,7 +244,7 @@ public final class CoarseAtlas {
             this.capacity = capacity; row = maximum = 0; celestialPeak = basePeak;
             keys = new int[capacity / WIDTH][]; light = new short[capacity / WIDTH][];
             iterator = source.get();
-            cubes.clear(); markers = null;
+            java.util.Arrays.fill(cubeLayers, 0); cubeCount = marker = 0;
         }
         public void advance(long budgetNs) { advance(budgetNs, System::nanoTime); }
         void advance(long budgetNs, LongSupplier clock) {
@@ -256,17 +259,16 @@ public final class CoarseAtlas {
                     int slot = free(face.x, face.y, face.z, face.normal, face.group & GROUP);
                     if (slot < 0) reset(Math.multiplyExact(capacity, 2));
                     else { encode(slot, face); reach(face); }
-                } else if (markers == null) {
-                    markers = cubes.entrySet().iterator();
-                } else if (markers.hasNext()) {
-                    var marker = markers.next();
-                    long cube = marker.getKey();
+                } else if (marker < cubes.length) {
+                    int layers = cubeLayers[marker];
+                    long cube = cubes[marker++];
+                    if (layers == 0) continue;
                     int x = (int) (cube >> 38), z = (int) (cube << 26 >> 38), y = (int) (cube << 52 >> 52);
                     int slot = free(x, y, z, MARKER, 0);
                     if (slot < 0) reset(Math.multiplyExact(capacity, 2));
                     else {
                         int[] key = keys[slot / WIDTH]; int at = slot % WIDTH * 4;
-                        key[at] = x; key[at + 1] = y; key[at + 2] = z; key[at + 3] = MARKER + 1 | marker.getValue() << LAYER_SHIFT;
+                        key[at] = x; key[at + 1] = y; key[at + 2] = z; key[at + 3] = MARKER + 1 | layers << LAYER_SHIFT;
                     }
                 } else result = new CoarseAtlas(this);
                 if (clock.getAsLong() - start >= budgetNs) return;
@@ -290,11 +292,27 @@ public final class CoarseAtlas {
         private void reach(Face face) {
             int cells = (face.group & GROUP) != 0 ? shift : 0, last = (1 << cells) - 1;
             int x = face.x << cells, y = face.y << cells, z = face.z << cells;
-            for (int layer = y - 1; layer <= y + last + 5; layer++)
+            int side = 1 << CUBE_SHIFT, low = y - 1, high = y + last + 5;
+            for (int cy = low >> CUBE_SHIFT; cy <= high >> CUBE_SHIFT; cy++) {
+                // The layers of this cube between the lowest and the highest in reach.
+                int from = Math.max(low - cy * side, 0), to = Math.min(high - cy * side, side - 1);
+                int layers = (1 << to + 1) - (1 << from);
                 for (int cz = z - 1 >> CUBE_SHIFT; cz <= z + last + 1 >> CUBE_SHIFT; cz++)
                     for (int cx = x - 1 >> CUBE_SHIFT; cx <= x + last + 1 >> CUBE_SHIFT; cx++)
-                        cubes.merge((long) cx << 38 | (cz & 0x3ffffffL) << 12 | layer >> CUBE_SHIFT & 0xfffL,
-                            1 << (layer & (1 << CUBE_SHIFT) - 1), (a, b) -> a | b);
+                        mark((long) cx << 38 | (cz & 0x3ffffffL) << 12 | cy & 0xfffL, layers);
+            }
+        }
+        private void mark(long cube, int layers) {
+            if (2 * (cubeCount + 1) > cubes.length) {
+                long[] oldCubes = cubes; int[] oldLayers = cubeLayers;
+                cubes = new long[2 * oldCubes.length]; cubeLayers = new int[2 * oldCubes.length]; cubeCount = 0;
+                for (int i = 0; i < oldCubes.length; i++) if (oldLayers[i] != 0) mark(oldCubes[i], oldLayers[i]);
+            }
+            long mixed = cube * 0x9E3779B97F4A7C15L;
+            int at = (int) (mixed >>> 40) & cubes.length - 1;
+            while (cubeLayers[at] != 0 && cubes[at] != cube) at = at + 1 & cubes.length - 1;
+            if (cubeLayers[at] == 0) { cubes[at] = cube; cubeCount++; }
+            cubeLayers[at] |= layers;
         }
         private int key(int slot, int channel) { return keys[slot / WIDTH][slot % WIDTH * 4 + channel]; }
         private void encode(int slot, Face face) {

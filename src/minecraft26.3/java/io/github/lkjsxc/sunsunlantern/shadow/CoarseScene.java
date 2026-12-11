@@ -851,18 +851,25 @@ final class CoarseScene {
             var image = section(x >> 4, y >> 4, z >> 4);
             if (image == null) return 0;
             int level = owner.level;
+            // By index: this is asked for every face, and an iterator each time was garbage for the collector.
+            var sources = image.data.sources();
+            int count = sources.size();
             if (level == 0) {
-                for (var source : image.data.sources())
+                for (int i = 0; i < count; i++) {
+                    var source = sources.get(i);
                     if (source.x() == x && source.y() == y && source.z() == z) return source.emission() | source.palette() << 4;
+                }
                 return 0;
             }
             // A merged cell is drawn as its most common block: it glows when half its blocks or more do.
             int glowing = 0, emission = 0;
-            for (var source : image.data.sources())
+            for (int i = 0; i < count; i++) {
+                var source = sources.get(i);
                 if (source.surface() && source.x() == x && source.y() == y && source.z() == z) {
                     glowing++;
                     emission = source.emission() | source.palette() << 4;
                 }
+            }
             return 2 * glowing >= 1 << 3 * level ? emission : 0;
         }
         @Override public List<Emitter> emitters(int x, int y, int z) {

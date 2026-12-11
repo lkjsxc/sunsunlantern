@@ -455,6 +455,16 @@ final class CoarseTiles {
     private final Map<Key, Tile> tiles = new HashMap<>();
     private List<Key> order = List.of();
     private Box orderReceivers;
+    // Each tile's plan for these receivers. Every frame asks for the plan of every tile in turn, and making
+    // one anew each time was seven boxes a tile: tens of megabytes a second for the collector.
+    private final HashMap<Key, Plan> plans = new HashMap<>();
+    private Box plansFor;
+    private Plan plan(Key key) {
+        if (plansFor != orderReceivers) { plans.clear(); plansFor = orderReceivers; }
+        Plan plan = plans.get(key);
+        if (plan == null && !plans.containsKey(key)) plans.put(key, plan = Plan.of(key, orderReceivers));
+        return plan;
+    }
     private CoarseScene.Hole orderHole;
     // The walk outward goes on from the tile it last started and comes back to the camera
     // at the end, so a tile that keeps changing has one turn a lap and the far ones theirs.
@@ -561,7 +571,7 @@ final class CoarseTiles {
     private void logCoverage(CoarseScene.Snapshot captured, long now) {
         int wanted = 0, shown = 0;
         for (Key key : order) {
-            Plan plan = Plan.of(key, orderReceivers);
+            Plan plan = plan(key);
             if (plan == null) continue;
             Box core = plan.core;
             if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) continue;
@@ -873,7 +883,7 @@ final class CoarseTiles {
         if (!ready() || orderReceivers == null || !orderReceivers.equals(Box.receivers(captured))) return false;
         for (Key key : order) {
             if (!leads(key)) continue;
-            Plan plan = Plan.of(key, orderReceivers);
+            Plan plan = plan(key);
             Box core = plan.core, sun = plan.sun;
             if (!captured.hasReceivers(core.minX, core.minY, core.minZ, core.maxX, core.maxY, core.maxZ)) continue;
             Tile tile = tiles.get(key);
@@ -1110,7 +1120,7 @@ final class CoarseTiles {
      * @param firstOnly leave a tile away from the camera that already shows a table for the lap's second time out */
     private Step consider(Key key, CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading,
                           long now, boolean firstOnly) {
-        Plan plan = Plan.of(key, orderReceivers);
+        Plan plan = plan(key);
         if (plan == null) return Step.CHECKED;
         Tile tile = tiles.computeIfAbsent(key, Tile::new);
         // Every tile is solved for the coming Sun as soon as it is proposed: a proposal is pinned until the near

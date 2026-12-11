@@ -65,6 +65,12 @@ public final class CoarseField {
         };
     }
 
+    /** The even anchors of {@link #key} one by one: the solver asks for them for every face, and a record
+     * for each was tens of megabytes a second for the collector. */
+    private static int anchorX(int x, int normal) { return normal / 2 == 2 ? x : x & ~1; }
+    private static int anchorY(int y, int normal) { return normal / 2 == 0 ? y : y & ~1; }
+    private static int anchorZ(int z, int normal) { return normal / 2 == 1 ? z : z & ~1; }
+
     /** U is X on Y/Z faces and Y on X faces; V is Z except on Z faces. */
     public static int lane(int x, int y, int z, int normal) {
         checkNormal(normal);
@@ -443,8 +449,8 @@ public final class CoarseField {
         int first = groupCursor++;
         if (memberGroup[first] >= 0) return;
         int normal = memberNormal(first);
-        Key key = key(memberX(first), memberY(first), memberZ(first), normal);
-        for (int lane = 0; lane < 4; lane++) lanes[lane] = patchMember(key.x, key.y, key.z, normal, lane);
+        int keyX = anchorX(memberX(first), normal), keyY = anchorY(memberY(first), normal), keyZ = anchorZ(memberZ(first), normal);
+        for (int lane = 0; lane < 4; lane++) lanes[lane] = patchMember(keyX, keyY, keyZ, normal, lane);
         for (int open = 0; open <= 1; open++) {
             int remaining = 0;
             for (int lane = 0; lane < 4; lane++) {
@@ -521,8 +527,8 @@ public final class CoarseField {
         int member = groupRepresentative[group];
         int normal = memberNormal(member);
         if (!representative) {
-            Key key = key(memberX(member), memberY(member), memberZ(member), normal);
-            member = patchMember(key.x, key.y, key.z, normal, Integer.numberOfTrailingZeros(remainingSkyLanes));
+            int keyX = anchorX(memberX(member), normal), keyY = anchorY(memberY(member), normal), keyZ = anchorZ(memberZ(member), normal);
+            member = patchMember(keyX, keyY, keyZ, normal, Integer.numberOfTrailingZeros(remainingSkyLanes));
         }
         if (linkSample == 0 && !refiningSky) {
             linkDirections = representative ? directions(group) : directionsFor(member);
@@ -563,9 +569,9 @@ public final class CoarseField {
             // Mixed rays at the capture boundary alone do not establish one.
             if (normal == 1 && refiningSky && skyBlockedByGeometry) remainingSkyLanes = otherLanes;
             else if (otherLanes != 0) {
-                Key key = key(memberX(member), memberY(member), memberZ(member), normal);
+                int keyX = anchorX(memberX(member), normal), keyY = anchorY(memberY(member), normal), keyZ = anchorZ(memberZ(member), normal);
                 for (int others = otherLanes; others != 0; others &= others - 1) {
-                    int neighbor = patchMember(key.x, key.y, key.z, normal, Integer.numberOfTrailingZeros(others));
+                    int neighbor = patchMember(keyX, keyY, keyZ, normal, Integer.numberOfTrailingZeros(others));
                     skyVisibility[neighbor] = skyVisibility[member];
                     skyClass[neighbor] = skyClass[member];
                 }
@@ -867,11 +873,11 @@ public final class CoarseField {
             int at = snapshotCursor * width;
             int group = snapshotCursor++, mask = groupMask[group];
             int representative = groupRepresentative[group], normal = memberNormal(representative);
-            Key key = key(memberX(representative), memberY(representative), memberZ(representative), normal);
+            int keyX = anchorX(memberX(representative), normal), keyY = anchorY(memberY(representative), normal), keyZ = anchorZ(memberZ(representative), normal);
             List<Member> values = new ArrayList<>(Integer.bitCount(mask));
             for (int lane = 0; lane < 4; lane++) {
                 if ((mask & (1 << lane)) == 0) continue;
-                int member = patchMember(key.x, key.y, key.z, normal, lane);
+                int member = patchMember(keyX, keyY, keyZ, normal, lane);
                 values.add(new Member(memberX(member), memberY(member), memberZ(member), normal, lane,
                     spectrum(primary, 9 * member), spectrum(primary, 9 * member + 3), spectrum(primary, 9 * member + 6),
                     skyVisibility[member], skyClass[member],
@@ -880,7 +886,7 @@ public final class CoarseField {
             Spectrum first = spectrum(smooth, at), higher = higher(smooth, at);
             Spectrum celestialFirst = hasEmitterLight ? spectrum(smooth, at + 6) : first;
             Spectrum celestialHigher = hasEmitterLight ? higher(smooth, at + 6) : higher;
-            snapshotSamples.add(new Sample(key.x, key.y, key.z, key.normal, mask,
+            snapshotSamples.add(new Sample(keyX, keyY, keyZ, normal, mask,
                 memberX(representative), memberY(representative), memberZ(representative),
                 spectrum(primary, 9 * representative),
                 skyVisibility[representative], skyClass[representative], flag(representative, SUNLIT),
@@ -897,7 +903,7 @@ public final class CoarseField {
     /** Finds the groups that lie edge to edge with this one on its plane. Geometry and sky classes outlive a restart. */
     private void touch(int group) {
         int representative = groupRepresentative[group], normal = memberNormal(representative);
-        Key key = key(memberX(representative), memberY(representative), memberZ(representative), normal);
+        int keyX = anchorX(memberX(representative), normal), keyY = anchorY(memberY(representative), normal), keyZ = anchorZ(memberZ(representative), normal);
         int axis = normal / 2, mask = groupMask[group];
         for (int side = 0; side < 4; side++) {
             beside[4 * group + side] = -1;
@@ -913,7 +919,7 @@ public final class CoarseField {
                 int mine = alongV ? across | near << 1 : near | across << 1;
                 int theirs = alongV ? across | far << 1 : far | across << 1;
                 if ((mask & (1 << mine)) == 0) continue;
-                int member = patchMember(key.x + dx, key.y + dy, key.z + dz, normal, theirs);
+                int member = patchMember(keyX + dx, keyY + dy, keyZ + dz, normal, theirs);
                 if (member < 0) continue;
                 beside[4 * group + side] = memberGroup[member];
             }

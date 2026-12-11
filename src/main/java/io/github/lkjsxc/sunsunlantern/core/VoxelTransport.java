@@ -74,7 +74,8 @@ public final class VoxelTransport {
     static boolean hitsShape(int material, int cx, int cy, int cz, double ox, double oy, double oz,
                              double dx, double dy, double dz, double from, double to, double rod) {
         float[] boxes = SHAPES[(material & ~CAST_ONLY) - SHAPE_BASE];
-        double[] o = {ox - cx, oy - cy, oz - cz}, d = {dx, dy, dz};
+        // No arrays here: this runs for every ray that enters a shaped cell.
+        ox -= cx; oy -= cy; oz -= cz;
         for (int b = 0; b < boxes.length; b += 6) {
             double near = from, far = to;
             boolean inside = from <= 0;
@@ -86,13 +87,14 @@ public final class VoxelTransport {
             }
             for (int a = 0; a < 3 && near <= far; a++) {
                 double lo = boxes[b + a], hi = boxes[b + 3 + a];
-                if (o[a] < lo || o[a] > hi) inside = false;
+                double oa = a == 0 ? ox : a == 1 ? oy : oz, da = a == 0 ? dx : a == 1 ? dy : dz;
+                if (oa < lo || oa > hi) inside = false;
                 if (widen && hi - lo < rod) {
                     double middle = Math.clamp((lo + hi) / 2, rod / 2, 1 - rod / 2);
                     lo = middle - rod / 2; hi = middle + rod / 2;
                 }
-                if (d[a] == 0) { if (o[a] < lo || o[a] > hi) near = Double.POSITIVE_INFINITY; continue; }
-                double t0 = (lo - o[a]) / d[a], t1 = (hi - o[a]) / d[a];
+                if (da == 0) { if (oa < lo || oa > hi) near = Double.POSITIVE_INFINITY; continue; }
+                double t0 = (lo - oa) / da, t1 = (hi - oa) / da;
                 near = Math.max(near, Math.min(t0, t1)); far = Math.min(far, Math.max(t0, t1));
             }
             if (near <= far && !inside) return true;
