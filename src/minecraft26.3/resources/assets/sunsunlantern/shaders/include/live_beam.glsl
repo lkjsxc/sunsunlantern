@@ -205,9 +205,12 @@ float lanternLiveVisibility(vec3 start, vec3 sun, vec3 surface, vec3 axis) {
     float phase = lanternLivePhase(surface, axis);
     vec3 rimX = cos(phase) * across + sin(phase) * up;
     vec3 rimY = cross(rimX, sun);
-    vec2 occlusion = lanternLiveTrace(start, normalize(sun + 0.025 * rimX));
-    occlusion += lanternLiveTrace(start, normalize(sun + 0.025 * (-0.5 * rimX + 0.866 * rimY)));
-    occlusion += lanternLiveTrace(start, normalize(sun + 0.025 * (-0.5 * rimX - 0.866 * rimY)));
+    // One call in a loop: three calls written out drew bright lines along block seams on a software renderer.
+    vec2 occlusion = vec2(0.0);
+    for (int ray = 0; ray < 3; ray++) {
+        float turn = 2.0944 * float(ray);
+        occlusion += lanternLiveTrace(start, normalize(sun + 0.025 * (cos(turn) * rimX + sin(turn) * rimY)));
+    }
     occlusion /= 3.0;
     float transmission = occlusion.y > 0.0 ? lanternLiveCanopy(start, sun) : 0.0;
     return max(0.0, 1.0 - occlusion.x - occlusion.y * (1.0 - transmission));
