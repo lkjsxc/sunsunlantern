@@ -92,6 +92,21 @@ class CoarseSceneTest {
         job.submit(Runnable::run, null, SUN, Quality.FAST);
         var first = job.result.join();
         assertFalse(first.relit());
+        // A solve around the camera is taken by the worker that has another tile's, and before it.
+        var tasks = new java.util.ArrayList<Runnable>();
+        var behind = new CoarseTiles.Job(key, plan, capture, 1);
+        var ahead = new CoarseTiles.Job(key, plan, capture, 1);
+        ahead.near = true;
+        behind.submit(tasks::add, null, SUN, Quality.FAST);
+        ahead.submit(tasks::add, null, SUN, Quality.FAST);
+        assertFalse(ahead.result.isDone());
+        var before = new boolean[1];
+        ahead.result.thenRun(() -> before[0] = !behind.result.isDone());
+        tasks.get(0).run();
+        assertTrue(before[0] && ahead.result.isDone() && behind.result.isDone());
+        tasks.get(1).run();
+        assertEquals(first.atlas().faces(), ahead.result.join().atlas().faces());
+        assertEquals(first.atlas().faces(), behind.result.join().atlas().faces());
         int near = first.atlas().slot(131, 0, 5, 1);
         assertTrue(near >= 0);
         var whole = solve(capture, SUN);

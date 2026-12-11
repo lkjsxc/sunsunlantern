@@ -128,6 +128,15 @@ final class CoarseTiles {
         return thread;
     });
 
+    /**
+     * Solves of block-detail tiles around the camera that no worker has taken yet. A worker takes them before
+     * anything else and between two slices of another tile's solve, which then goes on where it stood. After a
+     * teleport into a cave the four workers were busy with far tiles for 0.4 to 1.0 s before the first tile
+     * around the camera began, and the far tiles of both levels took every second turn after that: the last of
+     * 17 tiles reached block detail after 5.3 s.
+     */
+    private static final java.util.concurrent.ConcurrentLinkedQueue<Runnable> NEAR = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
     /** An inclusive range of sections. */
     record Box(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         static Box receivers(CoarseScene.Snapshot scene) {
@@ -201,6 +210,10 @@ final class CoarseTiles {
         boolean far;
         // When the worker took it, or zero.
         volatile long started;
+        // A tile around the camera: its solve is taken ahead of every other, see NEAR.
+        boolean near;
+        // The time this solve stood aside for those.
+        private long lent;
 
         Job(Key key, Plan plan, CoarseScene.Snapshot scene, long generation) {
             this.key = key; this.plan = plan; this.scene = scene; this.generation = generation;
@@ -208,55 +221,74 @@ final class CoarseTiles {
 
         /** A prior field is passed only when nothing its links read has changed. */
         void submit(Executor executor, CoarseField prior, Sun sun, Quality quality) {
-            executor.execute(() -> {
-                if (result.isCancelled()) return;
-                try {
-                    long start = System.nanoTime();
-                    started = start;
-                    Box solve = plan.solve;
-                    // Held lights stay with the near field: their reach ends inside it, and a
-                    // moving hand would restart every nearby tile on each frame.
-                    var prepared = scene.prepare(solve.minX, solve.minY, solve.minZ, solve.maxX, solve.maxY, solve.maxZ);
-                    CoarseField field = prior;
-                    if (field == null) field = new CoarseField(prepared, plan.solve.blocks(), sun, quality, scene.level());
-                    field.edgeDetail(detail);
-                    if (prior != null) field.restart(prepared, sun);
-                    while (!field.complete()) {
-                        if (result.isCancelled()) return;
-                        field.advance(SLICE_NS);
-                    }
-                    long[] phaseNs = field.phaseNs();
-                    while (!field.prepareSnapshot(SLICE_NS)) if (result.isCancelled()) return;
-                    // Away from the camera the lower detail is made first: it tells whether the beam or the sky
-                    // reaches the tile, and where neither does it is the table shown. Around the camera the
-                    // table at block detail is shown and the other kept for when the camera has left.
-                    CoarseAtlas atlas = null, lower = null;
-                    var only = plan.core.blocks();
-                    if (coarse > 0 && far) {
+            Runnable solve = () -> solve(prior, sun, quality);
+            if (near) {
+                NEAR.add(solve);
+                executor.execute(Job::takeNear);
+            } else executor.execute(() -> { takeNear(); solve.run(); });
+        }
+
+        /** Solves the waiting tiles around the camera on this thread. @return the time it took */
+        private static long takeNear() {
+            long start = 0;
+            for (Runnable solve; (solve = NEAR.poll()) != null; solve.run()) if (start == 0) start = System.nanoTime();
+            return start == 0 ? 0 : System.nanoTime() - start;
+        }
+
+        /** @return whether the solve was stopped. Between two slices a tile away from the camera stands aside. */
+        private boolean stopped() {
+            if (!near) lent += takeNear();
+            return result.isCancelled();
+        }
+
+        private void solve(CoarseField prior, Sun sun, Quality quality) {
+            if (result.isCancelled()) return;
+            try {
+                long start = System.nanoTime();
+                started = start;
+                Box solve = plan.solve;
+                // Held lights stay with the near field: their reach ends inside it, and a
+                // moving hand would restart every nearby tile on each frame.
+                var prepared = scene.prepare(solve.minX, solve.minY, solve.minZ, solve.maxX, solve.maxY, solve.maxZ);
+                CoarseField field = prior;
+                if (field == null) field = new CoarseField(prepared, plan.solve.blocks(), sun, quality, scene.level());
+                field.edgeDetail(detail);
+                if (prior != null) field.restart(prepared, sun);
+                while (!field.complete()) {
+                    if (stopped()) return;
+                    field.advance(SLICE_NS);
+                }
+                long[] phaseNs = field.phaseNs();
+                while (!field.prepareSnapshot(SLICE_NS)) if (stopped()) return;
+                // Away from the camera the lower detail is made first: it tells whether the beam or the sky
+                // reaches the tile, and where neither does it is the table shown. Around the camera the
+                // table at block detail is shown and the other kept for when the camera has left.
+                CoarseAtlas atlas = null, lower = null;
+                var only = plan.core.blocks();
+                if (coarse > 0 && far) {
+                    lower = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only, coarse));
+                    if (lower == null) return;
+                    if (lower.faces() == 0 || lower.celestialPeak() > SUNLESS) lower = null;
+                }
+                if (lower == null) {
+                    atlas = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only));
+                    if (atlas == null) return;
+                    if (coarse > 0 && !far && atlas.faces() != 0 && atlas.celestialPeak() <= SUNLESS) {
                         lower = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only, coarse));
                         if (lower == null) return;
-                        if (lower.faces() == 0 || lower.celestialPeak() > SUNLESS) lower = null;
                     }
-                    if (lower == null) {
-                        atlas = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only));
-                        if (atlas == null) return;
-                        if (coarse > 0 && !far && atlas.faces() != 0 && atlas.celestialPeak() <= SUNLESS) {
-                            lower = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only, coarse));
-                            if (lower == null) return;
-                        }
-                    }
-                    field.park();
-                    result.complete(new Result(field, atlas, lower, System.nanoTime() - start, prior != null, phaseNs));
-                } catch (Throwable failure) {
-                    result.completeExceptionally(failure);
                 }
-            });
+                field.park();
+                result.complete(new Result(field, atlas, lower, System.nanoTime() - start - lent, prior != null, phaseNs));
+            } catch (Throwable failure) {
+                result.completeExceptionally(failure);
+            }
         }
 
         /** @return the finished table, or null when the solve was stopped */
         private CoarseAtlas build(CoarseAtlas.Builder builder) {
             while (!builder.complete()) {
-                if (result.isCancelled()) return null;
+                if (stopped()) return null;
                 builder.advance(SLICE_NS);
             }
             return builder.result();
@@ -533,6 +565,9 @@ final class CoarseTiles {
                 if (uploading != null) upload(staging, now, uploadEnd);
             } while (uploading == null && anyDone());
             show(shown, leading, releases, clock, now);
+            // The tiles around the camera do not wait for a worker that a far tile holds.
+            while (mayStart && level == 0 && running.size() >= jobs && nearRunning() < jobs
+                && startNear(capture, captured, shown, leading, now)) { }
             // The worker solves the next tiles while this one's table is uploaded.
             while (mayStart && running.size() < jobs && schedule(capture, captured, shown, leading, now)) { }
             if (TIMING && now - coverageLogged >= 1_000_000_000L) { coverageLogged = now; logCoverage(captured, now); }
@@ -1016,6 +1051,24 @@ final class CoarseTiles {
         }
     }
 
+    private int nearRunning() {
+        int count = 0;
+        for (Job job : running) if (job.near) count++;
+        return count;
+    }
+
+    /** Starts the nearest tile around the camera that needs a solve. An edited one has its turn in startEdited. */
+    private boolean startNear(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading, long now) {
+        int side = 2 * LEAD + 1, left = side * side * side;
+        for (Key key : order) {
+            if (!leads(key)) continue;
+            if (!edited.contains(key) && consider(key, capture, captured, shown, leading, now, false) == Step.STARTED)
+                return true;
+            if (--left == 0) break;
+        }
+        return false;
+    }
+
     private enum Step { STARTED, WAITING, SHOWN, SETTLED, CHECKED }
 
     /**
@@ -1151,6 +1204,7 @@ final class CoarseTiles {
         // A tile that shows block detail keeps it until the camera is KEEP tiles away.
         job.coarse = level == 0 ? COARSE : 0;
         job.far = !leads(key) && !(tile.row >= 0 && tile.shift == 0 && within(key, KEEP));
+        job.near = level == 0 && leads(key);
         if (TIMING && refine) LanternClient.LOGGER.info("GI tile refine ns={} tile={} need={}", now, key, need);
         running.add(job);
         lastStarted = job;
