@@ -38,7 +38,9 @@ public final class ViewCelestial {
     }
     public static CameraExposure meter() { return exposure.meter(); }
     public static void freeze(boolean adapt) { exposure.freeze(adapt); }
-    public static float gain() { return exposure == null ? 1 : exposure.gain(); }
+    /** The metered gain lifted a night up to sixteen times after a look at dark ground, and held it: off unless asked for. */
+    private static final boolean AUTO_EXPOSURE = Boolean.getBoolean("sunsunlantern.autoExposure");
+    public static float gain() { return exposure == null || !AUTO_EXPOSURE ? 1 : exposure.gain(); }
     public static void end() { active = false; exposure = null; }
     private ViewCelestial() {}
 }
