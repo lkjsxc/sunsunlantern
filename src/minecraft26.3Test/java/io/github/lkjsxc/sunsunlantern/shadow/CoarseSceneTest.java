@@ -97,7 +97,9 @@ class CoarseSceneTest {
         var whole = solve(capture, SUN);
         assertEquals(whole.incident(131, 0, 5, 1)[0], first.atlas().component(near, 1, 0));
         // The collar is solved for its bounce and left to the tile that owns it.
-        assertTrue(first.field().incident(120, 0, 5, 1)[0] > 0);
+        assertTrue(first.field().faceCount() > first.atlas().faces());
+        // The field comes back parked: the light is in the table, the links wait for the next Sun.
+        assertThrows(IllegalStateException.class, () -> first.field().incident(120, 0, 5, 1));
         assertTrue(first.atlas().slot(120, 0, 5, 1) < 0);
         assertTrue(first.atlas().slot(3, 0, 5, 1) < 0);
         assertEquals(256, first.atlas().faces());

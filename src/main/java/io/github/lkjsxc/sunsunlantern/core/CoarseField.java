@@ -178,7 +178,7 @@ public final class CoarseField {
     private java.util.BitSet movedBefore = new java.util.BitSet(), movedNow = new java.util.BitSet();
     private long settlePasses;
     private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight;
-    private boolean edgeDetail = true;
+    private boolean edgeDetail = true, parked;
     private long visibilityRays, knownCells, unknownCells;
     private Snapshot snapshot;
     private List<Sample> snapshotSamples;
@@ -247,6 +247,30 @@ public final class CoarseField {
         movedBefore.clear();
         movedNow.clear();
         if (topologyComplete) phase = memberCount == 0 ? Phase.COMPLETE : Phase.PRIMARY;
+        if (parked) {
+            parked = false;
+            // Parked: what the last Sun wrote was given up, and every value of it is written again.
+            int count = memberCount;
+            memberEmission = new int[count];
+            primary = new float[9 * count];
+            sunDetail = new short[count];
+            index();
+        }
+    }
+
+    /**
+     * Keeps a complete solve for the next Sun and nothing else: the faces, their groups and sky, and the rays'
+     * links. The light on each face, the bounced orders and the index from a place to its face are all made
+     * again by {@link #restart}, and were more than half of what a kept field held. The scene is let go too.
+     */
+    public void park() {
+        if (!complete()) throw new IllegalStateException("coarse solve is not complete");
+        releaseSnapshot();
+        snapshotSamples = null; smooth = smoothNext = null;
+        primary = null; sunDetail = null; memberEmission = null; table = null;
+        firstOrder = finalOrder = spareOrder = null;
+        scene = null; held = null;
+        parked = true;
     }
 
     /**
@@ -339,7 +363,12 @@ public final class CoarseField {
         skyVisibility = new float[count];
         skyClass = new float[count];
         sunDetail = new short[count];
-        int size = 16;
+        index();
+        phase = Phase.GROUPS;
+    }
+
+    private void index() {
+        int count = memberCount, size = 16;
         while (size < 2L * count) size <<= 1;
         table = new int[size];
         for (int member = 0; member < count; member++) {
@@ -347,7 +376,6 @@ public final class CoarseField {
             while (table[at] != 0) at = (at + 1) & (size - 1);
             table[at] = member + 1;
         }
-        phase = Phase.GROUPS;
     }
 
     /** The lane's face of the patch at this key, or -1. */
@@ -716,6 +744,7 @@ public final class CoarseField {
     public float[] incident(int x, int y, int z, int normal) {
         checkNormal(normal);
         float[] value = new float[9];
+        if (parked) throw new IllegalStateException("the field is parked");
         if (!complete()) return value;
         int member = find(x, y, z, normal);
         if (member < 0) return value;
@@ -878,9 +907,11 @@ public final class CoarseField {
 
     /** Retained Java storage: the arrays, and the frozen copy while there is one. */
     public long approximateBytes() {
+        // Each face: its cell, flags, group, material and two sky values; then what a parked field gives up.
         long bytes = 512L + 4L * memberCell.length + memberFlags.length + 6L * groupRepresentative.length
-            + 4L * hitMember.length;
-        if (table != null) bytes += 4L * table.length + 58L * memberCount;
+            + 4L * hitMember.length + 16L * memberCount;
+        if (table != null) bytes += 4L * table.length;
+        if (primary != null) bytes += 42L * memberCount;
         if (groupHitEnd != null) bytes += 4L * groupCount;
         for (float[] orders : new float[][] {firstOrder, finalOrder == firstOrder ? null : finalOrder, spareOrder})
             if (orders != null) bytes += 4L * orders.length;

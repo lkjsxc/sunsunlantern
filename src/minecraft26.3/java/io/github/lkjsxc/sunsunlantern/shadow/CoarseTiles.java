@@ -98,11 +98,11 @@ final class CoarseTiles {
     /** Display-clock units (1.85 s) over which a tile's first table replaces the light a mesh brought itself (Distant Horizons' own). */
     private static final double APPEAR = 1.85 * GiDisplayHistory.RATE;
     /**
-     * Ray links kept for the next Sun: an eighth of the heap, 256 MB at the least and 1 GB at the most.
+     * Ray links kept for the next Sun: an eighth of the heap, 128 MB at the least and 1 GB at the most.
      * Farther tiles give theirs up first and pay a fresh solve.
      */
     static final long FIELD_BYTES = Math.clamp(Long.getLong("sunsunlantern.tileLinkMb",
-        Runtime.getRuntime().maxMemory() / 8 >> 20), 256, 1024) << 20;
+        Runtime.getRuntime().maxMemory() / 8 >> 20), 128, 1024) << 20;
     /**
      * Blocks from the camera's tile within which a shadow's edge is traced in thirds of a face (eight
      * more Sun rays for each face it crosses). A face is three pixels wide at 256 blocks on a screen
@@ -245,7 +245,7 @@ final class CoarseTiles {
                             if (lower == null) return;
                         }
                     }
-                    field.releaseSnapshot();
+                    field.park();
                     result.complete(new Result(field, atlas, lower, System.nanoTime() - start, prior != null, phaseNs));
                 } catch (Throwable failure) {
                     result.completeExceptionally(failure);

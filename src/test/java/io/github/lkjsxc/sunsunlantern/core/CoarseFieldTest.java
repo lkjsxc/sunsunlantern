@@ -536,6 +536,35 @@ final class CoarseFieldTest {
         assertTrue(kept < 400L * field.faceCount(), kept + " bytes for " + field.faceCount() + " faces");
     }
 
+    @Test void aParkedFieldLitAgainGivesWhatAFreshSolveGives() {
+        var world = new World();
+        for (int z = -6; z < 10; z++) for (int x = -6; x < 10; x++) world.set(x, 0, z, WHITE);
+        for (int y = 1; y < 4; y++) for (int z = 0; z < 5; z++) world.set(3, y, z, VoxelTransport.DIFFUSE | 0xc04020);
+        for (int x = 0; x < 3; x++) world.set(x, 3, 2, VoxelTransport.LEAVES);
+        Bounds bounds = new Bounds(-4, -2, -4, 12, 8, 12);
+        var first = new Sun(0.5, 0.8, 0.33, 1);
+        var second = new Sun(-0.6, 0.7, 0.39, 1);
+        var field = solve(world, bounds, first, Quality.FAST);
+        field.snapshot();
+        field.releaseSnapshot();
+        long kept = field.approximateBytes();
+        field.park();
+        long parked = field.approximateBytes();
+        // The light of the last Sun was more than half of what the field kept.
+        assertTrue(2 * parked < kept, parked + " of " + kept + " bytes");
+        world.lights = List.of(new Emitter(1.5, 1.5, 1.5, 1.4f, 0.7f, 0.25f));
+        field.restart(world, second);
+        finish(field);
+        assertSameLight(solve(world, bounds, second, Quality.FAST), field, bounds);
+        // Parked a second time, and without lamps: the links are the same ones.
+        field.park();
+        assertEquals(parked, field.approximateBytes());
+        world.lights = List.of();
+        field.restart(world, first);
+        finish(field);
+        assertSameLight(solve(world, bounds, first, Quality.FAST), field, bounds);
+    }
+
     private static void assertSameLight(CoarseField fresh, CoarseField warm, Bounds bounds) {
         assertEquals(fresh.faceCount(), warm.faceCount());
         var expected = fresh.snapshot().samples();
