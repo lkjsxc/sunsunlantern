@@ -24,7 +24,9 @@ public final class CoarseTileDirectory {
     /** Directory rows at the top of the key texture, two blocks per level, the first level's first.
      * First block: first row, hash mask plus one (zero when absent), and the start and length in milliseconds of the
      * fade in which the tile first replaced the mesh's own light (length zero: none). Second block, the table this
-     * one is fading in from: first row, hash mask plus one, fade start and fade length in milliseconds. */
+     * one is fading in from: first row, hash mask plus one, fade start and fade length in milliseconds.
+     * A table is whole rows, so the low nine bits of the mask plus one are free: they hold the table's
+     * detail, the shift from a block (or cell) to the cube of them its GROUP entries stand for, zero for none. */
     public static final int ROWS = 2 * DETAIL_LEVELS * BLOCK_ROWS;
 
     private final int[] entries = new int[ROWS * CoarseAtlas.WIDTH * 4];
@@ -81,16 +83,28 @@ public final class CoarseTileDirectory {
         set(0, tx, ty, tz, row, mask, appearStartMs, appearMs);
     }
     public void set(int level, int tx, int ty, int tz, int row, int mask, int appearStartMs, int appearMs) {
+        set(level, tx, ty, tz, row, mask, 0, appearStartMs, appearMs);
+    }
+    /** @param shift the table's detail: its GROUP entries stand for cubes of {@code 1 << shift} cells, or zero */
+    public void set(int level, int tx, int ty, int tz, int row, int mask, int shift, int appearStartMs, int appearMs) {
         if (appearMs < 0) throw new IllegalArgumentException("fade length");
-        write(current(level, tx, ty, tz), row, mask + 1, appearStartMs, appearMs);
+        write(current(level, tx, ty, tz), row, detail(mask, shift), appearStartMs, appearMs);
+    }
+    private static int detail(int mask, int shift) {
+        if ((mask + 1 & CoarseAtlas.WIDTH - 1) != 0 || shift < 0 || shift >= CoarseAtlas.WIDTH)
+            throw new IllegalArgumentException("table detail");
+        return mask + 1 | shift;
     }
     /** The table shown before, which the shader blends out over the fade. */
     public void prior(int tx, int ty, int tz, int row, int mask, int startMs, int durationMs) {
         prior(0, tx, ty, tz, row, mask, startMs, durationMs);
     }
     public void prior(int level, int tx, int ty, int tz, int row, int mask, int startMs, int durationMs) {
+        prior(level, tx, ty, tz, row, mask, 0, startMs, durationMs);
+    }
+    public void prior(int level, int tx, int ty, int tz, int row, int mask, int shift, int startMs, int durationMs) {
         if (durationMs <= 0) throw new IllegalArgumentException("fade length");
-        write(current(level, tx, ty, tz) + TILES, row, mask + 1, startMs, durationMs);
+        write(current(level, tx, ty, tz) + TILES, row, detail(mask, shift), startMs, durationMs);
     }
     public void clearPrior(int tx, int ty, int tz) { clearPrior(0, tx, ty, tz); }
     public void clearPrior(int level, int tx, int ty, int tz) { write(current(level, tx, ty, tz) + TILES, 0, 0, 0, 0); }
@@ -106,7 +120,12 @@ public final class CoarseTileDirectory {
     public int row(int tx, int ty, int tz) { return row(0, tx, ty, tz); }
     public int row(int level, int tx, int ty, int tz) { return entries[current(level, tx, ty, tz) * 4]; }
     public int mask(int tx, int ty, int tz) { return mask(0, tx, ty, tz); }
-    public int mask(int level, int tx, int ty, int tz) { return entries[current(level, tx, ty, tz) * 4 + 1] - 1; }
+    public int mask(int level, int tx, int ty, int tz) {
+        return (entries[current(level, tx, ty, tz) * 4 + 1] & -CoarseAtlas.WIDTH) - 1;
+    }
+    public int shift(int level, int tx, int ty, int tz) {
+        return entries[current(level, tx, ty, tz) * 4 + 1] & CoarseAtlas.WIDTH - 1;
+    }
 
     private static int current(int level, int tx, int ty, int tz) {
         if (level < 0 || level >= DETAIL_LEVELS) throw new IllegalArgumentException("detail level");

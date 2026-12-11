@@ -29,7 +29,10 @@ layout(std140) uniform LanternCoarse {
 // blocks of 32, two for each detail level: a tile's first row, its hash mask plus
 // one and the start and length of its first fade in; then the table it is fading
 // in from, with that fade's start and length in milliseconds. A level's tiles are
-// cubes of 64 of its cells, and its keys are cell positions.
+// cubes of 64 of its cells, and its keys are cell positions. The low nine bits of
+// the mask plus one are the table's detail: zero, or the shift to the cubes of
+// cells whose faces of one direction share an entry (a far tile that neither the
+// beam nor the sky reaches).
 uniform isampler2D LanternCoarseKeys;
 uniform sampler2D LanternCoarseLight;
 
@@ -49,8 +52,9 @@ int lanternCoarseSunMask = 0;
 int lanternCoarsePriorMask = 0;
 float lanternCoarseFade = 1.0;
 
-vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albedo, int mode) {
-    lanternCoarseSunMask = 0;
+// The texel of a table's entry and its flags, or x below zero. group is 8192 for the entry of a cube of
+// cells (its position the key) and zero for a single face's.
+ivec3 lanternCoarseSlot(int mask, int firstRow, ivec3 cell, int face, int group) {
     uint slot = lanternCoarseHash(cell, face) & uint(mask);
     int pageRows = textureSize(LanternCoarseKeys, 0).y;
     for (int probe = 0; probe < 32; probe++) {
@@ -60,7 +64,26 @@ vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albed
         ivec2 at = ivec2(page * 512 + int(slot & 511u), row - page * pageRows);
         ivec4 key = texelFetch(LanternCoarseKeys, at, 0);
         if (key.w == 0) break;
-        if ((key.w & 7) == face + 1 && all(equal(key.xyz, cell))) {
+        if ((key.w & 8199) == (face + 1 | group) && all(equal(key.xyz, cell))) return ivec3(at, key.w);
+        slot = (slot + 1u) & uint(mask);
+    }
+    return ivec3(-1);
+}
+
+// detail is a directory entry's second value: the hash mask plus one and, in its low nine bits, the shift.
+vec4 lanternCoarseTable(int detail, int firstRow, ivec3 cell, int face, vec3 albedo, int mode) {
+    lanternCoarseSunMask = 0;
+    int mask = (detail & ~511) - 1, shift = detail & 511;
+    ivec3 hit = lanternCoarseSlot(mask, firstRow, cell >> shift, face, shift > 0 ? 8192 : 0);
+    // A face that glows has its own entry beside its cube's.
+    if (shift > 0 && hit.x >= 0 && (hit.z & 16384) != 0) {
+        ivec3 own = lanternCoarseSlot(mask, firstRow, cell, face, 0);
+        if (own.x >= 0) hit = own;
+    }
+    if (hit.x >= 0) {
+        {
+            ivec2 at = hit.xy;
+            ivec4 key = ivec4(0, 0, 0, hit.z);
             ivec2 base = ivec2(at.x * 5, at.y);
             vec4 incident = texelFetch(LanternCoarseLight, base, 0);
             if (incident.a < 1.0) return vec4(0.0);
@@ -91,7 +114,6 @@ vec4 lanternCoarseTable(int mask, int firstRow, ivec3 cell, int face, vec3 albed
             float filterClass = mode == 0 && !emissive ? incident.a + 1.0 : 1.0;
             return vec4(value, filterClass);
         }
-        slot = (slot + 1u) & uint(mask);
     }
     return vec4(0.0);
 }
@@ -116,7 +138,7 @@ vec4 lanternCoarseCompleted(int level, ivec3 cell, int face, vec3 albedo, int mo
     ivec2 at = lanternCoarseEntry(level, cell);
     ivec4 entry = texelFetch(LanternCoarseKeys, at, 0);
     if (entry.y == 0) return vec4(0.0);
-    vec4 solved = lanternCoarseTable(entry.y - 1, entry.x, cell, face, albedo, mode);
+    vec4 solved = lanternCoarseTable(entry.y, entry.x, cell, face, albedo, mode);
     if (solved.a <= 0.0) return solved;
     // The shadow's edge fades with the light: each table's edge at the share its light has.
     int sunMask = lanternCoarseSunMask;
@@ -124,7 +146,7 @@ vec4 lanternCoarseCompleted(int level, ivec3 cell, int face, vec3 albedo, int mo
     if (prior.y == 0) return solved;
     float weight = clamp(float(CoarseOrigin.w - prior.z) / float(prior.w), 0.0, 1.0);
     if (weight >= 1.0) return solved;
-    vec4 before = lanternCoarseTable(prior.y - 1, prior.x, cell, face, albedo, mode);
+    vec4 before = lanternCoarseTable(prior.y, prior.x, cell, face, albedo, mode);
     lanternCoarsePriorMask = lanternCoarseSunMask;
     lanternCoarseSunMask = sunMask;
     if (before.a <= 0.0) return solved;

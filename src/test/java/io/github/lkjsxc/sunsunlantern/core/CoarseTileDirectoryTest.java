@@ -98,11 +98,11 @@ final class CoarseTileDirectoryTest {
         var directory = new CoarseTileDirectory(CoarseTileDirectory.ROWS + 64);
         while (directory.takeDirtyRow() >= 0) { }
         directory.set(3, 1, -2, 72, 511, 0, 0);
-        directory.set(1, 3, 1, -2, 136, 255, 10, 20);
-        directory.prior(1, 3, 1, -2, 144, 127, 30, 40);
+        directory.set(1, 3, 1, -2, 136, 1023, 10, 20);
+        directory.prior(1, 3, 1, -2, 144, 2047, 30, 40);
         assertEquals(72, directory.row(3, 1, -2));
         assertEquals(136, directory.row(1, 3, 1, -2));
-        assertEquals(255, directory.mask(1, 3, 1, -2));
+        assertEquals(1023, directory.mask(1, 3, 1, -2));
         assertFalse(directory.hasPrior(3, 1, -2));
         assertTrue(directory.hasPrior(1, 3, 1, -2));
         int row = CoarseTileDirectory.index(3, 1, -2) / CoarseAtlas.WIDTH;
@@ -113,5 +113,19 @@ final class CoarseTileDirectoryTest {
         assertEquals(-1, directory.mask(1, 3, 1, -2));
         assertEquals(511, directory.mask(3, 1, -2));
         assertThrows(IllegalArgumentException.class, () -> directory.row(2, 0, 0, 0));
+    }
+
+    @Test void anEntryHoldsItsTablesDetailBesideTheMask() {
+        var directory = new CoarseTileDirectory(CoarseTileDirectory.ROWS + 64);
+        directory.set(0, 3, -1, -2, 200, 1023, 1, 0, 0);
+        assertEquals(1023, directory.mask(0, 3, -1, -2));
+        assertEquals(1, directory.shift(0, 3, -1, -2));
+        directory.prior(0, 3, -1, -2, 208, 511, 1, 5, 500);
+        assertTrue(directory.hasPrior(0, 3, -1, -2));
+        directory.set(0, 3, -1, -2, 216, 2047, 0, 0);
+        assertEquals(2047, directory.mask(0, 3, -1, -2));
+        assertEquals(0, directory.shift(0, 3, -1, -2));
+        // A table is whole rows of 512 entries: the shift lies below them.
+        assertThrows(IllegalArgumentException.class, () -> directory.set(0, 3, -1, -2, 200, 255, 1, 0, 0));
     }
 }

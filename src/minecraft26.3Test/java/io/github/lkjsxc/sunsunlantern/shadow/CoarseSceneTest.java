@@ -142,6 +142,55 @@ class CoarseSceneTest {
         assertEquals(CoarseTiles.Need.NONE, tile.need(plan, capture, 1));
     }
 
+    @Test void aTileNeitherTheBeamNorTheSkyReachesIsMadeAtLowerDetailAwayFromTheCamera() {
+        var scene = scene(floor(List.of()));
+        scene.set(8, 0, floor(List.of(new Source(132, 2, 8, 128, 90, 128, 14, 0, true, Support.DOWN, false, Spill.POINT))));
+        var capture = scene.publish();
+        var key = new CoarseTiles.Key(2, 0, 0);
+        var plan = CoarseTiles.Plan.of(key, CoarseTiles.Box.receivers(capture));
+        var night = new Sun(0, 1, 0, 0);
+
+        // Around the camera: block detail, and the lower detail beside it for when the camera has left.
+        var near = new CoarseTiles.Job(key, plan, capture, 1);
+        near.coarse = 1;
+        near.submit(Runnable::run, null, night, Quality.FAST);
+        var both = near.result.join();
+        assertEquals(256, both.atlas().faces());
+        assertEquals(0, both.celestialPeak());
+        assertTrue(both.coarse().grouped());
+        assertEquals(64, both.coarse().faces());
+        // Every face is found in its cube of two blocks, with the mean of the cube's four faces.
+        float most = 0;
+        for (int x = 128; x < 144; x += 2) for (int z = 0; z < 16; z += 2) {
+            float mean = 0;
+            for (int i = 0; i < 4; i++)
+                mean += both.atlas().component(both.atlas().slot(x + (i & 1), 0, z + (i >> 1), 1), 3, 0) / 4;
+            int cube = both.coarse().slot(x >> 1, 0, z >> 1, 1, true);
+            assertTrue(cube >= 0);
+            assertEquals(mean, both.coarse().component(cube, 3, 0), 1e-3f * Math.max(mean, 1e-3f));
+            most = Math.max(most, mean);
+        }
+        assertTrue(most > 0, "the lamp lights the floor");
+
+        // Away from the camera only the lower detail is made.
+        var far = new CoarseTiles.Job(key, plan, capture, 1);
+        far.coarse = 1; far.far = true;
+        far.submit(Runnable::run, null, night, Quality.FAST);
+        var lower = far.result.join();
+        assertNull(lower.atlas());
+        assertEquals(64, lower.coarse().faces());
+        assertEquals(0, lower.celestialPeak());
+
+        // A tile under the sky keeps block detail at every distance.
+        var open = new CoarseTiles.Job(key, plan, capture, 1);
+        open.coarse = 1; open.far = true;
+        open.submit(Runnable::run, null, SUN, Quality.FAST);
+        var lit = open.result.join();
+        assertNull(lit.coarse());
+        assertEquals(256, lit.atlas().faces());
+        assertTrue(lit.celestialPeak() > 0.5f);
+    }
+
     @Test void canceledTileJobCannotSupplyAnAtlas() {
         var scene = scene(floor(List.of()));
         var capture = scene.snapshot();

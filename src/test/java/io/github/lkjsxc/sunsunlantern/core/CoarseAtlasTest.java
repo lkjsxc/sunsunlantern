@@ -25,6 +25,62 @@ class CoarseAtlasTest {
                 new float[3], 512))));
     }
 
+    private static CoarseAtlas.Face lit(int x, int y, int z, int normal, float lamp, int emission) {
+        return new CoarseAtlas.Face(x, y, z, normal, new float[]{lamp, lamp / 2, 0}, new float[3], new float[3],
+            0, false, emission, false);
+    }
+
+    @Test void atLowerDetailTheFacesOfACubeShareTheirMeanAndAGlowingFaceKeepsItsOwn() {
+        var faces = new ArrayList<CoarseAtlas.Face>();
+        // A floor of four blocks in one cube of two, at negative positions; one of them glows.
+        faces.add(lit(-4, -7, -2, 1, 1, 0));
+        faces.add(lit(-3, -7, -2, 1, 2, 0));
+        faces.add(lit(-4, -7, -1, 1, 3, 0));
+        faces.add(lit(-3, -7, -1, 1, 100, 14));
+        // A wall of the same cube, the floor of the cube beside it, and a face that is black.
+        faces.add(lit(-4, -7, -2, 4, 8, 0));
+        faces.add(lit(-2, -7, -2, 1, 16, 0));
+        faces.add(lit(-2, -8, -2, 0, 0, 0));
+        var atlas = CoarseAtlas.grouped(faces, 1);
+        assertTrue(atlas.grouped());
+        assertFalse(new CoarseAtlas(faces).grouped());
+        // Three entries for the cube's floor (its own and the glowing face's) and one for each other face.
+        assertEquals(5, atlas.faces());
+        int floor = atlas.slot(-2, -4, -1, 1, true);
+        assertTrue(floor >= 0 && atlas.mixed(floor));
+        // The mean of the three that do not glow: the lamp's own face is not spread over the floor.
+        assertEquals(2, atlas.component(floor, 0, 0));
+        assertEquals(1, atlas.component(floor, 0, 1));
+        assertEquals(2, atlas.component(floor, 3, 0));
+        int lamp = atlas.slot(-3, -7, -1, 1);
+        assertTrue(lamp >= 0 && lamp != floor);
+        assertEquals(100, atlas.component(lamp, 0, 0));
+        // A single face's position is not a cube's, and a cube's is not a single face's.
+        assertEquals(-1, atlas.slot(-4, -7, -2, 1));
+        assertEquals(-1, atlas.slot(-3, -7, -1, 1, true));
+        int wall = atlas.slot(-2, -4, -1, 4, true), beside = atlas.slot(-1, -4, -1, 1, true);
+        assertFalse(atlas.mixed(wall));
+        assertEquals(8, atlas.component(wall, 0, 0));
+        assertEquals(16, atlas.component(beside, 0, 0));
+        // Known black stays a record: every face of the tile is found in its cube.
+        int black = atlas.slot(-1, -4, -1, 0, true);
+        assertTrue(black >= 0);
+        assertEquals(0, atlas.component(black, 0, 0));
+        for (var f : faces) assertTrue(atlas.slot(f.x() >> 1, f.y() >> 1, f.z() >> 1, f.normal(), true) >= 0);
+        // A cube whose faces all glow still has its entry.
+        var glow = CoarseAtlas.grouped(List.of(lit(5, 5, 5, 1, 4, 15), lit(4, 5, 5, 1, 2, 15)), 1);
+        assertEquals(3, glow.component(glow.slot(2, 2, 2, 1, true), 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> CoarseAtlas.grouped(faces, 0));
+    }
+
+    @Test void atLowerDetailThePeakIsThatOfTheSingleFaces() {
+        var dark = lit(0, 0, 0, 1, 1, 0);
+        var open = new CoarseAtlas.Face(1, 0, 0, 1, dark.primary(), dark.first(), dark.higher(), .25f, false, 0, false,
+            new float[]{.5f, .5f, .5f}, 0, new float[]{0, 0, 0}, new float[]{.0625f, .25f, .0625f});
+        assertEquals(.25f, CoarseAtlas.grouped(List.of(dark, open), 1).celestialPeak());
+        assertEquals(0, CoarseAtlas.grouped(List.of(dark), 1).celestialPeak());
+    }
+
     @Test void theAtlasKnowsWhetherTheBeamOrTheSkyReachesAnyFace() {
         var lamp = face(1, 2, 3, 1, 1);
         assertEquals(0, new CoarseAtlas(java.util.List.of(lamp)).celestialPeak());

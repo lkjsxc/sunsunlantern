@@ -58,6 +58,11 @@ import net.minecraft.world.phys.Vec3;
  * another tile's solve and has the tables that follow it uploaded in a frame;
  * see {@link #hurry}.
  *
+ * <p>A tile away from the camera that neither the beam nor the sky reaches (a cave under the ground)
+ * is held at lower detail: the same solve, published with the faces of one direction in a cube of two
+ * blocks sharing their mean light. Such tiles held two thirds of the rows at a render distance of 32
+ * chunks, more than the texture has. Around the camera every tile is at block detail; see {@link #COARSE}.
+ *
  * <p>With Distant Horizons the captured sections reach past render distance
  * (see {@link DhCoarseArchive}) and so do the tiles: its terrain reads the same
  * table. Past block detail Distant Horizons draws merged cells, two blocks on a
@@ -166,7 +171,13 @@ final class CoarseTiles {
         }
     }
 
-    record Result(CoarseField field, CoarseAtlas atlas, long workerNs, boolean relit, long[] phaseNs) {}
+    /**
+     * @param atlas the table at block detail, or null when only the other was made
+     * @param coarse the table at lower detail, made when neither the beam nor the sky reaches the tile, or null
+     */
+    record Result(CoarseField field, CoarseAtlas atlas, CoarseAtlas coarse, long workerNs, boolean relit, long[] phaseNs) {
+        float celestialPeak() { return (atlas != null ? atlas : coarse).celestialPeak(); }
+    }
 
     static final class Job {
         final Key key;
@@ -184,6 +195,10 @@ final class CoarseTiles {
         boolean again;
         // Whether shadow edges are traced in thirds of a face.
         boolean detail = true;
+        // The shift of the lower detail it may be published at (see COARSE), or zero; and whether the tile was
+        // away from the camera when the solve began, so that the table at block detail is made only if needed.
+        int coarse;
+        boolean far;
         // When the worker took it, or zero.
         volatile long started;
 
@@ -212,18 +227,39 @@ final class CoarseTiles {
                     }
                     long[] phaseNs = field.phaseNs();
                     while (!field.prepareSnapshot(SLICE_NS)) if (result.isCancelled()) return;
-                    var builder = new CoarseAtlas.Builder(field.snapshot(), prepared, plan.core.blocks());
-                    while (!builder.complete()) {
-                        if (result.isCancelled()) return;
-                        builder.advance(SLICE_NS);
+                    // Away from the camera the lower detail is made first: it tells whether the beam or the sky
+                    // reaches the tile, and where neither does it is the table shown. Around the camera the
+                    // table at block detail is shown and the other kept for when the camera has left.
+                    CoarseAtlas atlas = null, lower = null;
+                    var only = plan.core.blocks();
+                    if (coarse > 0 && far) {
+                        lower = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only, coarse));
+                        if (lower == null) return;
+                        if (lower.faces() == 0 || lower.celestialPeak() > SUNLESS) lower = null;
                     }
-                    var atlas = builder.result();
+                    if (lower == null) {
+                        atlas = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only));
+                        if (atlas == null) return;
+                        if (coarse > 0 && !far && atlas.faces() != 0 && atlas.celestialPeak() <= SUNLESS) {
+                            lower = build(new CoarseAtlas.Builder(field.snapshot(), prepared, only, coarse));
+                            if (lower == null) return;
+                        }
+                    }
                     field.releaseSnapshot();
-                    result.complete(new Result(field, atlas, System.nanoTime() - start, prior != null, phaseNs));
+                    result.complete(new Result(field, atlas, lower, System.nanoTime() - start, prior != null, phaseNs));
                 } catch (Throwable failure) {
                     result.completeExceptionally(failure);
                 }
             });
+        }
+
+        /** @return the finished table, or null when the solve was stopped */
+        private CoarseAtlas build(CoarseAtlas.Builder builder) {
+            while (!builder.complete()) {
+                if (result.isCancelled()) return null;
+                builder.advance(SLICE_NS);
+            }
+            return builder.result();
         }
     }
 
@@ -249,6 +285,11 @@ final class CoarseTiles {
         long fieldBytes;
         // Shown rows, the rows they are fading in from, and uploaded rows not yet shown.
         int row = -1, rows, faces, mask;
+        // The detail of the shown table (the shift of CoarseTileDirectory's entry) and of the staged one.
+        int shift, stagedShift;
+        // Shown at block detail around the camera: the same solve's table at lower detail, written over it
+        // once the camera has left.
+        CoarseAtlas lower;
         int priorRow = -1, priorRows;
         double priorEnd;
         // The fade in which the first table replaced the mesh's own light, on the directory's clock.
@@ -283,7 +324,7 @@ final class CoarseTiles {
         }
     }
 
-    private record Upload(Tile tile, Job job, Result done, int row) {}
+    private record Upload(Tile tile, Job job, Result done, CoarseAtlas atlas, int row) {}
 
     /**
      * The textures and directory the tile sets share, and the clock their fades run on. Each set
@@ -291,6 +332,19 @@ final class CoarseTiles {
      */
     /** The light from a beam or a sky of strength one below which a tile away from the camera leaves the Sun's steps out. */
     private static final float SUNLESS = Float.parseFloat(System.getProperty("sunsunlantern.tileSunless", "0.002"));
+
+    /**
+     * The detail a tile that neither the beam nor the sky reaches is held at away from the camera: the faces
+     * of one direction in a cube of {@code 1 << COARSE} blocks share one entry (zero: every face its own).
+     * Such a tile lies under the ground and cannot be seen from under the sky; its light is lamps' and
+     * lava's. At a render distance of 32 chunks with Distant Horizons these tiles held 21480 of the 26572
+     * rows the tables needed, and the texture has 24576. Within {@link #LEAD} tiles of the camera, 64 blocks
+     * at the least, a tile is at block detail: one the camera comes to is solved again, shows its lower
+     * detail until that table is whole, and goes back to it without a solve when the camera is more than
+     * {@link #KEEP} tiles away. Only block-detail tiles do this; Distant Horizons' merged cells keep the surface.
+     */
+    static final int COARSE = Math.clamp(Integer.getInteger("sunsunlantern.tileCoarse", 1), 0, 4);
+    private static final int KEEP = 2;
 
     /** For tests: the tile texture is at most this high, as on a device with a small limit. */
     private static final int PAGE_ROWS = Integer.getInteger("sunsunlantern.tilePageRows", 0);
@@ -472,6 +526,7 @@ final class CoarseTiles {
             // until the frame's rows are spent and UPLOAD_NS has passed: one table a frame held a step of
             // the Sun that the workers had solved in a second for the three and a half that 212 frames take.
             uploadBudget = hurried && now - hurryStart < HURRY_NS ? Integer.MAX_VALUE : frameRows;
+            lower(now);
             long uploadEnd = System.nanoTime() + UPLOAD_NS;
             do {
                 while (uploading == null && acceptDone(now)) { }
@@ -543,27 +598,32 @@ final class CoarseTiles {
         if (tile == null || tile != job.tile) return;
         tile.field = done.field();
         tile.fieldBytes = done.field().approximateBytes();
-        int row = done.atlas().faces() == 0 ? -1 : allocate(done.atlas().height(), tile, false);
-        if (row < 0 && replaces(tile, job, done.atlas())) {
-            replace(tile, job, done, now);
+        // Block detail around the camera, and for a tile that shows it until the camera is KEEP tiles away.
+        boolean fine = done.coarse() == null
+            || done.atlas() != null && (leads(job.key) || tile.row >= 0 && tile.shift == 0 && within(job.key, KEEP));
+        CoarseAtlas atlas = fine ? done.atlas() : done.coarse();
+        tile.lower = fine ? done.coarse() : null;
+        int row = atlas.faces() == 0 ? -1 : allocate(atlas.height(), tile, false);
+        if (row < 0 && replaces(tile, job, atlas)) {
+            replace(tile, job, done, atlas, now);
             return;
         }
-        if (row < 0 && done.atlas().faces() != 0) row = allocate(done.atlas().height(), tile, true);
+        if (row < 0 && atlas.faces() != 0) row = allocate(atlas.height(), tile, true);
         if (row < 0) {
             // Nothing to show, or no room nearer than what is already shown.
             release(tile);
-            settle(tile, job, done.atlas());
+            settle(tile, job, done);
             if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows=0 workerNs={} relit={}",
-                now, job.key, done.atlas().faces(), done.workerNs(), done.relit());
+                now, job.key, atlas.faces(), done.workerNs(), done.relit());
             trimFields();
             return;
         }
-        uploading = new Upload(tile, job, done, row);
+        uploading = new Upload(tile, job, done, atlas, row);
         uploadedRows = 0; uploadNs = uploadPeakNs = 0;
     }
 
-    private void settle(Tile tile, Job job, CoarseAtlas atlas) {
-        tile.celestial = atlas.celestialPeak();
+    private void settle(Tile tile, Job job, Result done) {
+        tile.celestial = done.celestialPeak();
         // A tile that leaves the Sun's steps out has no use for its ray links: at a render distance of 16 chunks
         // the caves' links filled the memory and eight sunlit tiles a step were solved whole for want of theirs.
         if (tile.celestial <= SUNLESS && !leads(tile.key)) { tile.field = null; tile.fieldBytes = 0; }
@@ -584,8 +644,17 @@ final class CoarseTiles {
             && !leads(tile.key) && (job.generation <= shownGeneration || job.generation == leadingGeneration);
     }
 
-    private void replace(Tile tile, Job job, Result done, long now) {
-        var atlas = done.atlas();
+    private void replace(Tile tile, Job job, Result done, CoarseAtlas atlas, long now) {
+        write(tile, atlas);
+        settle(tile, job, done);
+        replaced++;
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} usedRows={} generation={} replaced=true shift={}",
+            now, job.key, atlas.faces(), atlas.height(), done.workerNs(), done.relit(), store.directory.usedRows(), job.generation, tile.shift);
+        trimFields();
+    }
+
+    /** Writes a table over the first rows of the one the tile shows, within this frame, and shows it. */
+    private void write(Tile tile, CoarseAtlas atlas) {
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         for (int from = 0; from < atlas.height(); from += UPLOAD_ROWS) {
             int count = Math.min(UPLOAD_ROWS, atlas.height() - from);
@@ -594,14 +663,38 @@ final class CoarseTiles {
             replaceStaging.clear(); atlas.light(replaceStaging, from, count);
             store.writeLight(encoder, replaceStaging, tile.row + from, count);
         }
-        tile.faces = atlas.faces(); tile.mask = atlas.mask();
+        tile.faces = atlas.faces(); tile.mask = atlas.mask(); tile.shift = shift(atlas);
         if (store.clockMs(clock) >= tile.appearStart + tile.appearMs) tile.appearMs = 0;
-        store.directory.set(level, tile.key.x, tile.key.y, tile.key.z, tile.row, tile.mask, tile.appearStart, tile.appearMs);
-        settle(tile, job, atlas);
-        replaced++;
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} usedRows={} generation={} replaced=true",
-            now, job.key, atlas.faces(), atlas.height(), done.workerNs(), done.relit(), store.directory.usedRows(), job.generation);
-        trimFields();
+        store.directory.set(level, tile.key.x, tile.key.y, tile.key.z, tile.row, tile.mask, tile.shift,
+            tile.appearStart, tile.appearMs);
+    }
+
+    /** The detail a table was made at: the lower detail's tables are the grouped ones. */
+    private static int shift(CoarseAtlas atlas) { return atlas.grouped() ? COARSE : 0; }
+
+    /**
+     * A tile shown at block detail that the camera has left goes to the lower detail the same solve made:
+     * the smaller table is written over the first rows of the shown one within a frame, one tile a frame,
+     * and the other rows are given back. No solve, and no fade: it is the same light, over 64 blocks away.
+     */
+    private void lower(long now) {
+        for (Tile tile : tiles.values()) {
+            if (tile.lower == null || tile.row < 0 || tile.shift != 0 || tile.stagedRow >= 0
+                || within(tile.key, KEEP) || uploading != null && uploading.tile == tile || runningFor(tile.key) != null)
+                continue;
+            var atlas = tile.lower;
+            tile.lower = null;
+            if (atlas.height() > tile.rows) continue;
+            int rows = tile.rows;
+            write(tile, atlas);
+            tile.rows = atlas.height();
+            if (rows > tile.rows) store.directory.free(tile.row + tile.rows, rows - tile.rows);
+            // A tile that leaves the Sun's steps out has no use for its ray links; see settle().
+            tile.field = null; tile.fieldBytes = 0;
+            if (TIMING) LanternClient.LOGGER.info("GI tile lower ns={} tile={} faces={} rows={} from={} usedRows={}",
+                now, tile.key, atlas.faces(), tile.rows, rows, store.directory.usedRows());
+            return;
+        }
     }
 
     /**
@@ -650,6 +743,7 @@ final class CoarseTiles {
         if (tile.spareRow >= 0) store.directory.free(tile.spareRow, tile.spareRows);
         store.directory.clear(level, tile.key.x, tile.key.y, tile.key.z);
         tile.row = tile.priorRow = tile.stagedRow = tile.spareRow = -1; tile.rows = tile.faces = 0;
+        tile.shift = tile.stagedShift = 0; tile.lower = null;
     }
 
     private boolean anyDone() {
@@ -659,7 +753,7 @@ final class CoarseTiles {
 
     private void upload(ByteBuffer staging, long now, long end) {
         if (uploadBudget <= 0 && System.nanoTime() >= end) return;
-        var atlas = uploading.done.atlas();
+        var atlas = uploading.atlas;
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         long began = TIMING ? System.nanoTime() : 0;
         do {
@@ -680,12 +774,12 @@ final class CoarseTiles {
         Job job = uploading.job;
         if (tile.stagedRow >= 0) store.directory.free(tile.stagedRow, tile.stagedRows);
         tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
-        tile.stagedMask = atlas.mask(); tile.stagedGeneration = job.generation;
-        settle(tile, job, atlas);
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} level={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} celestial={} phaseNs={}",
+        tile.stagedMask = atlas.mask(); tile.stagedShift = shift(atlas); tile.stagedGeneration = job.generation;
+        settle(tile, job, uploading.done);
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} level={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} celestial={} shift={} phaseNs={}",
             now, level, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
             uploading.done.field().faceCount(), tile.fieldBytes, store.directory.usedRows(), job.generation, uploadNs, uploadPeakNs,
-            job.detail, atlas.celestialPeak(), java.util.Arrays.toString(uploading.done.phaseNs()));
+            job.detail, uploading.done.celestialPeak(), tile.stagedShift, java.util.Arrays.toString(uploading.done.phaseNs()));
         uploading = null;
         trimFields();
     }
@@ -728,16 +822,16 @@ final class CoarseTiles {
             if (tile.priorRow >= 0) retire(tile);
             if (tile.row >= 0) {
                 tile.priorRow = tile.row; tile.priorRows = tile.rows; tile.priorEnd = start + duration;
-                store.directory.prior(level, key.x, key.y, key.z, tile.row, tile.mask, store.clockMs(start),
+                store.directory.prior(level, key.x, key.y, key.z, tile.row, tile.mask, tile.shift, store.clockMs(start),
                     Math.max(1, (int) Math.round(duration * 1000)));
             }
             if (tile.row < 0) {
                 tile.appearStart = store.clockMs(clock); tile.appearMs = (int) Math.round(APPEAR * 1000);
             } else if (store.clockMs(clock) >= tile.appearStart + tile.appearMs) tile.appearMs = 0;
             tile.row = tile.stagedRow; tile.rows = tile.stagedRows; tile.faces = tile.stagedFaces;
-            tile.mask = tile.stagedMask;
+            tile.mask = tile.stagedMask; tile.shift = tile.stagedShift;
             tile.stagedRow = -1;
-            store.directory.set(level, key.x, key.y, key.z, tile.row, tile.mask, tile.appearStart, tile.appearMs);
+            store.directory.set(level, key.x, key.y, key.z, tile.row, tile.mask, tile.shift, tile.appearStart, tile.appearMs);
             if (TIMING) LanternClient.LOGGER.info("GI tile show ns={} tile={} generation={} clock={} start={} duration={} fades={}",
                 now, key, generation, clock, start, duration, tile.priorRow >= 0);
         }
@@ -751,10 +845,13 @@ final class CoarseTiles {
         tile.priorRow = -1;
     }
 
-    private boolean leads(Key key) {
+    private boolean leads(Key key) { return within(key, LEAD); }
+
+    /** Whether the tile is at most this many tiles from the camera's, on every axis. */
+    private boolean within(Key key, int tiles) {
         int n = CoarseTileDirectory.SECTIONS;
-        return Math.abs(key.x - Math.floorDiv(orderX, n)) <= LEAD && Math.abs(key.y - Math.floorDiv(orderY, n)) <= LEAD
-            && Math.abs(key.z - Math.floorDiv(orderZ, n)) <= LEAD;
+        return Math.abs(key.x - Math.floorDiv(orderX, n)) <= tiles && Math.abs(key.y - Math.floorDiv(orderY, n)) <= tiles
+            && Math.abs(key.z - Math.floorDiv(orderZ, n)) <= tiles;
     }
 
     /**
@@ -837,6 +934,11 @@ final class CoarseTiles {
             && x == orderX && y == orderY && z == orderZ) return;
         // A tile's boxes end at the domain's edge; tiles that leave the hole the finer set fills are looked at again.
         if (!receivers.equals(orderReceivers) || !java.util.Objects.equals(hole, orderHole)) changed(null);
+        // The camera is in another tile: the tiles at lower detail that are now around it are looked at again.
+        int n = CoarseTileDirectory.SECTIONS;
+        if (Math.floorDiv(x, n) != Math.floorDiv(orderX, n) || Math.floorDiv(y, n) != Math.floorDiv(orderY, n)
+            || Math.floorDiv(z, n) != Math.floorDiv(orderZ, n))
+            for (Tile tile : tiles.values()) if (tile.shift != 0 || tile.stagedShift != 0) tile.checked = false;
         orderReceivers = receivers; orderHole = hole; orderX = x; orderY = y; orderZ = z;
         order = order(receivers, x, y, z);
         var live = new HashSet<>(order);
@@ -845,7 +947,7 @@ final class CoarseTiles {
             if (live.contains(tile.key)) return false;
             release(tile);
             if (uploading != null && uploading.tile == tile) {
-                store.directory.free(uploading.row, uploading.done.atlas().height());
+                store.directory.free(uploading.row, uploading.atlas.height());
                 uploading = null;
             }
             return true;
@@ -1009,7 +1111,9 @@ final class CoarseTiles {
             return Step.SETTLED;
         }
         Need need = tile.need(plan, captured, generation);
-        if (need == Need.NONE) {
+        // Shown at lower detail and now around the camera: solved again, for the table at block detail.
+        boolean refine = tile.row >= 0 && tile.shift != 0 && tile.stagedRow < 0 && leads(key);
+        if (need == Need.NONE && !refine) {
             tile.checked = true; tile.checkedGeneration = generation;
             return Step.SETTLED;
         }
@@ -1042,6 +1146,8 @@ final class CoarseTiles {
         var job = new Job(key, plan, captured, generation);
         job.tile = tile; job.again = again; job.sun = target.sun();
         job.detail = blocks(key) <= DETAIL_BLOCKS;
+        job.coarse = level == 0 ? COARSE : 0; job.far = !leads(key);
+        if (TIMING && refine) LanternClient.LOGGER.info("GI tile refine ns={} tile={} need={}", now, key, need);
         running.add(job);
         lastStarted = job;
         job.submit(WORKER, prior, target.sun(), quality);
@@ -1072,7 +1178,7 @@ final class CoarseTiles {
         running.clear(); lastStarted = null;
         if (store.directory != null && epoch == store.epoch) {
             for (Tile tile : tiles.values()) release(tile);
-            if (uploading != null) store.directory.free(uploading.row, uploading.done.atlas().height());
+            if (uploading != null) store.directory.free(uploading.row, uploading.atlas.height());
         }
         uploading = null;
         tiles.clear(); edited.clear(); editNs = 0; hurried = false;
