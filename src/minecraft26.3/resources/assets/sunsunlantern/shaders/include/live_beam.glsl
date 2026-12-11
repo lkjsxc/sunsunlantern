@@ -144,7 +144,9 @@ vec2 lanternLiveTrace(vec3 start, vec3 direction) {
             }
         }
         distance = exitDistance;
-        bvec3 crossed = lessThanEqual(next, vec3(distance));
+        // One face at a time: a ray through the edge two cells share would step past both of them.
+        bvec3 crossed = next.x <= min(next.y, next.z) ? bvec3(true, false, false)
+            : next.y <= next.z ? bvec3(false, true, false) : bvec3(false, false, true);
         cell += stride * ivec3(crossed);
         next += mix(vec3(0), delta, crossed);
     }
@@ -175,7 +177,7 @@ float lanternLiveExplained(vec3 start, vec3 sun) {
     vec3 up = cross(across, sun);
     vec2 hit = lanternLiveTrace(start, sun);
     float explained = hit.x + hit.y;
-    for (int i = 0; i < 3 && explained < 0.95; i++) {
+    for (int i = 0; i < 3 && explained < 0.97; i++) {
         float turn = 2.0944 * float(i);
         hit = lanternLiveTrace(start, normalize(sun + 0.06 * (cos(turn) * across + sin(turn) * up)));
         explained = max(explained, hit.x + hit.y);
@@ -215,7 +217,9 @@ vec3 lanternLiveBeam(vec3 facing, vec3 lit, vec3 held, float share, vec3 probe, 
         float agreed = smoothstep(0.978, 0.9976, dot(solved, GiLiveSun.xyz));
         if (seen > 0.0 && share < 1.0 && agreed > 0.0) {
             float explained = lanternLiveExplained(GiLiveCamera.xyz + probe, solved);
-            seen *= mix(1.0, mix(smoothstep(0.5, 0.95, explained), 1.0, share), agreed);
+            // Only blocks the trace sees whole may overrule the solved shadow: toward the end of its range a
+            // block counts in part, and a part of a shadow is no shadow moved away.
+            seen *= mix(1.0, mix(smoothstep(0.85, 0.97, explained), 1.0, share), agreed);
         }
     }
     return weight * beam * (seen * cosLive - share * cosHeld);
