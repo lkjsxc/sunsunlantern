@@ -115,10 +115,91 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
     private record Section(byte[] blocks, byte[] columnMasks, List<Source> sources, boolean hasLantern,
                            TransportSection transport) {}
 
-    record TransportSection(int[] cells, int[] tops, List<Source> sources) {
+    /**
+     * A section's transport materials, heights and lights. The far capture holds tens of thousands of these
+     * (at a render distance of 32 chunks about 54 000, 0.9 GB as arrays of ints, and the heap of 3 GB was
+     * full), so the sections it reads itself are packed: {@code cells} is null, {@code palette} lists the
+     * materials the section holds and {@code index} has one byte for each cell (see {@link #pack}). The near
+     * field's sections are never packed: it reads and edits {@code cells} in place.
+     */
+    record TransportSection(int[] cells, int[] tops, List<Source> sources, byte[] index, int[] palette) {
+        TransportSection(int[] cells, int[] tops, List<Source> sources) { this(cells, tops, sources, null, null); }
+
+        /** One byte a cell when the section holds at most 256 materials; else the cells as they are. */
+        static TransportSection pack(int[] cells, int[] tops, List<Source> sources) {
+            int[] palette = new int[16];
+            byte[] index = new byte[cells.length];
+            int count = 0, last = 0, lastAt = -1;
+            for (int i = 0; i < cells.length; i++) {
+                int cell = cells[i];
+                if (lastAt < 0 || cell != last) {
+                    int at = 0;
+                    while (at < count && palette[at] != cell) at++;
+                    if (at == count) {
+                        if (count == 256) return new TransportSection(cells, tops, sources);
+                        if (count == palette.length) palette = Arrays.copyOf(palette, 2 * count);
+                        palette[count++] = cell;
+                    }
+                    last = cell; lastAt = at;
+                }
+                index[i] = (byte) lastAt;
+            }
+            return new TransportSection(null, tops, sources, index, Arrays.copyOf(palette, count));
+        }
+
+        boolean packed() { return index != null; }
+        int cell(int at) { return index != null ? palette[index[at] & 255] : cells[at]; }
+        /** The cells as an array of their own, which the caller may change. */
+        int[] unpacked() {
+            if (index == null) return cells.clone();
+            int[] result = new int[index.length];
+            for (int i = 0; i < result.length; i++) result[i] = palette[index[i] & 255];
+            return result;
+        }
+        /** Whether any cell satisfies the test; a packed section asks its few materials. */
+        boolean anyCell(java.util.function.IntPredicate test) {
+            for (int cell : index != null ? palette : cells) if (test.test(cell)) return true;
+            return false;
+        }
+        /** Whether both hold the very same arrays of cells. */
+        boolean sharesCells(TransportSection other) {
+            return index != null ? index == other.index && palette == other.palette : other.index == null && cells == other.cells;
+        }
+        boolean sameCells(TransportSection other) {
+            if (sharesCells(other)) return true;
+            if (index == null && other.index == null) return Arrays.equals(cells, other.cells);
+            int length = index != null ? index.length : cells.length;
+            if (length != (other.index != null ? other.index.length : other.cells.length)) return false;
+            for (int i = 0; i < length; i++) if (cell(i) != other.cell(i)) return false;
+            return true;
+        }
+        /** This section's cells with other heights and lights. */
+        TransportSection with(int[] tops, List<Source> sources) {
+            return new TransportSection(cells, tops, sources, index, palette);
+        }
+        /** This section with one cell changed, in arrays of its own. */
+        TransportSection withCell(int at, int cell, int[] tops, List<Source> sources) {
+            if (index == null) {
+                int[] changed = cells.clone();
+                changed[at] = cell;
+                return new TransportSection(changed, tops, sources);
+            }
+            int slot = 0;
+            while (slot < palette.length && palette[slot] != cell) slot++;
+            if (slot == 256) {
+                int[] changed = unpacked();
+                changed[at] = cell;
+                return new TransportSection(changed, tops, sources);
+            }
+            int[] materials = slot < palette.length ? palette : Arrays.copyOf(palette, slot + 1);
+            materials[slot] = cell;
+            byte[] changed = index.clone();
+            changed[at] = (byte) slot;
+            return new TransportSection(null, tops, sources, changed, materials);
+        }
         TransportSection reuseGeometry(TransportSection other) {
-            if (other == null || !Arrays.equals(cells, other.cells) || !Arrays.equals(tops, other.tops)) return this;
-            return sources.equals(other.sources) ? other : new TransportSection(other.cells, other.tops, sources);
+            if (other == null || !sameCells(other) || !Arrays.equals(tops, other.tops)) return this;
+            return sources.equals(other.sources) ? other : other.with(other.tops, sources);
         }
     }
 

@@ -402,6 +402,83 @@ class CoarseSceneTest {
         assertEquals(0, solve(capturedArchive, sun).incident(43, 0, 20, 1)[0]);
     }
 
+    private static CoarseScene.Image packedFloor() {
+        var raw = floor(List.of()).data();
+        raw.cells()[5 + 16 * (7 + 16 * 3)] = VoxelTransport.BLOCKER;
+        return new CoarseScene.Image(ShadowVolume.TransportSection.pack(raw.cells(), raw.tops(), raw.sources()), true);
+    }
+
+    @Test void aPackedSectionHoldsTheSameCellsInAQuarterOfTheMemory() {
+        int[] cells = new int[4096], tops = new int[256];
+        for (int i = 0; i < 4096; i++) cells[i] = i % 7 == 0 ? WHITE : i % 11 == 0 ? VoxelTransport.BLOCKER : VoxelTransport.AIR;
+        var raw = new ShadowVolume.TransportSection(cells, tops, List.of());
+        var packed = ShadowVolume.TransportSection.pack(cells, tops, List.of());
+        assertTrue(packed.packed());
+        assertNull(packed.cells());
+        assertEquals(3, packed.palette().length);
+        for (int i = 0; i < 4096; i++) assertEquals(cells[i], packed.cell(i));
+        assertArrayEquals(cells, packed.unpacked());
+        assertTrue(packed.sameCells(raw) && raw.sameCells(packed));
+        assertFalse(packed.sharesCells(raw));
+        assertTrue(packed.anyCell(CoarseScene::receiver));
+        // The same cells read again keep the section the scene already holds, packed or not.
+        assertSame(packed, raw.reuseGeometry(packed));
+        assertSame(raw, ShadowVolume.TransportSection.pack(cells.clone(), tops.clone(), List.of()).reuseGeometry(raw));
+
+        // One cell changed: arrays of its own, a material it holds found again and a new one added.
+        var known = packed.withCell(1, WHITE, tops, List.of());
+        assertEquals(WHITE, known.cell(1));
+        assertEquals(VoxelTransport.AIR, packed.cell(1));
+        assertEquals(3, known.palette().length);
+        assertFalse(known.sameCells(packed));
+        int red = VoxelTransport.DIFFUSE | 0xd02020;
+        var added = packed.withCell(1, red, tops, List.of());
+        assertEquals(red, added.cell(1));
+        assertEquals(4, added.palette().length);
+        assertEquals(3, packed.palette().length);
+        for (int i = 2; i < 4096; i++) assertEquals(cells[i], added.cell(i));
+
+        // More than 256 materials stay as they are; a packed section that meets its 257th is unpacked.
+        int[] many = new int[4096];
+        for (int i = 0; i < 4096; i++) many[i] = VoxelTransport.DIFFUSE | (i % 257);
+        assertFalse(ShadowVolume.TransportSection.pack(many, tops, List.of()).packed());
+        for (int i = 0; i < 4096; i++) many[i] = VoxelTransport.DIFFUSE | (i % 256);
+        var full = ShadowVolume.TransportSection.pack(many, tops, List.of());
+        assertTrue(full.packed());
+        var over = full.withCell(9, red, tops, List.of());
+        assertFalse(over.packed());
+        assertEquals(red, over.cells()[9]);
+        assertEquals(many[10], over.cells()[10]);
+    }
+
+    @Test void aPackedSectionSolvesAndIsEditedAsAnUnpackedOne() {
+        var plain = floor(List.of());
+        plain.data().cells()[5 + 16 * (7 + 16 * 3)] = VoxelTransport.BLOCKER;
+        var raw = scene(plain);
+        var packed = scene(packedFloor());
+        var expected = solve(raw.snapshot(), SUN);
+        var actual = solve(packed.snapshot(), SUN);
+        for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++)
+            assertArrayEquals(expected.incident(x, 0, z, 1), actual.incident(x, 0, z, 1));
+        assertEquals(VoxelTransport.BLOCKER, packed.snapshot().cell(5, 3, 7));
+
+        var before = packed.snapshot();
+        packed.blockEdited(new BlockPos(2, 2, 2),
+            new GiScene.Edit(VoxelTransport.AIR, WHITE, false, false, null, null), 0);
+        var after = packed.publish();
+        assertFalse(after.unchangedSince(before, 0, 0, 0, 0, 3, 0));
+        assertTrue(after.unchangedSince(before, 8, 0, 0, 9, 3, 0));
+        assertEquals(VoxelTransport.AIR, before.cell(2, 2, 2), "published scenes remain immutable");
+        assertEquals(WHITE, after.cell(2, 2, 2));
+        assertEquals(VoxelTransport.BLOCKER, after.cell(5, 3, 7));
+        // The same section read again, unpacked, keeps the identity tiles compare by.
+        var again = after;
+        int[] cells = new int[4096];
+        for (int i = 0; i < 4096; i++) cells[i] = after.cell(i & 15, i >> 8, i >> 4 & 15);
+        packed.set(0, 0, new CoarseScene.Image(new ShadowVolume.TransportSection(cells, new int[256], List.of()), true));
+        assertTrue(packed.publish().unchangedSince(again, 0, 0, 0, 0, 3, 0));
+    }
+
     @Test void decodedBlockEditChangesOnlyItsOwnSection() {
         var scene = scene(floor(List.of()));
         var before = scene.snapshot();

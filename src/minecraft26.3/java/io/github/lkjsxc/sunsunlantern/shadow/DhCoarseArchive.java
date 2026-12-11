@@ -702,7 +702,8 @@ final class DhCoarseArchive {
                 if (shared != null) own = shared;
                 else if (UNIFORM.size() < 64) UNIFORM.put(own[0], own);
             }
-            images.add(new CoarseScene.Image(new ShadowVolume.TransportSection(own, tops, List.copyOf(list)), receivers[section]));
+            images.add(new CoarseScene.Image(uniform ? new ShadowVolume.TransportSection(own, tops, List.copyOf(list))
+                : ShadowVolume.TransportSection.pack(own, tops, List.copyOf(list)), receivers[section]));
         }
         return new Decoded(first, List.copyOf(images));
     }

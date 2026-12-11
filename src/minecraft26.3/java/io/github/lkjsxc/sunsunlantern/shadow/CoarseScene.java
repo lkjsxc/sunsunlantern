@@ -261,9 +261,7 @@ final class CoarseScene {
             if (chunk == null) continue;
             var borrowed = near.sharedTransport(level, sx, sy, sz);
             if (borrowed != null) {
-                boolean hasReceiver = false;
-                for (int cell : borrowed.cells()) if (receiver(cell)) { hasReceiver = true; break; }
-                set(column, sy, new Image(borrowed, hasReceiver));
+                set(column, sy, new Image(borrowed, borrowed.anyCell(CoarseScene::receiver)));
                 continue;
             }
             int[] tops = columns[column].tops;
@@ -460,13 +458,15 @@ final class CoarseScene {
             var image = columns[column].images[sy - bounds.y];
             if (image == null) { dirty.set(index(column, sy)); scan = 0; continue; }
             var previous = image.data;
-            int[] cells = previous.cells(), tops = previous.tops();
+            int[] tops = previous.tops();
             List<Source> sources = previous.sources();
+            boolean cellChanged = false;
             if (sy == editedY) {
-                if (cells[cellIndex] != edit.before() && cells[cellIndex] != edit.after()) {
+                int cell = previous.cell(cellIndex);
+                if (cell != edit.before() && cell != edit.after()) {
                     set(column, sy, REVOKED_IMAGE); dirty.set(index(column, sy)); scan = 0; continue;
                 }
-                if (cells[cellIndex] != edit.after()) { cells = cells.clone(); cells[cellIndex] = edit.after(); }
+                cellChanged = cell != edit.after();
                 if (edit.source() != null || !sources.isEmpty()) {
                     var nextSources = new ArrayList<>(sources);
                     nextSources.removeIf(s -> s.x() == pos.getX() && s.y() == pos.getY() && s.z() == pos.getZ());
@@ -486,9 +486,9 @@ final class CoarseScene {
                     tops[at] = top;
                 }
             }
-            if (cells != previous.cells() || tops != previous.tops() || sources != previous.sources()) {
-                set(column, sy, new Image(new ShadowVolume.TransportSection(cells, tops, sources),
-                    image.receivers || receiver(edit.after())));
+            if (cellChanged || tops != previous.tops() || sources != previous.sources()) {
+                set(column, sy, new Image(cellChanged ? previous.withCell(cellIndex, edit.after(), tops, sources)
+                    : previous.with(tops, sources), image.receivers || receiver(edit.after())));
             }
         }
     }
@@ -621,7 +621,7 @@ final class CoarseScene {
     }
 
     private static boolean sameTransportGeometry(ShadowVolume.TransportSection first, ShadowVolume.TransportSection second) {
-        return first.cells() == second.cells() && first.tops() == second.tops() && (first == OPEN) == (second == OPEN);
+        return first.sharesCells(second) && first.tops() == second.tops() && (first == OPEN) == (second == OPEN);
     }
 
     private static ShadowVolume.TransportSection reuseGeometry(int sy, Image next, Image before) {
@@ -629,7 +629,7 @@ final class CoarseScene {
         boolean archived = next.archived || before.archived;
         if (archived && (next.data == OPEN) != (previous == OPEN)) return next.data;
         var data = next.data.reuseGeometry(previous);
-        if (!archived || sameTransportGeometry(data, previous) || !Arrays.equals(data.cells(), previous.cells())) return data;
+        if (!archived || sameTransportGeometry(data, previous) || !data.sameCells(previous)) return data;
 
         // DH only decodes heights within and above its vertical window. The
         // resident heightmap may locate a surface far below an archived one.
@@ -641,7 +641,7 @@ final class CoarseScene {
             if (Math.clamp(tops[i], floor, ceiling) != Math.clamp(oldTops[i], floor, ceiling)) return data;
         }
         return data.sources().equals(previous.sources()) ? previous
-            : new ShadowVolume.TransportSection(previous.cells(), oldTops, data.sources());
+            : previous.with(oldTops, data.sources());
     }
 
     /** Partial captures stay private until all 4096 voxels have been read. */
@@ -690,7 +690,9 @@ final class CoarseScene {
                 else if (shared.containsKey(first)) data = shared.get(first);
                 else if (shared.size() < 64) shared.put(first, data);
             }
-            return new Image(new ShadowVolume.TransportSection(data, tops, List.copyOf(sources)), receivers);
+            // A section of one material shares its cells with every other such section; any other is packed.
+            return new Image(uniform ? new ShadowVolume.TransportSection(data, tops, List.copyOf(sources))
+                : ShadowVolume.TransportSection.pack(data, tops, List.copyOf(sources)), receivers);
         }
     }
 
@@ -809,7 +811,7 @@ final class CoarseScene {
             int sx = x >> 4, sz = z >> 4;
             var image = section(sx, y >> 4, sz);
             if (image == null) return VoxelTransport.UNKNOWN;
-            return image.data.cells()[(x & 15) + 16 * ((z & 15) + 16 * (y & 15))];
+            return image.data.cell((x & 15) + 16 * ((z & 15) + 16 * (y & 15)));
         }
         @Override public boolean openSky(int x, int y, int z) {
             var image = section(x >> 4, y >> 4, z >> 4);
