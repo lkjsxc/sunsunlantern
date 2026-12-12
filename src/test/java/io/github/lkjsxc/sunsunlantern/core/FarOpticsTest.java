@@ -91,7 +91,7 @@ class FarOpticsTest {
         assertTrue(far.contains("vec3 lanternSolved = CoarseGrid.w == 6 ? vec3(0.0) : lanternCoarseValue("));
         assertTrue(far.contains("lanternCoarsePosition, CoarseGrid.w, lanternUseMesh)"));
         assertTrue(near.contains("displayed = mix(mesh, displayed, coverage)"));
-        assertTrue(near.contains("if (useMesh) {") && near.contains("lanternMeshNightWeight(lanternBlockSky)"));
+        assertTrue(near.contains("if (useMesh) {") && near.contains("lanternMeshFarWeight(lanternBlockSky)"));
         assertTrue(far.contains("lanternShown < 1.0 ? lanternMeshFarWeight(lanternCoarseBlockSky) : 0.0"));
         assertTrue(far.contains("mix(fragColor.rgb, lanternDisplay(lanternSolved, CoarseBeam.w), lanternShown)"));
         String defines = source("java/io/github/lkjsxc/sunsunlantern/shadow/DiffuseShaderDefines.java");

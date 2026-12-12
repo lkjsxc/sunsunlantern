@@ -112,6 +112,12 @@ public final class GiTerrain extends RenderPipeline {
     private static ByteBuffer staging;
     private static ByteBuffer mask;
     private static GpuBufferSlice frame;
+    private static GpuBufferSlice farShadows;
+    private static final boolean DISTANT = io.github.lkjsxc.sunsunlantern.far.DistantHorizonsSupport.available();
+    private static final BindGroupLayout FAR_LAYOUT = BindGroupLayout.builder()
+        .withUniform("LanternDistantMaterial", UniformType.UNIFORM_BUFFER)
+        .withUniform("LanternFarShadow0", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("LanternFarShadow1", UniformType.COMBINED_IMAGE_SAMPLER).build();
     private static ClientLevel world;
     private static GiScene scene;
     private static Domain domain;
@@ -173,17 +179,42 @@ public final class GiTerrain extends RenderPipeline {
             Map.of(ShaderType.VERTEX, shader, ShaderType.FRAGMENT, shader),
             original.getShaderDefines().withOverrides(settled ? DiffuseShaderDefines.SETTLED : DiffuseShaderDefines.LIGHT)
                 .withOverrides(shader.equals(ENTITY) ? ENTITY_DEFINES : ShaderDefines.EMPTY),
-            layouts(original), original.getColorTargetStates().toArray(ColorTargetState[]::new),
+            layouts(original, shader), original.getColorTargetStates().toArray(ColorTargetState[]::new),
             original.getDepthStencilState(), original.getPolygonMode(), original.isCull(),
             original.getVertexFormatBindings().toArray(VertexFormat[]::new), original.getPrimitiveTopology(),
             original.pushConstantSize(), original.getSortKey());
     }
 
-    private static ArrayList<BindGroupLayout> layouts(RenderPipeline original) {
+    private static ArrayList<BindGroupLayout> layouts(RenderPipeline original, Identifier shader) {
         var layouts = new ArrayList<>(original.getBindGroupLayouts());
         layouts.add(LAYOUT);
         layouts.add(CoarseTerrain.LAYOUT);
+        if (!shader.equals(ENTITY)) layouts.add(FAR_LAYOUT);
         return layouts;
+    }
+
+    /** The far terrain's Sun shadows for a chunk face whose tile has no table yet: the heights Distant
+     * Horizons terrain without a tile is shaded by. Without Distant Horizons the windows are empty and the
+     * shader reads neither texture. */
+    private static void bindFarShadows(RenderPass pass) {
+        if (farShadows == null) {
+            var device = RenderSystem.getDevice();
+            try (var stack = org.lwjgl.system.MemoryStack.stackPush()) {
+                var bytes = stack.calloc(32 + 48);
+                bytes.position(32);
+                if (DISTANT) FarShadows.uniforms(bytes);
+                bytes.position(0).limit(80);
+                farShadows = device.createCommandEncoder().transientMemory().uploadGpu(bytes,
+                    device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
+            }
+        }
+        pass.setUniform("LanternDistantMaterial", farShadows);
+        if (DISTANT) FarShadows.bind(pass);
+        else {
+            var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+            pass.setUniform("LanternFarShadow0", fieldView, nearest);
+            pass.setUniform("LanternFarShadow1", fieldView, nearest);
+        }
     }
 
     public static void registerStock(Consumer<RenderPipeline> register) {
@@ -334,6 +365,7 @@ public final class GiTerrain extends RenderPipeline {
         pass.setUniform("LanternRadianceValid", validityView, nearest);
         pass.setUniform("WorldBlocks", liveBlocks == null ? fieldView : liveBlocks, nearest);
         CoarseTerrain.bind(pass);
+        bindFarShadows(pass);
         return true;
     }
 
@@ -837,6 +869,7 @@ public final class GiTerrain extends RenderPipeline {
         CoarseTerrain.end();
         if (TRACE != null) TRACE.end(bound);
         frame = null;
+        farShadows = null;
         bound = false;
         prepared = false;
     }

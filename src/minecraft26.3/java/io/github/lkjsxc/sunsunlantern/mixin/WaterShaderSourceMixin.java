@@ -56,7 +56,7 @@ abstract class WaterShaderSourceMixin {
                 String replace = sodium ? "vec4 lanternAlbedo = color;\n    color *= v_Color;"
                     : ";\n    vec4 lanternAlbedo = color;\n    color *= vertexColor;";
                 callback.setReturnValue(source.replace(shaded, replace)
-                    .replace("void main() {", "#include <sunsunlantern:gi_terrain.glsl>\n\nvoid main() {")
+                    .replace("void main() {", "#include <sunsunlantern:gi_terrain.glsl>\n#include <sunsunlantern:far_shadow.glsl>\n\nvoid main() {")
                     .replace(finalColor, """
                         float coverage;
                         vec3 normal;
@@ -85,11 +85,17 @@ abstract class WaterShaderSourceMixin {
                             if (useMesh) {
                                 bool meshLit = any(greaterThan(lanternBlockSky, vec2(0.0)));
                                 vec3 mesh = meshLit ? color.rgb : vec3(0.0);
-                                float nightWeight = lanternMeshNightWeight(lanternBlockSky);
+                                // Until its tile has a table, a face the Sun does not reach takes the light
+                                // Distant Horizons terrain has without one: the open sky. The Sun is cut by
+                                // the face's own direction and by the far terrain's heights. Where the Sun
+                                // reaches by day the mesh keeps the light it brought.
+                                float nightWeight = lanternMeshFarWeight(lanternBlockSky);
                                 if (nightWeight > 0.0) {
-                                    vec3 night = lanternMeshNight(lanternAlbedo.rgb * localTint,
-                                        coarseNormal, lanternBlockSky.y);
-                                    mesh = mix(mesh, lanternDisplay(night, GiBeam.w), nightWeight);
+                                    vec3 local = lanternGiPosition + CoarseFraction.xyz;
+                                    vec3 night = lanternMeshFarShadowed(lanternAlbedo.rgb * localTint,
+                                        coarseNormal, lanternBlockSky.y, local);
+                                    float sunlit = CoarseMesh.w * lanternMeshFarSunShare(coarseNormal, lanternBlockSky.y, local);
+                                    mesh = mix(mesh, mix(lanternDisplay(night, GiBeam.w), mesh, sunlit), nightWeight);
                                 }
                                 displayed = mix(mesh, displayed, coverage);
                             }
