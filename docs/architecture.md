@@ -615,7 +615,10 @@ and voxel albedo. The far shader blends a shaded face with its coplanar
 neighbours in proportion to how alike their sky classes are: fully up to a
 twelfth apart, not at all from a quarter. Neighbouring patches count sky hits
 over ray sets of different sizes (31 of 60 beside 12 of 24 on one open wall),
-and an exact comparison left a hard edge between their rows. Fast and Full use the near solver's directions, reach and
+and an exact comparison left a hard edge between their rows. What lamps gave is
+shared by every solved face of the direction, as around the camera: seen from 16 blocks
+and more, the floor before a lava-lit room otherwise kept a bright row at the sill and a
+step to the square beyond it. Fast and Full use the near solver's directions, reach and
 sweep counts; no sub-block sun mask is computed for the coarse route.
 
 CoarseScene places receivers over normal render distance and the full world

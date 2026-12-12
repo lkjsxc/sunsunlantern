@@ -55,6 +55,8 @@ float lanternCoarseFade = 1.0;
 // lanternCoarseCompleted last found holds, between its tables, and below zero where glass coloured it.
 float lanternCoarseClass = 0.0;
 float lanternCoarseBeam = 0.0;
+// What lamps gave the face lanternCoarseCompleted last found, before the face reflects it.
+vec3 lanternCoarseLamps = vec3(0.0);
 // The same for the face lanternCoarseLevel last found, with its thirds; whether it keeps thirds.
 float lanternCoarseShare = 0.0;
 bool lanternCoarseMasked = false;
@@ -126,6 +128,7 @@ vec4 lanternCoarseTable(int detail, int firstRow, ivec3 cell, int face, vec3 alb
             vec3 fromLamps = layer == 1 || layer == 2 ? vec3(0.0)
                 : texelFetch(LanternCoarseLight, base + ivec2(3, 0), 0).rgb;
             vec3 value = fromBeam + fromSky + fromLamps;
+            lanternCoarseLamps = fromLamps;
             if (mode == 0 || mode == 1) {
                 value = giToLinear(albedo) * value;
                 if (emissive) value += lanternGlow(texelFetch(LanternCoarseLight, base + ivec2(4, 0), 0).rgb, giToLinear(albedo));
@@ -153,6 +156,7 @@ ivec2 lanternCoarseEntry(int level, ivec3 cell) {
 
 vec4 lanternCoarseCompleted(int level, ivec3 cell, int face, vec3 albedo, int mode) {
     lanternCoarseFade = 1.0;
+    lanternCoarseLamps = vec3(0.0);
     if (!lanternCoarseInside(level, cell)) return vec4(0.0);
     ivec2 at = lanternCoarseEntry(level, cell);
     ivec4 entry = texelFetch(LanternCoarseKeys, at, 0);
@@ -166,16 +170,19 @@ vec4 lanternCoarseCompleted(int level, ivec3 cell, int face, vec3 albedo, int mo
     if (prior.y == 0) return solved;
     float weight = clamp(float(CoarseOrigin.w - prior.z) / float(prior.w), 0.0, 1.0);
     if (weight >= 1.0) return solved;
+    vec3 lamps = lanternCoarseLamps;
     vec4 before = lanternCoarseTable(prior.y, prior.x, cell, face, albedo, mode);
     lanternCoarsePriorMask = lanternCoarseSunMask;
     lanternCoarseSunMask = sunMask;
-    if (before.a <= 0.0) return solved;
+    if (before.a <= 0.0) { lanternCoarseLamps = lamps; return solved; }
+    lanternCoarseLamps = mix(lanternCoarseLamps, lamps, weight);
     float beamBefore = lanternCoarseInBeam(lanternCoarseClass);
     lanternCoarseBeam = min(beamBefore, lanternCoarseBeam) < 0.0 ? -1.0 : mix(beamBefore, lanternCoarseBeam, weight);
     lanternCoarseFade = weight;
     return vec4(mix(before.rgb, solved.rgb, weight), solved.a == before.a ? solved.a : 1.0);
 }
 
+// A face beside this one and how far the two share their light; -1 without such a face, or where it glows.
 vec4 lanternCoarseNeighbor(int level, ivec3 cell, int face, vec3 albedo, float filterClass) {
     vec4 sampleValue = lanternCoarseCompleted(level, cell, face, albedo, 0);
     // Patches count sky hits over ray sets of different sizes, so one open
@@ -189,7 +196,7 @@ vec4 lanternCoarseNeighbor(int level, ivec3 cell, int face, vec3 albedo, float f
     if (filterClass >= 4.0) alike = float(sampleValue.a >= 4.0);
     // A beam coloured by glass is its own face's alone: such a face exchanges with none.
     if (filterClass >= 6.0 || sampleValue.a >= 6.0) alike = 0.0;
-    return vec4(sampleValue.rgb, sampleValue.a > 1.0 ? alike : 0.0);
+    return vec4(sampleValue.rgb, sampleValue.a > 1.0 ? alike : -1.0);
 }
 
 vec3 lanternCoarseInterpolate(int level, vec4 incident, vec3 local, vec3 axis, ivec3 cell, int face, vec3 albedo) {
@@ -202,15 +209,43 @@ vec3 lanternCoarseInterpolate(int level, vec4 incident, vec3 local, vec3 axis, i
     u *= delta.x < 0.0 ? -1 : 1;
     v *= delta.y < 0.0 ? -1 : 1;
     vec2 weight = abs(delta);
+    // What lamps gave has no edge where the sky's share changes: a lamp's light falls off evenly over a floor
+    // whatever sky each square sees. Shared by class alone, the floor before a lit doorway was drawn in
+    // squares, each of one brightness. Every solved face of the direction that does not glow shares the
+    // lamps' part (open), as lanternLampShare does around the camera; the rest shares by class (held).
+    vec3 lamps = lanternCoarseLamps;
     vec4 sideU = lanternCoarseNeighbor(level, cell + u, face, albedo, incident.a);
+    vec3 lampsU = lanternCoarseLamps;
     vec4 sideV = lanternCoarseNeighbor(level, cell + v, face, albedo, incident.a);
-    vec3 left = mix(incident.rgb, sideV.rgb, weight.y * sideV.a);
+    vec3 lampsV = lanternCoarseLamps;
+    vec2 open = vec2(float(sideU.a >= 0.0), float(sideV.a >= 0.0));
+    vec2 held = max(vec2(sideU.a, sideV.a), 0.0);
+    vec3 left = mix(incident.rgb, sideV.rgb, weight.y * held.y);
     vec3 right = sideU.rgb;
-    if (sideU.a * sideV.a > 0.0) {
+    float full = min(held.x, held.y);
+    // Without lamps the corner matters only where both sides share by class.
+    bool lit = lamps.r + lamps.g + lamps.b + lampsU.r + lampsU.g + lampsU.b + lampsV.r + lampsV.g + lampsV.b > 0.0;
+    float corner = -1.0;
+    vec3 lampsD = vec3(0.0);
+    if (open.x * open.y > 0.0 && (lit || full > 0.0)) {
         vec4 diagonal = lanternCoarseNeighbor(level, cell + u + v, face, albedo, incident.a);
-        right = mix(right, diagonal.rgb, weight.y * diagonal.a);
+        corner = diagonal.a;
+        lampsD = lanternCoarseLamps;
+        if (full > 0.0) right = mix(right, diagonal.rgb, weight.y * max(corner, 0.0));
+        full = min(full, corner);
     }
-    return mix(left, right, weight.x * sideU.a);
+    vec3 light = mix(left, right, weight.x * held.x);
+    // Where every neighbour shares fully the lamps' part is shared already.
+    if (lit && full < 0.999) {
+        vec3 rightHeld = lampsU, rightOpen = lampsU;
+        if (corner >= 0.0) {
+            if (held.x * held.y > 0.0) rightHeld = mix(lampsU, lampsD, weight.y * corner);
+            rightOpen = mix(lampsU, lampsD, weight.y);
+        }
+        light += giToLinear(albedo) * (mix(mix(lamps, lampsV, weight.y * open.y), rightOpen, weight.x * open.x)
+            - mix(mix(lamps, lampsV, weight.y * held.y), rightHeld, weight.x * held.x));
+    }
+    return light;
 }
 
 vec3 lanternMeshSky(vec3 reflectance, vec3 normal, float sky) {
