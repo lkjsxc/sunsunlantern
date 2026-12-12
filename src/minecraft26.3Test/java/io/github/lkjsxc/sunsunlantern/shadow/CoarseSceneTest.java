@@ -7,6 +7,7 @@ import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.CoarseFieldBuffers;
 import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
+import io.github.lkjsxc.sunsunlantern.core.GiCelestialAdmission;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.util.ArrayDeque;
@@ -248,6 +249,93 @@ class CoarseSceneTest {
         job.result.cancel(false);
         queue.remove().run();
         assertTrue(job.result.isCancelled());
+    }
+
+    private static CoarseScene openScene(int support) {
+        var scene = new CoarseScene();
+        scene.move(new CoarseScene.Bounds(-11, 0, -11, 23, 2, 23, support), 0);
+        var air = CoarseScene.airSection(1, new int[256]);
+        for (int i = 0; i < 23 * 23; i++) {
+            scene.set(i, 0, air);
+            scene.set(i, 1, air);
+        }
+        return scene;
+    }
+
+    @Test void aClippedTileNeedsRepairWhenItsRaySupportBecomesReceiverTerrain() {
+        var scene = openScene(1);
+        var initial = scene.publish();
+        var key = new CoarseTiles.Key(2, 0, 0);
+        var plan = CoarseTiles.Plan.of(key, CoarseTiles.Box.receivers(initial));
+        var missing = new CoarseTiles.Missing(plan, initial);
+        assertEquals(8, missing.clipped);
+        assertEquals(0, missing.absent);
+        assertFalse(missing.provisional(plan, initial));
+        // x=11 was already captured, but the old table stopped at x=10.
+        scene.move(new CoarseScene.Bounds(-10, 0, -11, 23, 2, 23, 1), 0);
+        var moved = scene.publish();
+        var wider = CoarseTiles.Plan.of(key, CoarseTiles.Box.receivers(moved));
+        assertTrue(missing.ready(wider, moved));
+        assertFalse(new CoarseTiles.Missing(wider, moved).provisional(wider, moved));
+    }
+
+    @Test void aShownPartialTileTakesOneFreshFirstPassWhenItsLastClientColumnArrives() {
+        var scene = openScene(0);
+        int firstColumn = 19 + 11 * 23, absent = firstColumn + 23, archived = absent + 1;
+        scene.set(firstColumn, 0, floor(List.of()));
+        scene.set(absent, 0, null);
+        var other = floor(List.of());
+        scene.set(archived, 0, new CoarseScene.Image(other.data(), true, true));
+        scene.set(firstColumn + 3, 0, null); // Outside the client disc, even when all requested chunks arrive.
+        var partial = scene.publish();
+        var key = new CoarseTiles.Key(2, 0, 0);
+        var plan = CoarseTiles.Plan.of(key, CoarseTiles.Box.receivers(partial));
+        var target = new GiCelestialAdmission.Source(1, SUN);
+        var tile = new CoarseTiles.Tile(key);
+        var first = new CoarseTiles(0, new CoarseTiles.Store(), 2);
+        assertEquals(CoarseTiles.Step.STARTED, first.consider(tile, plan, scene, partial, target, 0, true, Quality.FAST));
+        var initial = first.runningFor(key);
+        var before = initial.result.join();
+        first.settle(tile, initial, before);
+        tile.row = 42; // Stand in for the uploaded table without a graphics device.
+        assertEquals(2, tile.missing.absent);
+        assertEquals(1, tile.missing.archived);
+        assertEquals(0, tile.missing.clipped);
+        assertTrue(tile.displayed.provisional(plan, partial));
+
+        // An unrelated edit and the first arrival each leave a hole. Neither may use the first pass.
+        var next = new CoarseTiles(0, new CoarseTiles.Store(), 2);
+        scene.set(firstColumn + 1, 0, floor(List.of()));
+        assertEquals(CoarseTiles.Step.SHOWN, next.consider(tile, plan, scene, scene.publish(), target, 1, true, Quality.FAST));
+        scene.set(absent, 0, floor(List.of()));
+        assertEquals(CoarseTiles.Step.SHOWN, next.consider(tile, plan, scene, scene.publish(), target, 2, true, Quality.FAST));
+        assertEquals(0, next.started());
+
+        // Even an archive image replaced by identical client geometry completes the capture.
+        scene.set(archived, 0, other);
+        var complete = scene.publish();
+        assertEquals(CoarseTiles.Step.STARTED, next.consider(tile, plan, scene, complete, target, 3, true, Quality.FAST));
+        var repair = next.runningFor(key);
+        assertFalse(repair.again);
+        assertEquals(42, tile.row);
+        assertTrue(tile.displayed.provisional(plan, complete));
+        assertEquals(CoarseTiles.Step.CHECKED, next.consider(tile, plan, scene, complete, target, 4, true, Quality.FAST));
+        var after = repair.result.join();
+        assertFalse(after.relit());
+        assertTrue(after.field().faceCount() > before.field().faceCount());
+        next.settle(tile, repair, after);
+        assertEquals(1, next.started());
+        assertFalse(tile.displayed.provisional(plan, complete));
+        assertEquals(0, tile.missing.absent);
+        assertEquals(0, tile.missing.archived);
+
+        var settled = new CoarseTiles(0, new CoarseTiles.Store(), 2);
+        assertEquals(CoarseTiles.Step.SETTLED, settled.consider(tile, plan, scene, complete, target, 5, true, Quality.FAST));
+        assertEquals(CoarseTiles.Step.CHECKED, settled.consider(tile, plan, scene, complete, target, 6, false, Quality.FAST));
+        tile.checked = false;
+        scene.set(firstColumn + 1, 0, CoarseScene.airSection(1, new int[256]));
+        assertEquals(CoarseTiles.Step.STIRRING, settled.consider(tile, plan, scene, scene.publish(), target, 7, false, Quality.FAST));
+        assertEquals(0, settled.started());
     }
 
     @Test void unchangedUnloadReloadKeepsSnapshotAndSectionIdentity() {

@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -751,6 +752,35 @@ final class CoarseScene {
         int sectionDepth() { return sectionBounds.receiverDepth(); }
         /** Sections along x or z of the game's own chunks, not those read from Distant Horizons. */
         int residentWidth() { return sectionBounds.width - 2 * sectionBounds.archiveMargin; }
+        /** The client asks for a disc. The square's corners and the outer archive ring may never get a chunk. */
+        boolean expectsClient(int x, int z) {
+            var b = sectionBounds;
+            // update() adds one column of ray support beyond the render distance.
+            return level() == 0 && ChunkTrackingView.isInViewDistance(b.x + b.width / 2, b.z + b.depth / 2,
+                residentWidth() / 2 - 1, x, z);
+        }
+
+        /** Retained client images still count after an unload. A revoked section is unknown until recaptured. */
+        boolean clientColumn(int x, int z, int minY, int maxY) {
+            var column = column(x, z);
+            if (column == null) return false;
+            int first = Math.max(0, minY - sectionBounds.y);
+            int last = Math.min(column.images.length - 1, maxY - sectionBounds.y);
+            for (int i = first; i <= last; i++) {
+                var image = column.images[i];
+                if (image == null || image.data == REVOKED_IMAGE.data || image.archived) return false;
+            }
+            return true;
+        }
+
+        int archivedSections(int x, int z, int minY, int maxY) {
+            int count = 0;
+            for (int y = minY; y <= maxY; y++) {
+                var image = section(x, y, z);
+                if (image != null && image.archived) count++;
+            }
+            return count;
+        }
         int receiverSections() { return receivers; }
         /** With sections read from Distant Horizons, the blocks from the camera its terrain finds tiles for; else zero. */
         int archiveReach() { return sectionBounds.archiveMargin > 0 ? sectionBounds.reach() : 0; }

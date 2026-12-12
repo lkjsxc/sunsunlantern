@@ -19,6 +19,7 @@ import io.github.lkjsxc.sunsunlantern.core.GiDisplayHistory;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -54,8 +55,8 @@ import net.minecraft.world.phys.Vec3;
  *
  * <p>The worker takes the tiles a coming Sun waits for, then a tile that holds a
  * block edit, then the others in a walk outward from the camera; see
- * {@link #schedule}. Away from the camera a tile that shows nothing yet goes
- * before one that is only solved again. A block edited around the camera stops
+ * {@link #schedule}. Away from the camera a tile that shows nothing yet or can now complete a
+ * provisional table goes before one that is only solved again. A block edited around the camera stops
  * another tile's solve and has the tables that follow it uploaded in a frame;
  * see {@link #hurry}.
  *
@@ -168,6 +169,7 @@ final class CoarseTiles {
             return other.minX >= minX && other.minY >= minY && other.minZ >= minZ
                 && other.maxX <= maxX && other.maxY <= maxY && other.maxZ <= maxZ;
         }
+        boolean column(int x, int z) { return x >= minX && x <= maxX && z >= minZ && z <= maxZ; }
         CoarseField.Bounds blocks() {
             return new CoarseField.Bounds(minX << 4, minY << 4, minZ << 4,
                 (maxX - minX + 1) << 4, (maxY - minY + 1) << 4, (maxZ - minZ + 1) << 4);
@@ -193,6 +195,59 @@ final class CoarseTiles {
     }
 
     /**
+     * What the solve lacked. Keep the coordinates, since a column outside render distance today may be
+     * inside it on the next lap. Only the client disc counts against coverage. The archive alone supplies
+     * the outer ring and the entire merged level.
+     */
+    static final class Missing {
+        private final Plan plan;
+        private final BitSet columns = new BitSet(0);
+        final int absent, clipped, archived;
+
+        Missing(Plan plan, CoarseScene.Snapshot scene) {
+            this.plan = plan;
+            if (scene.level() != 0) { absent = clipped = archived = 0; return; }
+            Box sun = plan.sun, core = plan.core;
+            int missing = 0, images = 0, index = 0;
+            for (int z = sun.minZ; z <= sun.maxZ; z++) for (int x = sun.minX; x <= sun.maxX; x++, index++) {
+                if (scene.clientColumn(x, z, sun.minY, sun.maxY)) continue;
+                columns.set(index);
+                if (!scene.expectsClient(x, z)) continue;
+                missing++;
+                if (core.column(x, z)) images += scene.archivedSections(x, z, core.minY, core.maxY);
+            }
+            absent = missing;
+            archived = images;
+            // Only horizontal clipping can be undone by a move. The top and bottom of the world stay put.
+            int area = (core.maxX - core.minX + 1) * (core.maxZ - core.minZ + 1);
+            clipped = (Key.SECTIONS * Key.SECTIONS - area) * (core.maxY - core.minY + 1);
+        }
+
+        boolean provisional(Plan wanted, CoarseScene.Snapshot scene) {
+            Box core = wanted.core;
+            if (clipped > 0 && !plan.core.contains(core)) {
+                for (int z = core.minZ; z <= core.maxZ; z++) for (int x = core.minX; x <= core.maxX; x++)
+                    if (!plan.core.column(x, z) && scene.expectsClient(x, z)) return true;
+            }
+            int width = plan.sun.maxX - plan.sun.minX + 1;
+            for (int i = columns.nextSetBit(0); i >= 0; i = columns.nextSetBit(i + 1)) {
+                int x = plan.sun.minX + i % width, z = plan.sun.minZ + i / width;
+                if (wanted.sun.column(x, z) && scene.expectsClient(x, z)) return true;
+            }
+            return false;
+        }
+
+        /** Wait for the last missing column. A stream of individual arrivals must not take all the workers. */
+        boolean ready(Plan wanted, CoarseScene.Snapshot scene) {
+            if (!provisional(wanted, scene)) return false;
+            Box sun = wanted.sun;
+            for (int z = sun.minZ; z <= sun.maxZ; z++) for (int x = sun.minX; x <= sun.maxX; x++)
+                if (scene.expectsClient(x, z) && !scene.clientColumn(x, z, sun.minY, sun.maxY)) return false;
+            return true;
+        }
+    }
+
+    /**
      * @param atlas the table at block detail, or null when only the other was made
      * @param coarse the table at lower detail, made when neither the beam nor the sky reaches the tile, or null
      */
@@ -204,6 +259,7 @@ final class CoarseTiles {
         final Key key;
         final Plan plan;
         final CoarseScene.Snapshot scene;
+        final Missing missing;
         final long generation;
         // The Sun it is solved for.
         Sun sun;
@@ -225,6 +281,7 @@ final class CoarseTiles {
 
         Job(Key key, Plan plan, CoarseScene.Snapshot scene, long generation) {
             this.key = key; this.plan = plan; this.scene = scene; this.generation = generation;
+            missing = new Missing(plan, scene);
         }
 
         /** A prior field is passed only when nothing its links read has changed. */
@@ -295,6 +352,8 @@ final class CoarseTiles {
         // solve's rays read.
         Plan solved;
         CoarseScene.Witness scene;
+        // A staged table can wait for the Sun while the directory still shows a provisional one.
+        Missing missing, displayed;
         // The token of the capture last found to hold the blocks of this tile's solve unchanged.
         Object unchanged;
         long generation, checkedGeneration;
@@ -523,8 +582,7 @@ final class CoarseTiles {
     // its capture once that is read.
     private int orderX, orderY, orderZ, cursor, lapStarts, retry = Integer.MAX_VALUE;
     // A lap goes out twice. First it starts the tiles around the camera and, farther out, only
-    // tiles that show nothing: a far tile the camera is walking towards must not wait behind
-    // nearer ones that are solved again for a chunk that loaded under them. Then it goes back to
+    // tiles that show nothing or can now complete a provisional solve. Then it goes back to
     // the first shown tile that needs a solve. The tiles around the camera are never put off:
     // a block set there changes their light too.
     private boolean refresh, surfaceFirst;
@@ -626,7 +684,7 @@ final class CoarseTiles {
 
     /** giTiming only: how many of the tiles that hold receivers show a table. */
     private void logCoverage(CoarseScene.Snapshot captured, long now) {
-        int wanted = 0, shown = 0, sky = 0, skyShown = 0;
+        int wanted = 0, shown = 0, sky = 0, skyShown = 0, provisional = 0, provisionalSky = 0;
         for (Key key : order) {
             Plan plan = plan(key);
             if (plan == null) continue;
@@ -637,15 +695,21 @@ final class CoarseTiles {
             // A solve that found no face has nothing to show and is not waited for.
             boolean has = tile != null && (tile.row >= 0 || tile.solved != null);
             if (has) shown++;
-            if (captured.seesSky(core.minX, core.minZ, core.maxX, core.maxZ, core.maxY)) { sky++; if (has) skyShown++; }
+            boolean partial = has && tile.displayed != null && tile.displayed.provisional(plan, captured);
+            if (partial) provisional++;
+            if (captured.seesSky(core.minX, core.minZ, core.maxX, core.maxZ, core.maxY)) {
+                sky++;
+                if (partial) provisionalSky++;
+                else if (has) skyShown++;
+            }
         }
         int tables = 0;
         for (Tile tile : tiles.values()) if (tile.row >= 0) tables++;
         int linked = 0; long bytes = 0;
         for (Tile tile : tiles.values()) if (tile.field != null) { linked++; bytes += tile.fieldBytes; }
-        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={} linked={} linkBytes={} linkCap={} usedRows={} rows={} replaced={} tables={} sky={} skyShown={}",
+        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={} linked={} linkBytes={} linkCap={} usedRows={} rows={} replaced={} tables={} sky={} skyShown={} provisional={} provisionalSky={}",
             now, level, wanted, shown, running.size(), jobs, linked, bytes, FIELD_BYTES,
-            store.directory.usedRows(), store.directory.rows(), replaced, tables, sky, skyShown);
+            store.directory.usedRows(), store.directory.rows(), replaced, tables, sky, skyShown, provisional, provisionalSky);
     }
 
     /** Solves running or waiting on the worker. */
@@ -655,7 +719,7 @@ final class CoarseTiles {
     int started() { return started; }
     private int started;
 
-    private Job runningFor(Key key) {
+    Job runningFor(Key key) {
         for (Job job : running) if (job.key.equals(key)) return job;
         return null;
     }
@@ -692,8 +756,9 @@ final class CoarseTiles {
             // Nothing to show, or no room nearer than what is already shown.
             release(tile);
             settle(tile, job, done);
-            if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows=0 workerNs={} relit={}",
-                now, job.key, atlas.faces(), done.workerNs(), done.relit());
+            if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows=0 workerNs={} relit={} absent={} clipped={} archived={}",
+                now, job.key, atlas.faces(), done.workerNs(), done.relit(),
+                job.missing.absent, job.missing.clipped, job.missing.archived);
             trimFields();
             return;
         }
@@ -701,12 +766,14 @@ final class CoarseTiles {
         uploadedRows = 0; uploadNs = uploadPeakNs = 0;
     }
 
-    private void settle(Tile tile, Job job, Result done) {
+    void settle(Tile tile, Job job, Result done) {
         tile.celestial = done.celestialPeak();
         // A tile that leaves the Sun's steps out has no use for its ray links: at a render distance of 16 chunks
         // the caves' links filled the memory and eight sunlit tiles a step were solved whole for want of theirs.
         if (tile.celestial <= SUNLESS && !leads(tile.key)) { tile.field = null; tile.fieldBytes = 0; }
         tile.solved = job.plan; tile.generation = job.generation; tile.sun = job.sun;
+        tile.missing = job.missing;
+        if (tile.stagedRow < 0) tile.displayed = job.missing;
         // Plan.sun, the widest box the solve read.
         Box read = job.plan.sun;
         tile.scene = job.scene.witness(read.minX, read.minZ, read.maxX, read.maxZ); tile.unchanged = null;
@@ -729,8 +796,9 @@ final class CoarseTiles {
         write(tile, atlas);
         settle(tile, job, done);
         replaced++;
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} usedRows={} generation={} replaced=true shift={}",
-            now, job.key, atlas.faces(), atlas.height(), done.workerNs(), done.relit(), store.directory.usedRows(), job.generation, tile.shift);
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} usedRows={} generation={} replaced=true shift={} absent={} clipped={} archived={}",
+            now, job.key, atlas.faces(), atlas.height(), done.workerNs(), done.relit(), store.directory.usedRows(), job.generation, tile.shift,
+            job.missing.absent, job.missing.clipped, job.missing.archived);
         trimFields();
     }
 
@@ -825,6 +893,7 @@ final class CoarseTiles {
         store.directory.clear(level, tile.key.x, tile.key.y, tile.key.z);
         tile.row = tile.priorRow = tile.stagedRow = tile.spareRow = -1; tile.rows = tile.faces = 0;
         tile.shift = tile.stagedShift = 0; tile.lower = null;
+        tile.missing = tile.displayed = null;
     }
 
     private boolean anyDone() {
@@ -857,10 +926,11 @@ final class CoarseTiles {
         tile.stagedRow = uploading.row; tile.stagedRows = atlas.height(); tile.stagedFaces = atlas.faces();
         tile.stagedMask = atlas.mask(); tile.stagedShift = shift(atlas); tile.stagedGeneration = job.generation;
         settle(tile, job, uploading.done);
-        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} level={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} celestial={} shift={} phaseNs={}",
+        if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} level={} tile={} faces={} rows={} workerNs={} relit={} solved={} fieldBytes={} usedRows={} generation={} uploadNs={} uploadPeakNs={} detail={} celestial={} shift={} phaseNs={} absent={} clipped={} archived={}",
             now, level, job.key, atlas.faces(), atlas.height(), uploading.done.workerNs(), uploading.done.relit(),
             uploading.done.field().faceCount(), tile.fieldBytes, store.directory.usedRows(), job.generation, uploadNs, uploadPeakNs,
-            job.detail, uploading.done.celestialPeak(), tile.stagedShift, java.util.Arrays.toString(uploading.done.phaseNs()));
+            job.detail, uploading.done.celestialPeak(), tile.stagedShift, java.util.Arrays.toString(uploading.done.phaseNs()),
+            job.missing.absent, job.missing.clipped, job.missing.archived);
         uploading = null;
         trimFields();
     }
@@ -911,6 +981,7 @@ final class CoarseTiles {
             } else if (store.clockMs(clock) >= tile.appearStart + tile.appearMs) tile.appearMs = 0;
             tile.row = tile.stagedRow; tile.rows = tile.stagedRows; tile.faces = tile.stagedFaces;
             tile.mask = tile.stagedMask; tile.shift = tile.stagedShift;
+            tile.displayed = tile.missing;
             tile.stagedRow = -1;
             store.directory.set(level, key.x, key.y, key.z, tile.row, tile.mask, tile.shift, tile.appearStart, tile.appearMs);
             if (TIMING) LanternClient.LOGGER.info("GI tile show ns={} tile={} generation={} clock={} start={} duration={} fades={}",
@@ -1097,7 +1168,7 @@ final class CoarseTiles {
         }
     }
 
-    private enum Step { STARTED, WAITING, SHOWN, STIRRING, SETTLED, CHECKED }
+    enum Step { STARTED, WAITING, SHOWN, STIRRING, SETTLED, CHECKED }
 
     /**
      * Whether a tile away from the camera that already shows a table is being solved whole again for
@@ -1119,17 +1190,23 @@ final class CoarseTiles {
         // A coming Sun waits for the tiles around the camera and for nothing else.
         if (leading.generation() != shown.generation())
             for (Key key : order)
-                if (leads(key) && consider(key, capture, captured, shown, leading, now, false) == Step.STARTED) return true;
-        if (startEdited(capture, captured, shown, leading, now)) return true;
+                if (leads(key) && consider(key, capture, captured, leading, now, false) == Step.STARTED) return true;
+        if (startEdited(capture, captured, leading, now)) return true;
         surfaceFirst = SURFACE_FIRST && captured.seesSky(orderX, orderZ, orderX, orderZ, orderY);
         if (walkShown != leading.generation()) { walkShown = leading.generation(); walkFrom(0); }
         if (retry < cursor && capture.quiet()) { walkFrom(retry); retry = Integer.MAX_VALUE; }
         long deadline = System.nanoTime() + WALK_NS;
         while (cursor < order.size()) {
             Key key = order.get(cursor++);
-            // Its turn is above.
-            if (edited.contains(key)) continue;
-            Step step = consider(key, capture, captured, shown, leading, now, !refresh);
+            // A pending edit keeps its turn above, but must not strand an otherwise ready provisional
+            // tile behind the edit budget or the worker already solving a shown tile again.
+            boolean pendingEdit = edited.contains(key);
+            if (pendingEdit) {
+                Tile tile = tiles.get(key);
+                if (tile == null || tile.missing == null || !tile.missing.ready(plan(key), captured)) continue;
+            }
+            Step step = consider(key, capture, captured, leading, now, !refresh);
+            if (pendingEdit && step == Step.STARTED) edited.remove(key);
             if (step == Step.STARTED) { lapStarts++; return true; }
             if (step == Step.WAITING) retry = Math.min(retry, cursor - 1);
             if (step == Step.SHOWN || step == Step.STIRRING) shownWaiting = Math.min(shownWaiting, cursor - 1);
@@ -1149,8 +1226,7 @@ final class CoarseTiles {
 
     /** Starts the tile whose edit has waited longest and may lead. One whose capture is not
      * read yet goes back to the walk outward. */
-    private boolean startEdited(CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading,
-                                long now) {
+    private boolean startEdited(CoarseScene capture, CoarseScene.Snapshot captured, Source leading, long now) {
         if (edited.isEmpty()) return false;
         for (int pass = 0; pass < 2; pass++) {
             boolean near = pass == 0;
@@ -1167,7 +1243,7 @@ final class CoarseTiles {
                 Tile held = tiles.get(key);
                 if (held != null && (runningFor(key) != null || uploading != null && uploading.tile == held
                     || again && (held.row >= 0 || held.stagedRow >= 0))) continue;
-                Step step = consider(key, capture, captured, shown, leading, now, false);
+                Step step = consider(key, capture, captured, leading, now, false);
                 // Its blocks are still changing: it keeps its turn, as above.
                 if (step == Step.STIRRING) continue;
                 keys.remove();
@@ -1181,16 +1257,21 @@ final class CoarseTiles {
     }
 
     /** Starts the tile's solve if it needs one and everything its rays read has been captured.
-     * @param firstOnly leave a tile away from the camera that already shows a table for the lap's second time out */
-    private Step consider(Key key, CoarseScene capture, CoarseScene.Snapshot captured, Source shown, Source leading,
+     * @param firstOnly defer ordinary refreshes of distant shown tables until the second pass */
+    private Step consider(Key key, CoarseScene capture, CoarseScene.Snapshot captured, Source leading,
                           long now, boolean firstOnly) {
         Plan plan = plan(key);
         if (plan == null) return Step.CHECKED;
         Tile tile = tiles.computeIfAbsent(key, Tile::new);
+        return consider(tile, plan, capture, captured, leading, now, firstOnly, quality);
+    }
+
+    Step consider(Tile tile, Plan plan, CoarseScene capture, CoarseScene.Snapshot captured, Source target,
+                  long now, boolean firstOnly, Quality quality) {
+        Key key = tile.key;
         // Every tile is solved for the coming Sun as soon as it is proposed: a proposal is pinned until the near
         // field shows it, and a table that arrives before the release waits staged (show()). Waiting for the
         // release left the workers idle for a quarter to a half of a step that takes under a second.
-        Source target = leading;
         long generation = target.generation();
         if (tile.checked && tile.checkedGeneration == generation) return Step.CHECKED;
         // Its solve is under way: the walk goes on to the next tile.
@@ -1203,7 +1284,8 @@ final class CoarseTiles {
             tile.checked = true; tile.checkedGeneration = generation;
             return Step.SETTLED;
         }
-        Need need = tile.need(plan, captured, generation);
+        boolean repair = tile.missing != null && tile.missing.ready(plan, captured);
+        Need need = repair ? Need.FRESH : tile.need(plan, captured, generation);
         // Shown at lower detail and now around the camera: solved again, for the table at block detail.
         boolean refine = tile.row >= 0 && tile.shift != 0 && tile.stagedRow < 0 && leads(key);
         if (need == Need.NONE && !refine) {
@@ -1213,7 +1295,7 @@ final class CoarseTiles {
         // A tile away from the camera that neither the beam nor the sky reaches, directly or bounced, has nothing
         // that moves with the Sun: its table holds lamps' light alone. Deep caves were 64 of the 214 solves a step
         // at a render distance of 16 chunks, and three in five of them whole solves for links that did not fit.
-        if (tile.sunOnly && !leads(key) && tile.celestial <= SUNLESS) {
+        if (!repair && tile.sunOnly && !leads(key) && tile.celestial <= SUNLESS) {
             tile.checked = true; tile.checkedGeneration = generation;
             return Step.SETTLED;
         }
@@ -1227,10 +1309,11 @@ final class CoarseTiles {
         Box sunBox = plan.sun;
         if (!capture.capturedAround(sunBox.minX, sunBox.minY, sunBox.minZ, sunBox.maxX, sunBox.maxY, sunBox.maxZ))
             return Step.WAITING;
-        if (firstOnly && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0)) return Step.SHOWN;
+        boolean refreshShown = !repair && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0);
+        if (firstOnly && refreshShown) return Step.SHOWN;
         // Nor is a tile under the ground seen from the land above it: it has the second time out too.
         if (surfaceFirst && firstOnly && !leads(key) && tile.buried(plan, captured)) return Step.SHOWN;
-        boolean again = need == Need.FRESH && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0);
+        boolean again = need == Need.FRESH && refreshShown;
         if (again && STILL_NS > 0 && !tile.still(plan, captured, now)) return Step.STIRRING;
         if (again && solvingAgain()) return Step.SHOWN;
         tile.stirred = null; tile.stirredIn = null;

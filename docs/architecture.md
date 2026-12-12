@@ -658,11 +658,10 @@ CoarseTiles solves the far field in world-anchored tiles of four by four chunks
 and four sections of height on its own low-priority workers: a quarter of the
 processors, four at most (`-Dsunsunlantern.tileWorkers`). A tile's solve reads
 only the capture it was given and publishes its own core, so several run at
-once; tables are still uploaded one at a time. Only one of them at a time
-solves again, whole, a tile away from the camera that already shows a table:
-flowing water or lava in a cave asks for such solves without end, and they
-would otherwise take every worker from the tiles that show nothing yet. Such
-a tile also waits until the blocks its rays read have been still for five
+once. Tables are still uploaded one at a time. Only one worker at a time
+rebuilds distant shown tables for ordinary edits, so flowing water or lava
+in a cave leaves other workers free for tiles that show nothing yet.
+An edited tile also waits until the blocks its rays read have been still for five
 seconds, or have gone on changing for twenty
 (`-Dsunsunlantern.tileStillMs`, zero for no wait): water and lava finding
 their level in newly made caves change a section every second or two, and a
@@ -718,11 +717,22 @@ at render distance 32 over an ocean a frame took 13.7 ms, and takes 9.7 ms with
 the markers and the blocks, with the same picture.
 
 A tile is solved once every resident section its rays can read has been
-captured, because an unread neighbour would stop rays and publish shade that is
-not there. An 18-block gather ray reads two sections past the solve; the
-56-block Sun ray reads four sideways and up. A change within gather reach, or a
-domain that has grown over more of the tile, needs new ray links. A change only
-the Sun ray can read, or a new Sun, re-lights the tile with its links kept, at
+captured. A chunk that has yet to arrive can still stop a ray or leave faces
+out of the table. A block-detail solve records which columns in Sun-ray reach
+lacked client sections, including ones with only Distant Horizons images.
+Retained client images count across unloads. Only columns in Minecraft's
+current view distance count against completeness. The outer archive ring,
+corners beyond the game's chunk disc and merged levels rely on the archive.
+An old table also becomes provisional when the receiver domain grows over
+previously clipped sections inside that disc. Once all those client inputs
+are captured, any worker can rebuild the tile on the same pass as an unseen
+tile, without the edit wait. The old table stays up until the usual handoff.
+
+An 18-block gather ray reads two sections past the solve. The 56-block Sun
+ray reads four sideways and up. A change within gather reach, a domain
+that has grown over more of the tile or the completion of a provisional
+capture needs new ray links. An ordinary change only the Sun ray can read,
+or a new Sun, re-lights the tile with its links kept, at
 about a twentieth of the cost; links are kept within a memory budget, nearest
 tiles first. Crossing a chunk border therefore disturbs only tiles near the
 edge of the captured domain, and a domain that has moved away leaves a tile as
@@ -821,9 +831,10 @@ goes on from the tile it started and returns to the camera at its end, so a
 tile that keeps changing has one turn a lap and the farthest tile has its own.
 The walk starts over when the shown Sun changes, the camera crosses a section
 or a block beside the camera is edited, and goes back to a tile that was
-waiting for its capture once that is read. A lap goes out twice: first for the
-tiles around the camera and those that show nothing, then for shown tiles that
-need a solve again. A tile away from the camera with no cell under the open sky
+waiting for its capture once that is read. The first pass takes the tiles
+around the camera, those that show nothing and provisional tables ready to
+complete. The second pass refreshes the other shown tiles.
+A tile away from the camera with no cell under the open sky
 has the second time out too while the camera is under the sky itself
 (`-Dsunsunlantern.tileSurfaceFirst=false` puts it back in the first): flying at
 a render distance of 32 chunks, the tiles under the sky that showed nothing were
@@ -980,7 +991,13 @@ fixtures and frame marker conventions are in `tools/waves`.
 
 `-Dsunsunlantern.giTiming=true` logs each tile solve, publication and display
 change with its worker time, face count and rows in use, and each celestial
-proposal, admission and shared release.
+proposal, admission and shared release. In `GI tile publish`, `absent`
+counts columns missing client capture in view, `archived` counts archive
+images in the in-view core and `clipped` counts core sections cut off
+horizontally by the receiver domain at solve time. In `GI tile coverage`,
+`shown` includes `provisional` tables. `provisionalSky` counts those under
+open sky and `skyShown` counts only complete sky tables. A staged replacement
+changes these counts when it becomes visible.
 
 Crossed vertical terrain quads take incident light from the upward face directly
 under their column, looking down one extra cell for a two-block plant. Both sides
