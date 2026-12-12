@@ -184,7 +184,8 @@ public final class CoarseField {
     // gathers only the groups that see a group moved in the pass before or earlier in its own, so a pale
     // house does not send the hills around it round again.
     private boolean settles = !Boolean.getBoolean("sunsunlantern.fixedBounces");
-    private java.util.BitSet movedBefore = new java.util.BitSet(), movedNow = new java.util.BitSet();
+    private int[] movedAt;
+    private boolean movedNow;
     private long settlePasses;
     private boolean refiningSky, skyBlockedByGeometry, primaryStarted, topologyComplete, hasEmitterLight;
     private boolean edgeDetail = true, parked;
@@ -317,8 +318,7 @@ public final class CoarseField {
         primaryStarted = false;
         Arrays.fill(phaseNs, 0);
         sweep = 1;
-        movedBefore.clear();
-        movedNow.clear();
+        movedNow = false;
         if (topologyComplete) phase = memberCount == 0 ? Phase.COMPLETE : Phase.PRIMARY;
         if (parked) {
             parked = false;
@@ -698,14 +698,16 @@ public final class CoarseField {
         firstOrder = buffers.order(0, length);
         finalOrder = quality.finalSweep() > 1 ? buffers.order(1, length) : firstOrder;
         spareOrder = quality.finalSweep() > 2 ? buffers.order(2, length) : null;
+        movedAt = settles ? buffers.movedAt(groupCount) : null;
         phase = Phase.BOUNCE;
     }
 
     /** A step is one group, all its kinds of light at once. Sweep one preserves the near solver's exact first bounce. */
     private void bounceStep() {
         int group = bounceCursor, from = group == 0 ? 0 : groupHitEnd[group - 1], to = groupHitEnd[group];
-        int rays = directions(group).length, at = group * stride, kinds = stride / 3;
+        int rays = directions(group).length, at = group * stride;
         if (sweep == 1) {
+            int kinds = stride / 3;
             for (int kind = 0; kind < kinds; kind++) {
                 // The part of a face's primary this kind continues: 0 all, 3 without lamps, 6 the beam.
                 int offset = kind == kinds - 1 ? 6 : 3 * kind;
@@ -720,59 +722,86 @@ public final class CoarseField {
                 firstOrder[at + 3 * kind + 1] = green / rays;
                 firstOrder[at + 3 * kind + 2] = blue / rays;
             }
-        } else {
-            // The order before this one is in spareOrder, or in firstOrder for the second.
-            float[] before = sweep == 2 ? firstOrder : spareOrder;
-            boolean settling = sweep > quality.finalSweep(), due = !settling, moved = false;
-            for (int i = from; i < to && !due; i++) {
-                int seen = memberGroup[hitMember.get(i)];
-                due = movedBefore.get(seen) || movedNow.get(seen);
-            }
-            if (!due) kinds = 0;
-            for (int kind = 0; kind < kinds; kind++) {
-                int offset = kind == kinds - 1 ? 6 : 3 * kind;
-                double red = 0, green = 0, blue = 0;
-                for (int i = from; i < to; i++) {
-                    int hit = hitMember.get(i), donor = 9 * hit + offset, material = memberMaterial[hit];
-                    int indirect = memberGroup[hit] * stride + 3 * kind;
-                    red += VoxelTransport.albedo(material, 0) * ((double) primary[donor] + before[indirect]);
-                    green += VoxelTransport.albedo(material, 1) * ((double) primary[donor + 1] + before[indirect + 1]);
-                    blue += VoxelTransport.albedo(material, 2) * ((double) primary[donor + 2] + before[indirect + 2]);
-                }
-                float r = (float) (red / rays), g = (float) (green / rays), b = (float) (blue / rays);
-                if (sweep >= quality.finalSweep() && settles && !moved) {
-                    // Against the order before in the last sweep, against the pass before in a settling pass.
-                    float[] was = settling ? finalOrder : before;
-                    int lit = 9 * groupRepresentative[group] + offset, old = at + 3 * kind;
-                    moved = settleStep(r, was[old], primary[lit]) || settleStep(g, was[old + 1], primary[lit + 1])
-                        || settleStep(b, was[old + 2], primary[lit + 2]);
-                }
-                finalOrder[at + 3 * kind] = r;
-                finalOrder[at + 3 * kind + 1] = g;
-                finalOrder[at + 3 * kind + 2] = b;
-            }
-            if (moved) movedNow.set(group);
+        } else if (sweep <= quality.finalSweep() || seesMovement(from, to)) {
+            higherBounce(group, from, to, rays, at);
         }
         if (++bounceCursor == groupCount) {
             bounceCursor = 0;
             if (++sweep > quality.finalSweep()) {
-                if (!movedNow.isEmpty() && sweep <= quality.finalSweep() + DiffuseField.SETTLE_PASSES) {
+                if (movedNow && sweep <= quality.finalSweep() + DiffuseField.SETTLE_PASSES) {
                     // Another pass, reading the last order where it is written.
-                    var swap = movedBefore; movedBefore = movedNow; movedNow = swap;
-                    movedNow.clear();
+                    movedNow = false;
                     spareOrder = finalOrder;
                     settlePasses++;
                     return;
                 }
                 // The order before the last is of no more use until the next Sun.
                 spareOrder = null;
-                movedBefore.clear();
-                movedNow.clear();
+                movedAt = null;
                 phase = Phase.COMPLETE;
             } else if (sweep > 2) {
                 float[] swap = spareOrder; spareOrder = finalOrder; finalOrder = swap;
             }
         }
+    }
+
+    // A single sweep number covers changes from both the previous pass and the part
+    // of this in-place pass already visited. Unchanged groups keep their last number.
+    private boolean seesMovement(int from, int to) {
+        for (int i = from; i < to; i++) {
+            int seen = memberGroup[hitMember.get(i)];
+            if (movedAt[seen] >= sweep - 1) return true;
+        }
+        return false;
+    }
+
+    // Walk each link once for all kinds of light. Keep every sum in ray order and add
+    // the previous bounce to the hit face's primary in double precision before reflecting it.
+    private void higherBounce(int group, int from, int to, int rays, int at) {
+        float[] before = sweep == 2 ? firstOrder : spareOrder;
+        int beam = stride - 3;
+        double red = 0, green = 0, blue = 0;
+        double celestialRed = 0, celestialGreen = 0, celestialBlue = 0;
+        double beamRed = 0, beamGreen = 0, beamBlue = 0;
+        for (int i = from; i < to; i++) {
+            int hit = hitMember.get(i), donor = 9 * hit, material = memberMaterial[hit];
+            int indirect = memberGroup[hit] * stride;
+            double r = VoxelTransport.albedo(material, 0);
+            double g = VoxelTransport.albedo(material, 1);
+            double b = VoxelTransport.albedo(material, 2);
+            red += r * ((double) primary[donor] + before[indirect]);
+            green += g * ((double) primary[donor + 1] + before[indirect + 1]);
+            blue += b * ((double) primary[donor + 2] + before[indirect + 2]);
+            if (hasEmitterLight) {
+                celestialRed += r * ((double) primary[donor + 3] + before[indirect + 3]);
+                celestialGreen += g * ((double) primary[donor + 4] + before[indirect + 4]);
+                celestialBlue += b * ((double) primary[donor + 5] + before[indirect + 5]);
+            }
+            beamRed += r * ((double) primary[donor + 6] + before[indirect + beam]);
+            beamGreen += g * ((double) primary[donor + 7] + before[indirect + beam + 1]);
+            beamBlue += b * ((double) primary[donor + 8] + before[indirect + beam + 2]);
+        }
+        int lit = 9 * groupRepresentative[group];
+        // On a settling pass the previous order is also the destination. Compare each kind
+        // before overwriting it, even though earlier groups may already have moved.
+        float[] was = sweep >= quality.finalSweep() && settles ? before : null;
+        boolean moved = writeOrder(at, lit, was, rays, red, green, blue);
+        if (hasEmitterLight) moved |= writeOrder(at + 3, lit + 3, was, rays, celestialRed, celestialGreen, celestialBlue);
+        moved |= writeOrder(at + beam, lit + 6, was, rays, beamRed, beamGreen, beamBlue);
+        if (moved) {
+            movedNow = true;
+            movedAt[group] = sweep;
+        }
+    }
+
+    private boolean writeOrder(int at, int lit, float[] was, int rays, double red, double green, double blue) {
+        float r = (float) (red / rays), g = (float) (green / rays), b = (float) (blue / rays);
+        boolean moved = was != null && (settleStep(r, was[at], primary[lit])
+            || settleStep(g, was[at + 1], primary[lit + 1]) || settleStep(b, was[at + 2], primary[lit + 2]));
+        finalOrder[at] = r;
+        finalOrder[at + 1] = g;
+        finalOrder[at + 2] = b;
+        return moved;
     }
 
     /** The face at this place, or -1. */

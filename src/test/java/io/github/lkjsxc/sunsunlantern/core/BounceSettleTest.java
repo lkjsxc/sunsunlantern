@@ -172,6 +172,50 @@ final class BounceSettleTest {
         return field;
     }
 
+    @Test void fixedFarSweepsKeepTheBeamAndDaylightSeparateWhenATorchIsPresent() {
+        var beam = new Sun(0, 1, 0, 1, NOON.red(), NOON.green(), NOON.blue(), 0, 0, 0, 0);
+        for (Quality quality : Quality.values()) {
+            var scene = new Ground(QUARTZ).aperture();
+            // Fixed sweeps give each combination exactly the same number of iterations.
+            var sun = far(scene, beam, quality, false).snapshot().samples();
+            var daylight = far(scene, NOON, quality, false).snapshot().samples();
+            var lit = far(scene.torch(), NOON, quality, false).snapshot().samples();
+            assertEquals(sun.size(), lit.size());
+            assertEquals(daylight.size(), lit.size());
+            assertTrue(lit.stream().anyMatch(p -> !p.higherBounce().equals(p.celestialHigher())));
+            assertTrue(lit.stream().anyMatch(p -> !p.celestialHigher().equals(p.solarHigher())));
+            for (int i = 0; i < lit.size(); i++) {
+                var patch = lit.get(i);
+                assertEquals(sun.get(i).firstBounce(), patch.solarFirst());
+                assertEquals(sun.get(i).higherBounce(), patch.solarHigher());
+                assertEquals(daylight.get(i).firstBounce(), patch.celestialFirst());
+                assertEquals(daylight.get(i).higherBounce(), patch.celestialHigher());
+                assertEquals(sun.get(i).higherBounce(), daylight.get(i).solarHigher());
+            }
+        }
+    }
+
+    @Test void aReusedBankForgetsWhichGroupsMovedInThePreviousSolve() {
+        var bank = new CoarseFieldBuffers();
+        var bounds = new CoarseField.Bounds(0, 0, 0, 24, 24, 24);
+        var warm = new CoarseField(new Ground(QUARTZ).aperture().torch(), bounds, DARK, Quality.FULL, 0, bank);
+        while (!warm.complete()) warm.advance(1_000_000);
+        assertTrue(warm.settlePasses() > 0);
+        warm.park();
+
+        // Stone settles sooner. Stale movement can change the light without changing the pass count.
+        var scene = new Ground(STONE).aperture();
+        var reused = new CoarseField(scene, bounds, NOON, Quality.FAST, 0, bank);
+        while (!reused.complete()) reused.advance(1_000_000);
+        var fresh = far(scene, NOON, Quality.FAST, true);
+        assertTrue(fresh.settlePasses() > 0);
+        assertEquals(fresh.settlePasses(), reused.settlePasses());
+        var expected = fresh.snapshot().samples();
+        var actual = reused.snapshot().samples();
+        assertEquals(expected.size(), actual.size());
+        for (int i = 0; i < expected.size(); i++) assertEquals(expected.get(i), actual.get(i));
+    }
+
     @Test void theFarSolverSettlesAsTheNearOneDoes() {
         for (int colour : new int[] {STONE, SAND, QUARTZ}) {
             for (Quality quality : Quality.values()) {

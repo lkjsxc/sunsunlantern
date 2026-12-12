@@ -9,7 +9,7 @@ import java.util.Arrays;
  * its buffers; immutable snapshots and atlases never refer to them.
  */
 public final class CoarseFieldBuffers {
-    private int[] emission, table;
+    private int[] emission, table, movedAt;
     private short[] detail;
     private byte[] air;
     private float[] primary;
@@ -31,6 +31,15 @@ public final class CoarseFieldBuffers {
             allocations++;
         }
         return emission; // Every member is written by primaryStep.
+    }
+
+    // A later solve can restart at a different quality and reuse any worker's bank.
+    int[] movedAt(int length) {
+        if (movedAt == null || movedAt.length < length) {
+            movedAt = new int[room(movedAt == null, length)];
+            allocations++;
+        } else Arrays.fill(movedAt, 0, length, 0);
+        return movedAt;
     }
 
     int[] table(int length) {
@@ -88,6 +97,7 @@ public final class CoarseFieldBuffers {
         long bytes = 128;
         if (air != null) bytes += 32L + air.length;
         if (emission != null) bytes += 32L + 4L * emission.length;
+        if (movedAt != null) bytes += 32L + 4L * movedAt.length;
         if (table != null) bytes += 32L + 4L * table.length;
         if (detail != null) bytes += 32L + 2L * detail.length;
         if (primary != null) bytes += 32L + 4L * primary.length;
