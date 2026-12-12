@@ -210,6 +210,8 @@ final class CoarseTiles {
         final CompletableFuture<Result> result = new CompletableFuture<>();
         // The tile that asked. One that left the domain and came back is another tile.
         Tile tile;
+        int revision;
+        boolean handoff, obsolete;
         // Started ahead of the walk outward, for an edit.
         boolean edit;
         // A whole solve of a tile away from the camera that already shows a table.
@@ -289,8 +291,17 @@ final class CoarseTiles {
     /** LOST: only the Sun changed, but the ray links were given up for memory, so the solve is whole. */
     enum Need { NONE, RELIGHT, LOST, FRESH }
 
+    // settle() can describe a future Sun while the directory still points at an
+    // earlier solve. Only the displayed table can cross the handoff.
+    record Displayed(Plan plan, CoarseScene.Witness scene, long generation, int revision) {}
+
     static final class Tile {
         final Key key;
+        int revision, solvedRevision;
+        Displayed displayed;
+        // While retained, one bit per chunk in each vertical half. A completed
+        // chunk cannot fall back to the old table again if its new one is evicted.
+        long[] handedOver;
         // The plan and Sun of the solve whose result this tile shows, and the columns of its capture that the
         // solve's rays read.
         Plan solved;
@@ -356,6 +367,10 @@ final class CoarseTiles {
 
         Tile(Key key) { this.key = key; }
 
+        void displayed() {
+            displayed = new Displayed(solved, scene, generation, solvedRevision);
+        }
+
         Need need(Plan plan, CoarseScene.Snapshot captured, long sunGeneration) {
             sunOnly = false;
             if (solved == null || !solved.solve.contains(plan.solve)) return Need.FRESH;
@@ -409,6 +424,9 @@ final class CoarseTiles {
         private double clockBase = Double.NaN;
         // Moves on when the directory is made again: every set forgets its tiles.
         private int epoch;
+
+        Store() {}
+        Store(CoarseTileDirectory directory) { this.directory = directory; }
 
         GpuTextureView keysView() { return keysView; }
         GpuTextureView lightView() { return lightView; }
@@ -574,6 +592,124 @@ final class CoarseTiles {
 
     boolean ready() { return !failed && store.keysView != null; }
 
+    Tile tile(Key key) { return tiles.computeIfAbsent(key, Tile::new); }
+
+    private static boolean inside(CoarseScene.Hole hole, Key key) {
+        return hole != null && hole.contains(key.x * Key.SECTIONS, key.z * Key.SECTIONS);
+    }
+
+    /** Before either set publishes, prevent a late completion from crossing
+     * the boundary. A stale first block solve must not retire the old table.
+     * Ordinary replacements of shown block tables keep their edit policy. */
+    void guard(CoarseTiles blocks, CoarseScene.Snapshot fine, CoarseScene.Snapshot merged) {
+        if (epoch != store.epoch || blocks.epoch != store.epoch) return;
+        guardJobs(merged.hole(), merged, this);
+        blocks.guardJobs(merged.hole(), fine, this);
+    }
+
+    private void guardJobs(CoarseScene.Hole hole, CoarseScene.Snapshot captured, CoarseTiles parents) {
+        for (Job job : running) guard(job, hole, captured, parents);
+        if (uploading != null) {
+            guard(uploading.job, hole, captured, parents);
+            if (uploading.job.obsolete) {
+                store.directory.free(uploading.row, uploading.atlas.height());
+                uploading.tile.field = null;
+                uploading.tile.fieldBytes = 0;
+                uploading.tile.lower = null;
+                uploading = null;
+            }
+        }
+    }
+
+    void guard(Job job, CoarseScene.Hole hole, CoarseScene.Snapshot captured, CoarseTiles parents) {
+        if (job.obsolete) return;
+        if (level == 1) {
+            if (inside(hole, job.key)) job.obsolete = true;
+            return;
+        }
+        if (!job.handoff) {
+            if (job.tile.row >= 0 || hole == null) return;
+            Key parent = new Key(job.key.x >> 1, job.key.y >> 1, job.key.z >> 1);
+            Tile source = parents.tiles.get(parent);
+            if (source == null || source.row < 0 || !inside(hole, parent)) return;
+            job.handoff = true;
+        }
+        // The worker can finish between this check and acceptDone in the same frame.
+        Box read = job.plan.sun;
+        if (job.tile.revision != job.revision || job.scene != captured && !captured.matches(
+            job.scene.witness(read.minX, read.minZ, read.maxX, read.maxZ), read)) job.obsolete = true;
+    }
+
+    interface Residency { boolean loaded(int sx, int sz); }
+
+    /** After block publication and before the merged set's walk, keep only
+     * already displayed rows. Neither a solve nor a partial upload qualifies. */
+    void handoff(CoarseTiles blocks, Residency residency, CoarseScene.Snapshot fine,
+                 CoarseScene.Snapshot merged, long generation) {
+        if (epoch != store.epoch) return;
+        var hole = merged.hole();
+        if (hole == null && orderHole == null) return;
+        for (Tile tile : tiles.values()) {
+            Key key = tile.key;
+            boolean inside = inside(hole, key);
+            if (!inside && tile.handedOver == null) continue;
+            Displayed source = tile.displayed;
+            if (source == null && tile.stagedRow < 0) continue;
+            boolean valid = source != null && source.generation == generation && source.revision == tile.revision
+                && merged.matches(source.scene, source.plan.sun);
+            if (!inside && valid) {
+                store.directory.clearPrior(level, key.x, key.y, key.z);
+                store.directory.set(level, key.x, key.y, key.z, tile.row, tile.mask, 0, 0);
+                tile.handedOver = null;
+                continue;
+            }
+            if (valid && tile.handedOver == null) tile.handedOver = new long[2];
+            long lower = valid ? pending(blocks, residency, fine, merged, tile, 0) : 0;
+            long upper = valid ? pending(blocks, residency, fine, merged, tile, 1) : 0;
+            // The staged solve can be for a different Sun or different geometry.
+            // The old table needs only its own witness, never links or fade rows.
+            tile.solved = null; tile.scene = null; tile.field = null; tile.fieldBytes = 0;
+            tile.stirred = null; tile.checked = false;
+            if ((lower | upper) == 0) {
+                release(tile);
+                continue;
+            }
+            releaseAlternates(tile);
+            store.directory.retain(key.x, key.y, key.z, tile.row, tile.mask, lower, upper);
+        }
+    }
+
+    /** Four block tiles per half, sixteen independently resident chunks per tile. */
+    private static long pending(CoarseTiles blocks, Residency residency, CoarseScene.Snapshot fine,
+                                CoarseScene.Snapshot merged, Tile tile, int half) {
+        Key key = tile.key;
+        long mask = 0;
+        int ty = key.y * 2 + half;
+        for (int z = 0; z < 8; z += 4) for (int x = 0; x < 8; x += 4) {
+            long chunks = 0;
+            boolean unread = false;
+            for (int dz = z; dz < z + 4; dz++) for (int dx = x; dx < x + 4; dx++) {
+                long bit = 1L << (dx + 8 * dz);
+                if ((tile.handedOver[half] & bit) != 0) continue;
+                int sx = 8 * key.x + dx, sz = 8 * key.z + dz;
+                if (!residency.loaded(sx, sz) || !merged.mergedReceivers(sx >> 1, ty * 2, sz >> 1)) continue;
+                switch (fine.slice(sx, ty * 4, sz)) {
+                    case UNREAD -> { chunks |= bit; unread = true; }
+                    case RECEIVERS -> chunks |= bit;
+                    case EMPTY, REVOKED -> { }
+                }
+            }
+            if (chunks == 0) continue;
+            var block = blocks.tiles.get(new Key(key.x * 2 + x / 4, ty, key.z * 2 + z / 4));
+            if (!unread && block != null && block.displayed != null && block.displayed.revision == block.revision
+                && block.displayed.generation >= tile.displayed.generation
+                && block.displayed.plan.core.contains(block.key.sections().intersect(Box.receivers(fine)))
+                && fine.matches(block.displayed.scene, block.displayed.plan.sun)) tile.handedOver[half] |= chunks;
+            else mask |= chunks;
+        }
+        return mask;
+    }
+
     /**
      * @param shown the Sun the near field displays
      * @param leading the proposed or admitted Sun the near field will display next, or {@code shown}
@@ -674,7 +810,7 @@ final class CoarseTiles {
         Result done = job.result.join();
         editNs = job.edit ? editNs + done.workerNs() : Math.max(0, editNs - done.workerNs());
         Tile tile = tiles.get(job.key);
-        if (tile == null || tile != job.tile) return;
+        if (tile == null || tile != job.tile || job.obsolete) return;
         tile.field = done.field();
         tile.fieldBytes = done.field().approximateBytes();
         // Block detail around the camera, and for a tile that shows it until the camera is KEEP tiles away.
@@ -692,6 +828,7 @@ final class CoarseTiles {
             // Nothing to show, or no room nearer than what is already shown.
             release(tile);
             settle(tile, job, done);
+            if (level == 0 && atlas.faces() == 0) tile.displayed();
             if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows=0 workerNs={} relit={}",
                 now, job.key, atlas.faces(), done.workerNs(), done.relit());
             trimFields();
@@ -707,6 +844,7 @@ final class CoarseTiles {
         // the caves' links filled the memory and eight sunlit tiles a step were solved whole for want of theirs.
         if (tile.celestial <= SUNLESS && !leads(tile.key)) { tile.field = null; tile.fieldBytes = 0; }
         tile.solved = job.plan; tile.generation = job.generation; tile.sun = job.sun;
+        tile.solvedRevision = job.revision;
         // Plan.sun, the widest box the solve read.
         Box read = job.plan.sun;
         tile.scene = job.scene.witness(read.minX, read.minZ, read.maxX, read.maxZ); tile.unchanged = null;
@@ -728,6 +866,7 @@ final class CoarseTiles {
     private void replace(Tile tile, Job job, Result done, CoarseAtlas atlas, long now) {
         write(tile, atlas);
         settle(tile, job, done);
+        tile.displayed();
         replaced++;
         if (TIMING) LanternClient.LOGGER.info("GI tile publish ns={} tile={} faces={} rows={} workerNs={} relit={} usedRows={} generation={} replaced=true shift={}",
             now, job.key, atlas.faces(), atlas.height(), done.workerNs(), done.relit(), store.directory.usedRows(), job.generation, tile.shift);
@@ -819,12 +958,19 @@ final class CoarseTiles {
 
     private void release(Tile tile) {
         if (tile.row >= 0) store.directory.free(tile.row, tile.rows);
+        releaseAlternates(tile);
+        store.directory.clear(level, tile.key.x, tile.key.y, tile.key.z);
+        tile.displayed = null;
+        tile.handedOver = null;
+        tile.row = -1; tile.rows = tile.faces = 0;
+        tile.shift = tile.stagedShift = 0; tile.lower = null;
+    }
+
+    private void releaseAlternates(Tile tile) {
         if (tile.priorRow >= 0) store.directory.free(tile.priorRow, tile.priorRows);
         if (tile.stagedRow >= 0) store.directory.free(tile.stagedRow, tile.stagedRows);
         if (tile.spareRow >= 0) store.directory.free(tile.spareRow, tile.spareRows);
-        store.directory.clear(level, tile.key.x, tile.key.y, tile.key.z);
-        tile.row = tile.priorRow = tile.stagedRow = tile.spareRow = -1; tile.rows = tile.faces = 0;
-        tile.shift = tile.stagedShift = 0; tile.lower = null;
+        tile.priorRow = tile.stagedRow = tile.spareRow = -1;
     }
 
     private boolean anyDone() {
@@ -912,6 +1058,7 @@ final class CoarseTiles {
             tile.row = tile.stagedRow; tile.rows = tile.stagedRows; tile.faces = tile.stagedFaces;
             tile.mask = tile.stagedMask; tile.shift = tile.stagedShift;
             tile.stagedRow = -1;
+            tile.displayed();
             store.directory.set(level, key.x, key.y, key.z, tile.row, tile.mask, tile.shift, tile.appearStart, tile.appearMs);
             if (TIMING) LanternClient.LOGGER.info("GI tile show ns={} tile={} generation={} clock={} start={} duration={} fades={}",
                 now, key, generation, clock, start, duration, tile.priorRow >= 0);
@@ -1047,15 +1194,29 @@ final class CoarseTiles {
             for (Tile tile : tiles.values()) tile.checked = false;
             return;
         }
+        for (int[] at : sections) affected(at[0], at[1], at[2], false);
+    }
+
+    /** In block sections. This invalidates a handoff even when the merged archive
+     * has yet to observe a client edit. It does not put a tile on the edit queue. */
+    void revoke(int sx, int sy, int sz) {
+        if (orderReceivers != null)
+            affected(sx >> level, sy == CoarseScene.ALL_HEIGHTS ? sy : sy >> level, sz >> level, true);
+    }
+
+    private void affected(int sx, int sy, int sz, boolean revoke) {
+        // Plan.sun, the widest box a tile reads: SUN sideways and up from its solve, LINK down.
         int n = CoarseTileDirectory.SECTIONS, side = COLLAR + SUN, below = COLLAR + LINK;
-        for (int[] at : sections)
-            // Plan.sun, the widest box a tile reads: SUN sideways and up from its solve, LINK down.
-            for (int y = Math.floorDiv(at[1] - side, n); y <= Math.floorDiv(at[1] + below, n); y++)
-                for (int z = Math.floorDiv(at[2] - side, n); z <= Math.floorDiv(at[2] + side, n); z++)
-                    for (int x = Math.floorDiv(at[0] - side, n); x <= Math.floorDiv(at[0] + side, n); x++) {
-                        Tile tile = tiles.get(new Key(x, y, z));
-                        if (tile != null) tile.checked = false;
-                    }
+        int bottom = sy == CoarseScene.ALL_HEIGHTS ? orderReceivers.minY : sy - side;
+        int top = sy == CoarseScene.ALL_HEIGHTS ? orderReceivers.maxY : sy + below;
+        for (int y = Math.floorDiv(bottom, n); y <= Math.floorDiv(top, n); y++)
+            for (int z = Math.floorDiv(sz - side, n); z <= Math.floorDiv(sz + side, n); z++)
+                for (int x = Math.floorDiv(sx - side, n); x <= Math.floorDiv(sx + side, n); x++) {
+                    Tile tile = tiles.get(new Key(x, y, z));
+                    if (tile == null) continue;
+                    if (revoke) tile.revision++;
+                    else tile.checked = false;
+                }
     }
 
     /** @return whether the edit is around the camera and may lead */
@@ -1186,7 +1347,8 @@ final class CoarseTiles {
                           long now, boolean firstOnly) {
         Plan plan = plan(key);
         if (plan == null) return Step.CHECKED;
-        Tile tile = tiles.computeIfAbsent(key, Tile::new);
+        Tile tile = tile(key);
+        if (tile.handedOver != null) return Step.CHECKED;
         // Every tile is solved for the coming Sun as soon as it is proposed: a proposal is pinned until the near
         // field shows it, and a table that arrives before the release waits staged (show()). Waiting for the
         // release left the workers idle for a quarter to a half of a step that takes under a second.
@@ -1243,7 +1405,7 @@ final class CoarseTiles {
             now, level, key, need, generation, plan.solve, again);
         started++;
         var job = new Job(key, plan, captured, generation);
-        job.tile = tile; job.again = again; job.sun = target.sun();
+        job.tile = tile; job.revision = tile.revision; job.again = again; job.sun = target.sun();
         job.detail = blocks(key) <= DETAIL_BLOCKS;
         // A tile that shows block detail keeps it until the camera is KEEP tiles away.
         job.coarse = level == 0 ? COARSE : 0;

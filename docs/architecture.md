@@ -645,6 +645,21 @@ change residency, not captured geometry. Immutable section images survive
 within the capture overlap; a reload or recapture with the same voxels, heights
 and sources keeps the old image, and tiles compare sections by that identity.
 
+As the camera moves, a tile of two-block cells can enter the region where
+Distant Horizons draws only block faces. The merged solve stops there. Its
+already displayed table can still serve loaded chunks waiting for a complete
+block table. The shader tries the block face first, including a solved black
+face. Each of the eight block tiles takes over its part when the directory
+names its completed table. A staged table or a partial upload cannot take over.
+
+During this handoff the merged tile gives up its links, prior and staged rows.
+A negative first-fade length in its directory entry marks the second entry as
+two 64-bit masks of loaded chunks, one for each 64-block half in height. The
+last chunk to finish releases the table. A changed Sun generation, a changed
+or lost merged dependency, or a client edit, unequal recapture or unload in the
+tile's ray range ends the handoff. A late solve from before that change cannot
+publish over it. A chunk without a valid predecessor keeps its usual fallback.
+
 The 32³ near field blends across its three-block domain collar and the existing
 camera taper from 8 to 16 blocks. Relocation retains the displayed collar until
 the exact new-domain ticket completes. An interrupted collar blend finishes
@@ -695,9 +710,10 @@ It clears the marks before another field uses the array, so a closed opening
 blocks the next solve even when it runs on the same worker.
 
 Every tile keeps its own small hash table in consecutive rows of one shared
-pair of textures (CoarseTileDirectory). The first 64 rows of the key texture are
-a directory in two blocks with one texel per tile each: the tile's first row and
-hash mask, then the table it is fading in from with the fade's start and length.
+pair of textures (CoarseTileDirectory). The first 128 rows of the key texture
+hold two directory blocks per detail level, each with one texel per tile. The
+first names the tile's first row and hash mask. The second normally names the
+table it is fading in from and gives the fade's start and length.
 A finished tile is uploaded into free rows and the directory moves to them only
 when the last row is written, so replacing a tile touches no other tile and a
 draw never reads a half-written table. The shader finds a face through its

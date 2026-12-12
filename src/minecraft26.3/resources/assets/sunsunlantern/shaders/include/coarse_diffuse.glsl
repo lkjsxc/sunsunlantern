@@ -161,9 +161,17 @@ vec4 lanternCoarseCompleted(int level, ivec3 cell, int face, vec3 albedo, int mo
     ivec2 at = lanternCoarseEntry(level, cell);
     ivec4 entry = texelFetch(LanternCoarseKeys, at, 0);
     if (entry.y == 0) return vec4(0.0);
+    // A retained two-block table has no fade. The second entry instead marks the
+    // loaded chunks still waiting for a block table, separately for each half in Y.
+    if (entry.w < 0) {
+        ivec4 columns = texelFetch(LanternCoarseKeys, at + ivec2(0, 32), 0);
+        int bit = ((cell.x >> 3) & 7) + (cell.z & 56) + ((cell.y & 32) << 1);
+        if ((columns[bit >> 5] & (1 << (bit & 31))) == 0) return vec4(0.0);
+    }
     vec4 solved = lanternCoarseTable(entry.y, entry.x, cell, face, albedo, mode);
     if (solved.a <= 0.0) return solved;
     lanternCoarseBeam = lanternCoarseInBeam(lanternCoarseClass);
+    if (entry.w < 0) return solved;
     // The shadow's edge fades with the light: each table's edge at the share its light has.
     int sunMask = lanternCoarseSunMask;
     ivec4 prior = texelFetch(LanternCoarseKeys, at + ivec2(0, 32), 0);

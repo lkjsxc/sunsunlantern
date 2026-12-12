@@ -90,6 +90,11 @@ final class CoarseScene {
     final int level;
     private Hole hole;
     private final DhLevelArchive levelArchive;
+    /** A known dependency changed, including edits that arrive before capture. A
+     * column unload revokes the handoff at every height but keeps immutable images. */
+    interface Invalidation { void revoke(int sx, int sy, int sz); }
+    static final int ALL_HEIGHTS = Integer.MIN_VALUE;
+    private final Invalidation invalidation;
     private ClientLevel world;
     private Bounds bounds;
     // The ring read from Distant Horizons, and its columns whose first read has been applied.
@@ -124,7 +129,10 @@ final class CoarseScene {
 
     CoarseScene() { this(0); }
 
-    CoarseScene(int level) {
+    CoarseScene(int level) { this(level, null); }
+
+    CoarseScene(int level, Invalidation invalidation) {
+        this.invalidation = invalidation;
         this.level = level;
         boolean distant = DistantHorizonsSupport.available()
             && Boolean.parseBoolean(System.getProperty("sunsunlantern.dhArchive", "true"));
@@ -316,7 +324,7 @@ final class CoarseScene {
         if (!next.equals(bounds)) move(next, camera.getY() >> shift);
         Hole nextHole = levelHole(level, camera.getX(), camera.getZ(), DhLevelArchive.nearest(level),
             inner == null ? null : new int[] {inner.sectionX(), inner.sectionZ(), inner.sectionWidth(), inner.sectionDepth()});
-        if (!java.util.Objects.equals(nextHole, hole)) { hole = nextHole; changed = true; }
+        hole(nextHole);
         levelArchive.request(client, bounds);
         long deadline = System.nanoTime() + CAPTURE_NS;
         while (System.nanoTime() < deadline) {
@@ -363,6 +371,10 @@ final class CoarseScene {
         int tz0 = Math.max(Math.ceilDiv(inner[1] << 4, tile), Math.ceilDiv(cameraZ - nearest, tile));
         int tz1 = Math.min(Math.floorDiv(inner[1] + inner[3] << 4, tile), Math.floorDiv(cameraZ + nearest, tile)) - 1;
         return tx1 >= tx0 && tz1 >= tz0 ? new Hole(tx0 * TILE, tz0 * TILE, (tx1 + 1) * TILE - 1, (tz1 + 1) * TILE - 1) : null;
+    }
+
+    void hole(Hole next) {
+        if (!java.util.Objects.equals(next, hole)) { hole = next; changed = true; }
     }
 
     Snapshot publish() {
@@ -415,12 +427,25 @@ final class CoarseScene {
         if (column >= 0) refreshColumn(column, unloaded);
     }
 
+    boolean loaded(int sx, int sz) {
+        int at = column(sx, sz);
+        return at >= 0 && chunks[at] != null && unloadedAt[at] == 0;
+    }
+
+    private void revoke(int column, int sy) {
+        if (invalidation != null)
+            invalidation.revoke(bounds.x + column % bounds.width, sy, bounds.z + column / bounds.width);
+    }
+
     private void refreshColumn(int column, boolean unloaded) {
         if (capture != null && capture.column == column) capture = null;
         for (int y = bounds.y; y < bounds.y + bounds.height; y++)
             dirty.set(index(column, y), !unloaded);
         if (unloaded) {
-            if (unloadedAt[column] == 0) unloadedAt[column] = System.nanoTime();
+            if (unloadedAt[column] == 0) {
+                unloadedAt[column] = System.nanoTime();
+                revoke(column, ALL_HEIGHTS);
+            }
         } else {
             // Recheck height metadata on reload even when the materials compare equal.
             unloadedAt[column] = 0;
@@ -446,6 +471,7 @@ final class CoarseScene {
         int column = column(pos.getX() >> 4, pos.getZ() >> 4);
         if (column < 0) return;
         int editedY = pos.getY() >> 4;
+        revoke(column, edit.height() ? ALL_HEIGHTS : editedY);
         noteEdit(pos.getX() >> 4, editedY, pos.getZ() >> 4);
         if (capture != null && capture.column == column && (edit.height() || capture.sy == editedY)) {
             dirty.set(index(column, capture.sy)); capture = null; scan = 0;
@@ -598,6 +624,7 @@ final class CoarseScene {
         }
     }
     private void invalidateColumn(int column) {
+        revoke(column, ALL_HEIGHTS);
         if (capture != null && capture.column == column) capture = null;
         for (int y = bounds.y; y < bounds.y + bounds.height; y++) {
             if (columns[column].images[y - bounds.y] != null) set(column, y, REVOKED_IMAGE);
@@ -615,6 +642,10 @@ final class CoarseScene {
             next = new Image(reuseGeometry(sy, next, before), next.receivers, next.archived);
             if (next.data == before.data && next.receivers == before.receivers && before.archived == next.archived) return;
         }
+        // First capture is what the two-block table is waiting for. An unequal
+        // recapture (including a lost image) invalidates its lighting instead.
+        if (before != null && (next == null || before.data != next.data || before.receivers != next.receivers))
+            revoke(column, sy);
         if (receiverColumn(column)) {
             if (before != null && before.receivers) receivers--;
             if (next != null && next.receivers) receivers++;
@@ -755,6 +786,28 @@ final class CoarseScene {
         /** With sections read from Distant Horizons, the blocks from the camera its terrain finds tiles for; else zero. */
         int archiveReach() { return sectionBounds.archiveMargin > 0 ? sectionBounds.reach() : 0; }
 
+        enum Slice { UNREAD, EMPTY, REVOKED, RECEIVERS }
+
+        /** A chunk can load beside a completed block table that never read it. */
+        Slice slice(int sx, int minY, int sz) {
+            boolean unread = false, receivers = false;
+            int end = Math.min(minY + TILE, sectionBounds.y + sectionBounds.height);
+            for (int y = Math.max(minY, sectionBounds.y); y < end; y++) {
+                var image = section(sx, y, sz);
+                if (image == null) { unread = true; continue; }
+                if (image.data == REVOKED_IMAGE.data) return Slice.REVOKED;
+                receivers |= image.receivers;
+            }
+            return unread ? Slice.UNREAD : receivers ? Slice.RECEIVERS : Slice.EMPTY;
+        }
+
+        /** A half of a merged tile spans two of its sections vertically. */
+        boolean mergedReceivers(int sx, int sy, int sz) {
+            var lower = section(sx, sy, sz);
+            var upper = section(sx, sy + 1, sz);
+            return lower != null && lower.receivers || upper != null && upper.receivers;
+        }
+
         private boolean hasReceivers(int x, int y, int z) {
             if (!sectionBounds.receiverColumn(x, z) || hole != null && hole.contains(x, z)) return false;
             var image = section(x, y, z);
@@ -851,16 +904,24 @@ final class CoarseScene {
          * section of the range that this capture has is the one it read. A section
          * this capture no longer addresses has left the domain and changes nothing. */
         boolean unchangedSince(Witness other, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+            return unchangedSince(other, minX, minY, minZ, maxX, maxY, maxZ, false);
+        }
+        /** A handoff cannot outlive a dependency that became unknown, even when the window slid. */
+        boolean matches(Witness other, CoarseTiles.Box box) {
+            return unchangedSince(other, box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ(), true);
+        }
+        private boolean unchangedSince(Witness other, int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
+                                       boolean strict) {
             if (other == null) return false;
             for (int sz = minZ; sz <= maxZ; sz++) for (int sx = minX; sx <= maxX; sx++) {
                 // A column is the same object until one of its sections changes, also when the domain slides.
                 var column = column(sx, sz);
-                if (column == null || column == other.column(sx, sz)) continue;
+                if (column == other.column(sx, sz) || !strict && column == null) continue;
                 for (int sy = minY; sy <= maxY; sy++) {
                     var a = section(sx, sy, sz);
-                    if (a == null) continue;
+                    if (!strict && a == null) continue;
                     var b = other.section(sx, sy, sz);
-                    if (a != b && (b == null || a.data != b.data || a.receivers != b.receivers)) return false;
+                    if (a != b && (a == null || b == null || a.data != b.data || a.receivers != b.receivers)) return false;
                 }
             }
             return true;

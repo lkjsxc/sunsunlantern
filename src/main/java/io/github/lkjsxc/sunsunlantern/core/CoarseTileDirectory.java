@@ -108,9 +108,21 @@ public final class CoarseTileDirectory {
     }
     public void clearPrior(int tx, int ty, int tz) { clearPrior(0, tx, ty, tz); }
     public void clearPrior(int level, int tx, int ty, int tz) { write(current(level, tx, ty, tz) + TILES, 0, 0, 0, 0); }
+    /**
+     * An already shown two-block table inside the block-detail region. Its fade is over.
+     * A negative fade length identifies the second entry as two column masks instead of
+     * a previous table. Each covers eight by eight chunks, one per bit in x, z order,
+     * for the lower or upper 64 blocks. See lanternCoarseCompleted.
+     */
+    public void retain(int tx, int ty, int tz, int row, int mask, long lower, long upper) {
+        int at = current(1, tx, ty, tz);
+        write(at, row, detail(mask, 0), 0, -1);
+        write(at + TILES, (int) lower, (int) (lower >>> 32), (int) upper, (int) (upper >>> 32));
+    }
     public boolean hasPrior(int tx, int ty, int tz) { return hasPrior(0, tx, ty, tz); }
     public boolean hasPrior(int level, int tx, int ty, int tz) {
-        return entries[(current(level, tx, ty, tz) + TILES) * 4 + 1] != 0;
+        int at = current(level, tx, ty, tz);
+        return entries[at * 4 + 3] >= 0 && entries[(at + TILES) * 4 + 1] != 0;
     }
     public void clear(int tx, int ty, int tz) { clear(0, tx, ty, tz); }
     public void clear(int level, int tx, int ty, int tz) {

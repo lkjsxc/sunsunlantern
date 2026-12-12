@@ -33,7 +33,7 @@ public final class CoarseTerrain {
         .withUniform("LanternCoarse", UniformType.UNIFORM_BUFFER)
         .withUniform("LanternCoarseKeys", UniformType.COMBINED_IMAGE_SAMPLER)
         .withUniform("LanternCoarseLight", UniformType.COMBINED_IMAGE_SAMPLER).build();
-    private static final CoarseScene CAPTURE = new CoarseScene();
+    private static final CoarseScene CAPTURE = new CoarseScene(0, CoarseTerrain::revoke);
     private static final boolean DISTANT = io.github.lkjsxc.sunsunlantern.far.DistantHorizonsSupport.available();
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final int UPLOAD_ROWS = 8;
@@ -147,6 +147,12 @@ public final class CoarseTerrain {
      */
     static int levelRows(int span) { return Math.clamp(Math.ceilDiv(7 * span * span, 5 * 64) * 64, 2048, 5120); }
 
+    private static void revoke(int sx, int sy, int sz) {
+        if (levelCaptured == null) return;
+        TILES.revoke(sx, sy, sz);
+        LEVEL_TILES.revoke(sx, sy, sz);
+    }
+
     static void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
         // Capture coalesces the edits from the tick; a tile whose rays read an
         // edited section is solved again and shows its last table until then.
@@ -178,12 +184,14 @@ public final class CoarseTerrain {
             TILES.reset(); LEVEL_TILES.reset(); STORE.close(); unavailable = true; end();
             return;
         }
+        if (levelCaptured != null) LEVEL_TILES.guard(TILES, captured, levelCaptured);
         if (!TILES.update(CAPTURE, captured, eye, tileShown, requestedSource, RELEASES::get, displayClock,
             requestedQuality, staging, now, true)) {
             TILES.reset(); LEVEL_TILES.reset(); STORE.close(); unavailable = true; end();
             return;
         }
         if (levelCaptured != null) {
+            LEVEL_TILES.handoff(TILES, CAPTURE::loaded, captured, levelCaptured, tileShown.generation());
             // The block-detail tiles have the workers first. A level solve starts while they leave a worker
             // free, or after LEVEL_TURN of theirs: at a wide render distance a moving camera keeps them solving,
             // and merged cells inside their reach would otherwise keep Distant Horizons' own light.
