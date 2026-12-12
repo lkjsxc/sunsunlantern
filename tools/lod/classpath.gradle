@@ -1,0 +1,13 @@
+// Separate JVM for the offline replay. Include the pinned compile-only DH jar.
+rootProject {
+    afterEvaluate {
+        tasks.register("lodClasspath") {
+            dependsOn tasks.named("classes")
+            doLast {
+                def main = sourceSets.main
+                file("build/lod").mkdirs()
+                file("build/lod/classpath").text = (main.runtimeClasspath + main.compileClasspath).asPath
+            }
+        }
+    }
+}
