@@ -35,6 +35,9 @@ public final class CaptureReplay {
         var measured = new Meter();
         String observed = new CaptureReplay(measured).run();
         check(control.equals(observed), "geometry changed with counting enabled");
+        check(control.equals("52b7a83ab24522b71e4b9e46277130dd07b6c077406f2e20c23c9852548066bc"),
+            "geometry differs from the original replay at 5e6c5d7");
+        new CaptureReplay(null).checkCacheAndClear();
         Bootstrap.realStdoutPrintln("capture\tcontrol_sha256\t" + control);
         Bootstrap.realStdoutPrintln("capture\tmeasured_sha256\t" + observed);
     }
@@ -48,12 +51,16 @@ public final class CaptureReplay {
 
     private final CoarseScene scene = new CoarseScene();
     private final Field active = field(CoarseScene.class, "capture");
+    private final Field scratch = field(CoarseScene.class, "captureScratch");
+    private final Field cells = field(active.getType(), "cells");
     private final Constructor<?> construct = active.getType().getDeclaredConstructor(
-        int.class, int.class, int.class, int.class, LevelChunkSection.class, int[].class, IdentityHashMap.class);
+        CoarseScene.class, int.class, int.class, int.class, int.class, LevelChunkSection.class, int[].class);
     private final Method advance = active.getType().getDeclaredMethod("advance", ClientLevel.class, long.class);
-    private final Method finish = active.getType().getDeclaredMethod("finish", Map.class);
+    private final Method finish = active.getType().getDeclaredMethod("finish");
     private final Map<?, ?> shared = (Map<?, ?>) field(CoarseScene.class, "uniformCells").get(scene);
-    private final IdentityHashMap<BlockState, Integer> materials = new IdentityHashMap<>();
+    @SuppressWarnings("unchecked")
+    private final Map<BlockState, Integer> materials =
+        (Map<BlockState, Integer>) field(CoarseScene.class, "materials").get(scene);
     private final MessageDigest geometry = MessageDigest.getInstance("SHA-256");
     // One section coordinate, then a receiver flag and nine bytes per voxel for each column.
     private final ByteBuffer data = ByteBuffer.allocate(4 + 6 * (1 + 4096 * 9));
@@ -109,15 +116,18 @@ public final class CaptureReplay {
         LevelChunkSection input = kind < 2 ? raw : kind < 4 ? uniform : mixed;
         if (input != mixed) Arrays.fill(tops, 15);
         check(active.get(scene) == null, "an earlier capture is still active");
-        Object capture = construct.newInstance(column, x, 0, 0, input, tops, materials);
+        Object capture = construct.newInstance(scene, column, x, 0, 0, input, tops);
         active.set(scene, capture);
-        if (meter != null) meter.created(capture);
+        int[] writing = (int[]) cells.get(capture);
+        check(!shared.containsValue(writing), "writing into the uniform cache");
+        if (meter != null) meter.created(writing);
         // A fixed expired deadline leaves an in-flight array for move() to abandon.
         boolean complete = (boolean) advance.invoke(capture, null, interrupt ? Long.MIN_VALUE : Long.MAX_VALUE);
         check(complete != interrupt, "unexpected capture progress");
         if (interrupt) return;
-        var image = (CoarseScene.Image) finish.invoke(capture, shared);
+        var image = (CoarseScene.Image) finish.invoke(capture);
         check(image.data().packed() == (input == mixed), "unexpected packing");
+        if (image.data().cells() == writing) check(scratch.get(scene) != writing, "recycled an escaped array");
         scene.set(column, 0, image);
         active.set(scene, null);
     }
@@ -150,16 +160,17 @@ public final class CaptureReplay {
         held = scene.snapshot();
         byte[] original = data.array().clone();
         witness = held.witness(0, 0, 0, 0);
-        sample("capture", 5, 3);
+        sample("capture", 4, 4);
         publish(0);
         check(scene.snapshot() == held, "unchanged recapture replaced geometry");
-        sample("recapture", 5, 3);
+        check(held.unchangedSince(witness, 0, 0, 0, 0, 0, 0), "unchanged recapture invalidated witness");
+        sample("recapture", 2, 4);
         read(0, true);
-        sample("pending", 1, 4);
+        sample("pending", 0, 4);
         move(2);
         publish(4);
         check(Arrays.equals(original, encode(held).array()), "moving changed the held snapshot");
-        sample("move", 2, 5);
+        sample("move", 1, 5);
         held = null;
         sample("drop_snapshot", 0, 4);
         witness = null;
@@ -168,7 +179,7 @@ public final class CaptureReplay {
             move(left + 2);
             publish(4);
         }
-        sample("slide", 160, 3);
+        sample("slide", 64, 3);
         move(left + 6);
         scene.publish();
         sample("cache_only", 0, 1);
@@ -177,9 +188,33 @@ public final class CaptureReplay {
         return HexFormat.of().formatHex(geometry.digest());
     }
 
+    // Outside the allocation comparison, fill the cache and cross its limit.
+    // The measured run ends on a raw section, so also clear with a spare and mid-read.
+    private void checkCacheAndClear() throws Exception {
+        move(0);
+        var stone = Blocks.STONE.defaultBlockState();
+        for (int i = 0; i <= 64; i++) {
+            int material = VoxelTransport.DIFFUSE | i;
+            materials.put(stone, material);
+            read(2, false);
+            check(shared.containsKey(material) == (i < 64), "unexpected uniform cache entry");
+            check(scratch.get(scene) == null, "kept a new uniform section as scratch");
+        }
+        check(shared.size() == 64, "uniform cache limit changed");
+        materials.put(stone, VoxelTransport.AIR);
+        read(2, false);
+        check(scratch.get(scene) != null, "lost scratch on uniform air");
+        scene.clear();
+        check(shared.isEmpty() && scratch.get(scene) == null, "clear retained cache or spare");
+
+        move(0);
+        read(4, true);
+        scene.clear();
+        check(scratch.get(scene) == null && active.get(scene) == null, "clear retained unfinished capture");
+    }
+
     private void sample(String phase, int expectedNew, int expectedOwned) throws Exception {
-        if (meter == null) return;
-        meter.sample(phase, expectedNew, expectedOwned, scene, active.get(scene), shared, held, witness);
+        if (meter != null) meter.sample(phase, expectedNew, expectedOwned, this);
     }
 
     private static void check(boolean ok, String message) {
@@ -195,8 +230,7 @@ public final class CaptureReplay {
             Bootstrap.realStdoutPrintln("capture\tphase\tnew_arrays\tnew_bytes\ttotal_arrays\ttotal_bytes\towned_arrays\towned_bytes");
         }
 
-        void created(Object capture) throws Exception {
-            int[] cells = (int[]) field(capture.getClass(), "cells").get(capture);
+        void created(int[] cells) {
             check(cells.length == 4096, "unexpected section size");
             long size = sizes.getObjectSize(cells);
             if (allocated.putIfAbsent(cells, size) == null) {
@@ -205,12 +239,14 @@ public final class CaptureReplay {
             }
         }
 
-        void sample(String phase, int expectedNew, int expectedOwned, CoarseScene scene, Object active,
-                    Map<?, ?> shared, CoarseScene.Snapshot held, CoarseScene.Witness witness) throws Exception {
+        void sample(String phase, int expectedNew, int expectedOwned, CaptureReplay replay) throws Exception {
             var owned = new IdentityHashMap<int[], Long>();
-            if (active != null) add(owned, field(active.getClass(), "cells").get(active));
-            for (var array : shared.values()) add(owned, array);
-            for (Object owner : new Object[] {scene, scene.snapshot(), held, witness}) {
+            var scene = replay.scene;
+            Object capture = replay.active.get(scene);
+            if (capture != null) add(owned, replay.cells.get(capture));
+            add(owned, replay.scratch.get(scene));
+            for (var array : replay.shared.values()) add(owned, array);
+            for (Object owner : new Object[] {scene, scene.snapshot(), replay.held, replay.witness}) {
                 if (owner == null) continue;
                 Object[] columns = (Object[]) field(owner.getClass(), "columns").get(owner);
                 if (columns == null) continue;

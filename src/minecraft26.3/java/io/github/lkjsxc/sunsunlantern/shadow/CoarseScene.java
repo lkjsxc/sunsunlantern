@@ -109,6 +109,9 @@ final class CoarseScene {
     private int[] order = new int[0];
     private int scan, receivers;
     private Capture capture;
+    // Only one capture writes at a time. A new read overwrites all 4096 cells before
+    // finish, even if the previous read was abandoned mid-section.
+    private int[] captureScratch;
     private long generation;
     private boolean changed;
     /** For the timing log: archive sections that replaced another, and ones that came again unchanged. */
@@ -179,7 +182,8 @@ final class CoarseScene {
         hole = null;
         world = null; bounds = null; columns = null; chunks = null; unloadedAt = null;
         archiveWindow = null; archiveRead = new BitSet();
-        dirty.clear(); uniformCells.clear(); materials.clear(); capture = null; snapshot = null;
+        dirty.clear(); uniformCells.clear(); materials.clear();
+        capture = null; captureScratch = null; snapshot = null;
         edited.clear(); publishedEdits.clear();
         changedSections.clear(); publishedChanges.clear(); changedEverything = publishedEverything = true;
         order = new int[0]; scan = receivers = 0;
@@ -253,7 +257,7 @@ final class CoarseScene {
         while (System.nanoTime() < deadline) {
             if (capture != null) {
                 if (!capture.advance(level, deadline)) break;
-                set(capture.column, capture.sy, capture.finish(uniformCells));
+                set(capture.column, capture.sy, capture.finish());
                 capture = null;
                 continue;
             }
@@ -276,7 +280,7 @@ final class CoarseScene {
             }
             var section = chunk.getSection(sy - level.getMinSectionY());
             if (section.hasOnlyAir()) set(column, sy, airSection(sy, tops));
-            else capture = new Capture(column, sx, sy, sz, section, tops, materials);
+            else capture = new Capture(column, sx, sy, sz, section, tops);
         }
         if (TIMING && deadline - loggedNs > 1_000_000_000L) {
             int waiting = dirty.cardinality();
@@ -650,20 +654,19 @@ final class CoarseScene {
     }
 
     /** Partial captures stay private until all 4096 voxels have been read. */
-    private static final class Capture {
+    private final class Capture {
         final int column, sx, sy, sz;
         final LevelChunkSection section;
-        final int[] tops, cells = new int[4096];
+        final int[] tops, cells;
         final ArrayList<Source> sources = new ArrayList<>();
         final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        final IdentityHashMap<BlockState, Integer> materials;
         BlockState last;
         int cursor, first, lastCell;
         boolean uniform = true, receivers;
-        Capture(int column, int sx, int sy, int sz, LevelChunkSection section, int[] tops,
-                IdentityHashMap<BlockState, Integer> materials) {
+        Capture(int column, int sx, int sy, int sz, LevelChunkSection section, int[] tops) {
             this.column = column; this.sx = sx; this.sy = sy; this.sz = sz; this.section = section; this.tops = tops;
-            this.materials = materials;
+            if (captureScratch == null) captureScratch = new int[4096];
+            cells = captureScratch;
         }
         boolean advance(ClientLevel level, long deadline) {
             while (cursor < 4096) {
@@ -688,16 +691,19 @@ final class CoarseScene {
             }
             return true;
         }
-        Image finish(Map<Integer, int[]> shared) {
+        Image finish() {
             int[] data = cells;
             if (uniform) {
                 if (first == VoxelTransport.AIR) data = AIR;
-                else if (shared.containsKey(first)) data = shared.get(first);
-                else if (shared.size() < 64) shared.put(first, data);
+                else if (uniformCells.containsKey(first)) data = uniformCells.get(first);
+                else if (uniformCells.size() < 64) uniformCells.put(first, data);
             }
-            // A section of one material shares its cells with every other such section; any other is packed.
-            return new Image(uniform ? new ShadowVolume.TransportSection(data, tops, List.copyOf(sources))
-                : ShadowVolume.TransportSection.pack(data, tops, List.copyOf(sources)), receivers);
+            var transport = uniform ? new ShadowVolume.TransportSection(data, tops, List.copyOf(sources))
+                : ShadowVolume.TransportSection.pack(data, tops, List.copyOf(sources));
+            // A new uniform material (even past the cache limit) or a failed pack
+            // transfers the array to the immutable section. Never write it again.
+            if (transport.cells() == cells) captureScratch = null;
+            return new Image(transport, receivers);
         }
     }
 
