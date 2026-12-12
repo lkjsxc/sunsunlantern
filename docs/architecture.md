@@ -693,6 +693,21 @@ cells it finds empty during this solve in a byte array of up to 2.3 MiB.
 It clears the marks before another field uses the array, so a closed opening
 blocks the next solve even when it runs on the same worker.
 
+The optional CoarseLinkCache prototype shares gather results across whole
+16³ receiver sections. The client does not enable it. A participating scene
+provides a world-scoped cache and a token for each section that certifies
+materials, sky heights and sky-edge answers. A missing token anywhere in
+gather reach forces fresh rays. At block detail the required margin is one
+section for Fast and two for Full. A change to sky-edge evidence can require
+a new token even when the section's cells are identical.
+
+The cache stores each member's sky values and every diffuse hit in ray
+order, including hits outside the first field. An adjacent solve can admit
+those donors or lose others. It finds the hit faces in its own index, then
+computes primary light and all bounce orders afresh. The cache keeps
+quality and cell size separate, evicts the least recently used sections to
+fit its byte budget and skips sections that exceed 65,536 words.
+
 Every tile keeps its own small hash table in consecutive rows of one shared
 pair of textures (CoarseTileDirectory). The first 64 rows of the key texture are
 a directory in two blocks with one texel per tile each: the tile's first row and

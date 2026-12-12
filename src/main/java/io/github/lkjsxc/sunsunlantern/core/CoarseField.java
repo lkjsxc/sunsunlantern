@@ -178,6 +178,7 @@ public final class CoarseField {
     private int remainingSkyLanes;
     private double[][] linkDirections;
     private CoarseGather gather;
+    private CoarseLinkCache.Cursor links;
     private int primaryCursor, detailCursor, bounceCursor, sweep = 1;
     // As in the near solver, the last order goes round again in place until a pass moves no group by a
     // step a screen can show. The last sweep itself says which groups it moved: dark stone, none. A pass
@@ -469,6 +470,7 @@ public final class CoarseField {
             groupDirections = Arrays.copyOf(groupDirections, groupCount);
             groupHitEnd = new int[groupCount];
             hitMember = new HitLinks(memberCount);
+            links = CoarseLinkCache.cursor(scene, regions, quality, cellBlocks, gatherReach);
             phase = Phase.LINKS;
             return;
         }
@@ -545,6 +547,10 @@ public final class CoarseField {
 
     private void linkStep() {
         if (linkGroup == groupCount) {
+            if (links != null) {
+                links.finish();
+                links = null;
+            }
             gather = null;
             topologyComplete = true;
             phase = memberCount == 0 ? Phase.COMPLETE : Phase.PRIMARY;
@@ -559,6 +565,11 @@ public final class CoarseField {
             member = patchMember(keyX, keyY, keyZ, normal, Integer.numberOfTrailingZeros(remainingSkyLanes));
         }
         if (linkSample == 0 && !refiningSky) {
+            if (representative && links != null && links.begin(memberX(member), memberY(member), memberZ(member))) {
+                replayGroup(member, normal);
+                linkGroup++;
+                return;
+            }
             linkDirections = representative ? directions(group) : directionsFor(member);
         }
         var directions = refiningSky ? quality.risingSkyDirections(normal) : linkDirections;
@@ -569,6 +580,8 @@ public final class CoarseField {
         if (result == VoxelTransport.SKY) skyHits++;
         if (representative && ray.fullCubeHit) skyBlockedByGeometry = true;
         if (representative && !refiningSky && VoxelTransport.diffuse(result)) {
+            // Another window can admit donors outside this solve, or exclude donors it contains.
+            if (links != null && links.recording()) links.hit(ray.x, ray.y, ray.z, ray.normal);
             int hit = find(ray.x, ray.y, ray.z, ray.normal);
             if (hit >= 0) {
                 hitMember.add(hit);
@@ -602,9 +615,44 @@ public final class CoarseField {
                 }
             }
         } else remainingSkyLanes &= remainingSkyLanes - 1;
-        if (remainingSkyLanes == 0) linkGroup++;
+        if (remainingSkyLanes == 0) {
+            if (links != null && links.recording()) {
+                links.endHits();
+                transferSky(groupRepresentative[group], normal, false);
+            }
+            linkGroup++;
+        }
         skyHits = linkSample = 0;
         refiningSky = skyBlockedByGeometry = false;
+    }
+
+    private void replayGroup(int member, int normal) {
+        int x = memberX(member) & ~15, y = memberY(member) & ~15, z = memberZ(member) & ~15;
+        for (int left = links.next(); left > 0; left--) {
+            int word = links.next();
+            int hx = x + (byte) word, hy = y + (byte) (word >> 8), hz = z + (byte) (word >> 16);
+            int hit = find(hx, hy, hz, word >>> 24);
+            if (hit >= 0) {
+                hitMember.add(hit);
+                memberMaterial[hit] = scene.cell(hx, hy, hz);
+            }
+        }
+        groupHitEnd[linkGroup] = hitMember.size();
+        transferSky(member, normal, true);
+    }
+
+    private void transferSky(int member, int normal, boolean reading) {
+        int x = anchorX(memberX(member), normal), y = anchorY(memberY(member), normal), z = anchorZ(memberZ(member), normal);
+        for (int mask = groupMask[linkGroup]; mask != 0; mask &= mask - 1) {
+            int face = patchMember(x, y, z, normal, Integer.numberOfTrailingZeros(mask));
+            if (reading) {
+                skyClass[face] = Float.intBitsToFloat(links.next());
+                skyVisibility[face] = Float.intBitsToFloat(links.next());
+            } else {
+                links.append(Float.floatToRawIntBits(skyClass[face]));
+                links.append(Float.floatToRawIntBits(skyVisibility[face]));
+            }
+        }
     }
 
     private void primaryStep() {
