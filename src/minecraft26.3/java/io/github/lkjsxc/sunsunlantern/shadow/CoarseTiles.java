@@ -84,6 +84,15 @@ final class CoarseTiles {
     private static final long WALK_NS = 250_000;
     private static final long EDIT_LEAD_NS = 2_000_000_000L;
     private static final int NEAR_LEAD = 3;
+    /**
+     * A tile away from the camera that shows a table is solved again for changed blocks once they have been
+     * still this long, or have gone on changing for {@link #STIR_NS}. Water and lava finding their level in
+     * caves the game has just made change a section every second or two; in a flight at a render distance of
+     * 32 chunks half the solves of shown tiles came within five seconds of the same tile's last, one tile's 23
+     * in a row, and every one of them was whole.
+     */
+    private static final long STILL_NS = 1_000_000L * Integer.getInteger("sunsunlantern.tileStillMs", 5000);
+    private static final long STIR_NS = 4 * STILL_NS;
     // After an edit around the camera, tables are uploaded whole in a frame for this long:
     // the edited tile and the tiles around it that its light reaches.
     private static final long HURRY_NS = 2_000_000_000L;
@@ -326,6 +335,24 @@ final class CoarseTiles {
         // found anew at each step in a texture that far tables had filled, cost the farthest tiles theirs.
         int spareRow = -1, spareRows;
         long stagedGeneration;
+
+        // Waiting to be solved again: the columns last looked at, the capture they were in, when they were
+        // last found changed and when the wait began.
+        CoarseScene.Witness stirred;
+        Object stirredIn;
+        long stirredNs, waitingNs;
+        /** Whether the blocks the plan's rays read have been still for STILL_NS, or changing for STIR_NS. */
+        boolean still(Plan plan, CoarseScene.Snapshot captured, long now) {
+            Box sun = plan.sun;
+            if (stirred == null) waitingNs = now;
+            if (stirred == null || captured.token() != stirredIn && !captured.unchangedSince(stirred,
+                sun.minX, sun.minY, sun.minZ, sun.maxX, sun.maxY, sun.maxZ)) {
+                stirred = captured.witness(sun.minX, sun.minZ, sun.maxX, sun.maxZ);
+                stirredNs = now;
+            }
+            stirredIn = captured.token();
+            return now - stirredNs >= STILL_NS || now - waitingNs >= STIR_NS;
+        }
 
         Tile(Key key) { this.key = key; }
 
@@ -1070,7 +1097,7 @@ final class CoarseTiles {
         }
     }
 
-    private enum Step { STARTED, WAITING, SHOWN, SETTLED, CHECKED }
+    private enum Step { STARTED, WAITING, SHOWN, STIRRING, SETTLED, CHECKED }
 
     /**
      * Whether a tile away from the camera that already shows a table is being solved whole again for
@@ -1105,7 +1132,7 @@ final class CoarseTiles {
             Step step = consider(key, capture, captured, shown, leading, now, !refresh);
             if (step == Step.STARTED) { lapStarts++; return true; }
             if (step == Step.WAITING) retry = Math.min(retry, cursor - 1);
-            if (step == Step.SHOWN) shownWaiting = Math.min(shownWaiting, cursor - 1);
+            if (step == Step.SHOWN || step == Step.STIRRING) shownWaiting = Math.min(shownWaiting, cursor - 1);
             if (step != Step.CHECKED && System.nanoTime() >= deadline) break;
         }
         if (cursor < order.size()) return false;
@@ -1140,8 +1167,10 @@ final class CoarseTiles {
                 Tile held = tiles.get(key);
                 if (held != null && (runningFor(key) != null || uploading != null && uploading.tile == held
                     || again && (held.row >= 0 || held.stagedRow >= 0))) continue;
-                keys.remove();
                 Step step = consider(key, capture, captured, shown, leading, now, false);
+                // Its blocks are still changing: it keeps its turn, as above.
+                if (step == Step.STIRRING) continue;
+                keys.remove();
                 if (step == Step.WAITING) retry = 0;
                 if (step != Step.STARTED) continue;
                 lastStarted.edit = true;
@@ -1202,14 +1231,16 @@ final class CoarseTiles {
         // Nor is a tile under the ground seen from the land above it: it has the second time out too.
         if (surfaceFirst && firstOnly && !leads(key) && tile.buried(plan, captured)) return Step.SHOWN;
         boolean again = need == Need.FRESH && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0);
+        if (again && STILL_NS > 0 && !tile.still(plan, captured, now)) return Step.STIRRING;
         if (again && solvingAgain()) return Step.SHOWN;
+        tile.stirred = null; tile.stirredIn = null;
         // A tile that only goes to block detail and kept its ray links is lit again from them.
         boolean relight = need == Need.RELIGHT || need == Need.NONE && tile.field != null;
         CoarseField prior = relight ? tile.field : null;
         if (relight) plan = tile.solved;
         tile.field = null; tile.fieldBytes = 0;
-        if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} level={} tile={} need={} generation={} solve={}",
-            now, level, key, need, generation, plan.solve);
+        if (TIMING) LanternClient.LOGGER.info("GI tile solve ns={} level={} tile={} need={} generation={} solve={} again={}",
+            now, level, key, need, generation, plan.solve, again);
         started++;
         var job = new Job(key, plan, captured, generation);
         job.tile = tile; job.again = again; job.sun = target.sun();

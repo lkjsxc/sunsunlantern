@@ -658,7 +658,17 @@ only the capture it was given and publishes its own core, so several run at
 once; tables are still uploaded one at a time. Only one of them at a time
 solves again, whole, a tile away from the camera that already shows a table:
 flowing water or lava in a cave asks for such solves without end, and they
-would otherwise take every worker from the tiles that show nothing yet. The
+would otherwise take every worker from the tiles that show nothing yet. Such
+a tile also waits until the blocks its rays read have been still for five
+seconds, or have gone on changing for twenty
+(`-Dsunsunlantern.tileStillMs`, zero for no wait): water and lava finding
+their level in newly made caves change a section every second or two, and a
+change far from the camera shows that much later. In two flights each way at
+a render distance of 32 chunks on the Radeon host, the whole solves of shown
+block tiles went from 101 and 134 to 46 and 71, and their worker time from 48
+and 88 s to 15 and 32 s of some 310 to 380 s; those of the two-block tiles
+from 169 and 178 to 105 and 124. The land in view was not whole sooner: the
+four runs differ as much among themselves as the two ways do. The
 tiles of Distant Horizons' two-block cells are a second set with one solve at
 a time on the same workers: it starts one whenever the block tiles leave a
 worker free, and after three of their starts while they use them all. Waiting

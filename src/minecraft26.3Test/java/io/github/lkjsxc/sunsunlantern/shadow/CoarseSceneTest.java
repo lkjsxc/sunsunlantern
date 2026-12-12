@@ -140,6 +140,26 @@ class CoarseSceneTest {
         assertEquals(CoarseTiles.Need.FRESH, tile.need(plan, scene.publish(), 1));
         assertTrue(scene.capturedAround(3, -2, -4, 13, 7, 4));
 
+        // A shown tile away from the camera waits until those blocks have been still for five seconds:
+        // counted from the first look, and again from each look that finds them changed.
+        long s = 1_000_000_000L;
+        var waiting = new CoarseTiles.Tile(key);
+        assertFalse(waiting.still(plan, scene.publish(), 0));
+        assertFalse(waiting.still(plan, scene.publish(), 4 * s));
+        scene.set(5, 2, floor(List.of()));
+        assertFalse(waiting.still(plan, scene.publish(), 5 * s));
+        // A section its rays cannot read does not hold it up.
+        scene.set(0, 2, floor(List.of()));
+        assertFalse(waiting.still(plan, scene.publish(), 9 * s));
+        assertTrue(waiting.still(plan, scene.publish(), 10 * s));
+        // Blocks that never come to rest hold it for twenty seconds and no longer.
+        var flowing = new CoarseTiles.Tile(key);
+        assertFalse(flowing.still(plan, scene.publish(), 0));
+        scene.set(6, 2, floor(List.of()));
+        assertFalse(flowing.still(plan, scene.publish(), 19 * s));
+        scene.set(7, 2, floor(List.of()));
+        assertTrue(flowing.still(plan, scene.publish(), 20 * s));
+
         // A domain that moved away keeps what was solved; one that grew over the tile does not.
         var wider = CoarseTiles.Plan.of(key, new CoarseTiles.Box(0, 0, 0, 11, 3, 0));
         assertEquals(CoarseTiles.Need.FRESH, tile.need(wider, capture, 1));
