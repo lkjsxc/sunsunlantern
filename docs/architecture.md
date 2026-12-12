@@ -773,8 +773,16 @@ goes on from the tile it started and returns to the camera at its end, so a
 tile that keeps changing has one turn a lap and the farthest tile has its own.
 The walk starts over when the shown Sun changes, the camera crosses a section
 or a block beside the camera is edited, and goes back to a tile that was
-waiting for its capture once that is read. The next solve runs while a finished
-table is uploaded.
+waiting for its capture once that is read. A lap goes out twice: first for the
+tiles around the camera and those that show nothing, then for shown tiles that
+need a solve again. A tile away from the camera with no cell under the open sky
+has the second time out too while the camera is under the sky itself
+(`-Dsunsunlantern.tileSurfaceFirst=false` puts it back in the first): flying at
+a render distance of 32 chunks, the tiles under the sky that showed nothing were
+135 of 372 on average over the flight instead of 163 of 366, and none of 411
+instead of 90 once the capture had caught up; the solves, half a second of a worker each, and
+the capture still bound the rest. The next solve runs while a finished table is
+uploaded.
 
 A change costs its neighbourhood, not the domain. CoarseScene hands over the
 sections whose content changed with the snapshot that holds them, and only the

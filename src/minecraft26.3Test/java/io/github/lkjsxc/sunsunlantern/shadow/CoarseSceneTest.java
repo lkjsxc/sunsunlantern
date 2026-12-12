@@ -196,6 +196,28 @@ class CoarseSceneTest {
         assertTrue(lit.celestialPeak() > 0.5f);
     }
 
+    @Test void onlySectionsWhollyUnderTheGroundDoNotSeeTheSky() {
+        var scene = new CoarseScene();
+        scene.move(new CoarseScene.Bounds(0, 0, 0, 2, 4, 1), 0);
+        int[] cells = new int[4096], under = new int[256], notched = new int[256];
+        Arrays.fill(cells, WHITE); Arrays.fill(under, 40); Arrays.fill(notched, 40);
+        notched[7] = 30;
+        for (int y = 0; y < 2; y++) {
+            scene.set(0, y, new CoarseScene.Image(new ShadowVolume.TransportSection(cells, under, List.of()), true));
+            scene.set(1, y, new CoarseScene.Image(new ShadowVolume.TransportSection(cells, notched, List.of()), true));
+        }
+        scene.publish();
+        var capture = scene.snapshot();
+        // The ground is at 40 over the first column: its sections up to height 31 lie under it, the next does not.
+        assertFalse(capture.seesSky(0, 0, 0, 0, 0));
+        assertFalse(capture.seesSky(0, 0, 0, 0, 1));
+        // One block of the second column's ground is at 30.
+        assertFalse(capture.seesSky(1, 0, 1, 0, 0));
+        assertTrue(capture.seesSky(0, 0, 1, 0, 1));
+        // A section that is not read may see it.
+        assertTrue(capture.seesSky(0, 0, 0, 0, 2));
+    }
+
     @Test void canceledTileJobCannotSupplyAnAtlas() {
         var scene = scene(floor(List.of()));
         var capture = scene.snapshot();

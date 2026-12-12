@@ -815,6 +815,19 @@ final class CoarseScene {
         }
         /** This capture and no other; it holds nothing. */
         Object token() { return token; }
+        /**
+         * Whether a cell of these columns' sections up to section {@code maxY} may lie under the open sky: the
+         * ground of some column is below that section's top, or the section is not read.
+         */
+        boolean seesSky(int minX, int minZ, int maxX, int maxZ, int maxY) {
+            int top = (maxY << 4) + 15;
+            for (int sz = minZ; sz <= maxZ; sz++) for (int sx = minX; sx <= maxX; sx++) {
+                var image = section(sx, maxY, sz);
+                if (image == null || image.data == OPEN || image.data == REVOKED_IMAGE.data) return true;
+                for (int height : image.data.tops()) if (top > height) return true;
+            }
+            return false;
+        }
         /** What {@link #unchangedSince} needs of this capture for a range of columns, and no more of it. */
         Witness witness(int minX, int minZ, int maxX, int maxZ) {
             var b = sectionBounds;

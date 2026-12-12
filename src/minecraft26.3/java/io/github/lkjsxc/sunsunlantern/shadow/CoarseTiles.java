@@ -88,6 +88,15 @@ final class CoarseTiles {
     // the edited tile and the tiles around it that its light reaches.
     private static final long HURRY_NS = 2_000_000_000L;
     private static final long SLICE_NS = 500_000;
+    /**
+     * Whether a tile away from the camera that lies wholly under the ground waits for the lap's second time
+     * out, behind every tile that has a cell under the open sky and shows nothing. The order is by distance
+     * with height doubled, and at a render distance of 32 chunks the caves under the land in view were
+     * solved before the land farther out. A camera that is itself under the ground keeps the order by distance:
+     * what it sees is the cave.
+     */
+    private static final boolean SURFACE_FIRST =
+        !"false".equals(System.getProperty("sunsunlantern.tileSurfaceFirst"));
     /** Tiles this many tiles from the camera's lead a Sun change. */
     private static final int LEAD = 1;
     /**
@@ -287,6 +296,17 @@ final class CoarseTiles {
         float celestial = Float.POSITIVE_INFINITY;
         // Needs nothing for checkedGeneration, and no section its rays read has changed since that was found.
         boolean checked;
+        // Whether no cell of the tile is under the open sky, in the capture with this token.
+        boolean buried;
+        Object buriedIn;
+        boolean buried(Plan plan, CoarseScene.Snapshot captured) {
+            if (buriedIn != captured.token()) {
+                Box core = plan.core;
+                buried = !captured.seesSky(core.minX, core.minZ, core.maxX, core.maxZ, core.maxY);
+                buriedIn = captured.token();
+            }
+            return buried;
+        }
         CoarseField field;
         long fieldBytes;
         // Shown rows, the rows they are fading in from, and uploaded rows not yet shown.
@@ -480,7 +500,7 @@ final class CoarseTiles {
     // nearer ones that are solved again for a chunk that loaded under them. Then it goes back to
     // the first shown tile that needs a solve. The tiles around the camera are never put off:
     // a block set there changes their light too.
-    private boolean refresh;
+    private boolean refresh, surfaceFirst;
     private int shownWaiting = Integer.MAX_VALUE;
     private long walkShown;
     // Tiles that hold a block edit not yet solved for, oldest first. They are solved before
@@ -579,7 +599,7 @@ final class CoarseTiles {
 
     /** giTiming only: how many of the tiles that hold receivers show a table. */
     private void logCoverage(CoarseScene.Snapshot captured, long now) {
-        int wanted = 0, shown = 0;
+        int wanted = 0, shown = 0, sky = 0, skyShown = 0;
         for (Key key : order) {
             Plan plan = plan(key);
             if (plan == null) continue;
@@ -588,15 +608,17 @@ final class CoarseTiles {
             wanted++;
             Tile tile = tiles.get(key);
             // A solve that found no face has nothing to show and is not waited for.
-            if (tile != null && (tile.row >= 0 || tile.solved != null)) shown++;
+            boolean has = tile != null && (tile.row >= 0 || tile.solved != null);
+            if (has) shown++;
+            if (captured.seesSky(core.minX, core.minZ, core.maxX, core.maxZ, core.maxY)) { sky++; if (has) skyShown++; }
         }
         int tables = 0;
         for (Tile tile : tiles.values()) if (tile.row >= 0) tables++;
         int linked = 0; long bytes = 0;
         for (Tile tile : tiles.values()) if (tile.field != null) { linked++; bytes += tile.fieldBytes; }
-        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={} linked={} linkBytes={} linkCap={} usedRows={} rows={} replaced={} tables={}",
+        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={} linked={} linkBytes={} linkCap={} usedRows={} rows={} replaced={} tables={} sky={} skyShown={}",
             now, level, wanted, shown, running.size(), jobs, linked, bytes, FIELD_BYTES,
-            store.directory.usedRows(), store.directory.rows(), replaced, tables);
+            store.directory.usedRows(), store.directory.rows(), replaced, tables, sky, skyShown);
     }
 
     /** Solves running or waiting on the worker. */
@@ -1072,6 +1094,7 @@ final class CoarseTiles {
             for (Key key : order)
                 if (leads(key) && consider(key, capture, captured, shown, leading, now, false) == Step.STARTED) return true;
         if (startEdited(capture, captured, shown, leading, now)) return true;
+        surfaceFirst = SURFACE_FIRST && captured.seesSky(orderX, orderZ, orderX, orderZ, orderY);
         if (walkShown != leading.generation()) { walkShown = leading.generation(); walkFrom(0); }
         if (retry < cursor && capture.quiet()) { walkFrom(retry); retry = Integer.MAX_VALUE; }
         long deadline = System.nanoTime() + WALK_NS;
@@ -1176,6 +1199,8 @@ final class CoarseTiles {
         if (!capture.capturedAround(sunBox.minX, sunBox.minY, sunBox.minZ, sunBox.maxX, sunBox.maxY, sunBox.maxZ))
             return Step.WAITING;
         if (firstOnly && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0)) return Step.SHOWN;
+        // Nor is a tile under the ground seen from the land above it: it has the second time out too.
+        if (surfaceFirst && firstOnly && !leads(key) && tile.buried(plan, captured)) return Step.SHOWN;
         boolean again = need == Need.FRESH && !leads(key) && (tile.row >= 0 || tile.stagedRow >= 0);
         if (again && solvingAgain()) return Step.SHOWN;
         // A tile that only goes to block detail and kept its ray links is lit again from them.
