@@ -724,9 +724,12 @@ Retained client images count across unloads. Only columns in Minecraft's
 current view distance count against completeness. The outer archive ring,
 corners beyond the game's chunk disc and merged levels rely on the archive.
 An old table also becomes provisional when the receiver domain grows over
-previously clipped sections inside that disc. Once all those client inputs
-are captured, any worker can rebuild the tile on the same pass as an unseen
-tile, without the edit wait. The old table stays up until the usual handoff.
+previously clipped sections inside that disc. The disc can move while the
+tile-aligned receiver bounds stay put. When it does, the scheduler rechecks
+tiles that lacked client columns or had clipped receivers, even if no block
+or Sun has changed. Once all those client inputs are captured, any worker
+can rebuild the tile on the same pass as an unseen tile, without the edit
+wait. The old table stays up until the usual handoff.
 
 An 18-block gather ray reads two sections past the solve. The 56-block Sun
 ray reads four sideways and up. A change within gather reach, a domain

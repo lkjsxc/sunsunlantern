@@ -223,6 +223,8 @@ final class CoarseTiles {
             clipped = (Key.SECTIONS * Key.SECTIONS - area) * (core.maxY - core.minY + 1);
         }
 
+        boolean dependsOnDisc() { return clipped > 0 || !columns.isEmpty(); }
+
         boolean provisional(Plan wanted, CoarseScene.Snapshot scene) {
             Box core = wanted.core;
             if (clipped > 0 && !plan.core.contains(core)) {
@@ -461,7 +463,7 @@ final class CoarseTiles {
     /** For tests: the tile texture is at most this high, as on a device with a small limit. */
     private static final int PAGE_ROWS = Integer.getInteger("sunsunlantern.tilePageRows", 0);
 
-    static final class Store {
+    static class Store {
         private CoarseTileDirectory directory;
         private GpuTexture keys, light;
         private GpuTextureView keysView, lightView;
@@ -469,6 +471,10 @@ final class CoarseTiles {
         // Moves on when the directory is made again: every set forgets its tiles.
         private int epoch;
 
+        Store() {}
+        Store(CoarseTileDirectory directory) { this.directory = directory; }
+
+        CommandEncoder encoder() { return RenderSystem.getDevice().createCommandEncoder(); }
         GpuTextureView keysView() { return keysView; }
         GpuTextureView lightView() { return lightView; }
         long gpuBytes() { return directory == null ? 0 : (long) directory.rows() * CoarseAtlas.ROW_BYTES; }
@@ -538,7 +544,7 @@ final class CoarseTiles {
             if (directory == null) return;
             for (int row = directory.takeDirtyRow(); row >= 0; row = directory.takeDirtyRow()) {
                 staging.clear(); directory.row(staging, row);
-                writeKeys(RenderSystem.getDevice().createCommandEncoder(), staging, row, 1);
+                writeKeys(encoder(), staging, row, 1);
             }
         }
 
@@ -564,6 +570,7 @@ final class CoarseTiles {
     private final Map<Key, Tile> tiles = new HashMap<>();
     private List<Key> order = List.of();
     private Box orderReceivers;
+    private CoarseScene.Bounds orderBounds;
     // Each tile's plan for these receivers. Every frame asks for the plan of every tile in turn, and making
     // one anew each time was seven boxes a tile: tens of megabytes a second for the collector.
     private final HashMap<Key, Plan> plans = new HashMap<>();
@@ -600,6 +607,7 @@ final class CoarseTiles {
     // Solves running or waiting on the worker, oldest first, and the one started last.
     private final ArrayList<Job> running = new ArrayList<>();
     private final int jobs;
+    private final Executor worker;
     private Job lastStarted;
     private Upload uploading;
     // The Suns of this frame's update, the display clock, and the tables written over the ones shown (giTiming).
@@ -627,7 +635,11 @@ final class CoarseTiles {
 
     /** @param jobs solves this set may have running at once */
     CoarseTiles(int level, Store store, int jobs) {
-        this.level = level; this.store = store; this.jobs = jobs;
+        this(level, store, jobs, WORKER);
+    }
+
+    CoarseTiles(int level, Store store, int jobs, Executor worker) {
+        this.level = level; this.store = store; this.jobs = jobs; this.worker = worker;
     }
 
     boolean ready() { return !failed && store.keysView != null; }
@@ -804,7 +816,7 @@ final class CoarseTiles {
 
     /** Writes a table over the first rows of the one the tile shows, within this frame, and shows it. */
     private void write(Tile tile, CoarseAtlas atlas) {
-        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        var encoder = store.encoder();
         for (int from = 0; from < atlas.height(); from += UPLOAD_ROWS) {
             int count = Math.min(UPLOAD_ROWS, atlas.height() - from);
             replaceStaging.clear(); atlas.keys(replaceStaging, from, count);
@@ -904,7 +916,7 @@ final class CoarseTiles {
     private void upload(ByteBuffer staging, long now, long end) {
         if (uploadBudget <= 0 && System.nanoTime() >= end) return;
         var atlas = uploading.atlas;
-        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        var encoder = store.encoder();
         long began = TIMING ? System.nanoTime() : 0;
         do {
             int count = Math.min(UPLOAD_ROWS, atlas.height() - uploadedRows);
@@ -1082,15 +1094,22 @@ final class CoarseTiles {
         var hole = captured.hole();
         int shift = 4 + level;
         int x = (int) Math.floor(eye.x) >> shift, y = (int) Math.floor(eye.y) >> shift, z = (int) Math.floor(eye.z) >> shift;
-        if (receivers.equals(orderReceivers) && java.util.Objects.equals(hole, orderHole)
-            && x == orderX && y == orderY && z == orderZ) return;
+        boolean domainChanged = !receivers.equals(orderReceivers) || !java.util.Objects.equals(hole, orderHole);
+        boolean discChanged = level == 0 && !captured.captureBounds().equals(orderBounds);
+        if (!domainChanged && !discChanged && x == orderX && y == orderY && z == orderZ) return;
         // A tile's boxes end at the domain's edge; tiles that leave the hole the finer set fills are looked at again.
-        if (!receivers.equals(orderReceivers) || !java.util.Objects.equals(hole, orderHole)) changed(null);
+        if (domainChanged) changed(null);
+        // The client disc can move inside unchanged aligned receivers. A missing column may now count
+        // even if its client image arrived while outside the disc and its geometry never changed.
+        else if (discChanged)
+            for (Tile tile : tiles.values())
+                if (tile.missing != null && tile.missing.dependsOnDisc()) tile.checked = false;
         // The camera is in another tile: the tiles at lower detail that are now around it are looked at again.
         int n = CoarseTileDirectory.SECTIONS;
         if (Math.floorDiv(x, n) != Math.floorDiv(orderX, n) || Math.floorDiv(y, n) != Math.floorDiv(orderY, n)
             || Math.floorDiv(z, n) != Math.floorDiv(orderZ, n))
             for (Tile tile : tiles.values()) if (tile.shift != 0 || tile.stagedShift != 0) tile.checked = false;
+        orderBounds = captured.captureBounds();
         orderReceivers = receivers; orderHole = hole; orderX = x; orderY = y; orderZ = z;
         order = order(receivers, x, y, z);
         var live = new HashSet<>(order);
@@ -1334,7 +1353,7 @@ final class CoarseTiles {
         if (TIMING && refine) LanternClient.LOGGER.info("GI tile refine ns={} tile={} need={}", now, key, need);
         running.add(job);
         lastStarted = job;
-        job.submit(WORKER, prior, target.sun(), quality, buffers);
+        job.submit(worker, prior, target.sun(), quality, buffers);
         return Step.STARTED;
     }
 
@@ -1369,7 +1388,7 @@ final class CoarseTiles {
         }
         uploading = null;
         tiles.clear(); edited.clear(); editNs = 0; hurried = false;
-        order = List.of(); orderReceivers = null; orderHole = null; lapStarts = 0; walkShown = 0;
+        order = List.of(); orderBounds = null; orderReceivers = null; orderHole = null; lapStarts = 0; walkShown = 0;
         retry = Integer.MAX_VALUE;
         walkFrom(0);
         failed = false;

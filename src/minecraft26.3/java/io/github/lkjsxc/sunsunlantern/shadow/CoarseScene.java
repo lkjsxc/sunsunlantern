@@ -743,6 +743,8 @@ final class CoarseScene {
         int level() { return owner.level; }
         /** Columns whose receivers a finer capture holds, or null. */
         Hole hole() { return hole; }
+        /** Raw capture extent. Its centre and archive margin determine the client disc before tile alignment. */
+        Bounds captureBounds() { return sectionBounds; }
         CoarseField.Bounds bounds() { return sectionBounds.blocks(); }
         int sectionX() { return sectionBounds.receiverX(); }
         int sectionY() { return sectionBounds.y; }

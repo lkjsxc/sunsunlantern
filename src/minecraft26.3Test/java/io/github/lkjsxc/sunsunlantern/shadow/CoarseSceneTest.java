@@ -1,6 +1,9 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
 import static org.junit.jupiter.api.Assertions.*;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import io.github.lkjsxc.sunsunlantern.core.CoarseAtlas;
+import io.github.lkjsxc.sunsunlantern.core.CoarseTileDirectory;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Support;
@@ -10,11 +13,15 @@ import io.github.lkjsxc.sunsunlantern.core.DiffuseField.Quality;
 import io.github.lkjsxc.sunsunlantern.core.GiCelestialAdmission;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class CoarseSceneTest {
     private static final int WHITE = VoxelTransport.DIFFUSE | 0xd0d0d0;
@@ -336,6 +343,104 @@ class CoarseSceneTest {
         scene.set(firstColumn + 1, 0, CoarseScene.airSection(1, new int[256]));
         assertEquals(CoarseTiles.Step.STIRRING, settled.consider(tile, plan, scene, scene.publish(), target, 7, false, Quality.FAST));
         assertEquals(0, settled.started());
+    }
+
+    @ParameterizedTest(name = "return while original solve pending = {0}")
+    @ValueSource(booleans = {true, false})
+    void clientDiscReentryRefreshesAnIdenticalHandoffOnce(boolean pending) {
+        var scene = new CoarseScene();
+        // RD10 with eight archive columns. Both camera sections are in tile zero and share the same
+        // aligned receivers, but only the view from section one includes column (11, 0).
+        var inside = new CoarseScene.Bounds(-18, 0, -19, 39, 2, 39, 0, 8);
+        var outside = new CoarseScene.Bounds(-19, 0, -19, 39, 2, 39, 0, 8);
+        scene.move(inside, 0);
+        var air = CoarseScene.airSection(1, new int[256]);
+        for (int i = 0; i < 39 * 39; i++) {
+            scene.set(i, 0, air);
+            scene.set(i, 1, air);
+        }
+        var floor = floor(List.of());
+        scene.set(11 - inside.x() - inside.z() * inside.width(), 0, new CoarseScene.Image(floor.data(), true, true));
+        var initial = scene.publish();
+        var receivers = CoarseTiles.Box.receivers(initial);
+        assertTrue(initial.expectsClient(11, 0));
+        var key = new CoarseTiles.Key(2, 0, 0);
+        var target = new GiCelestialAdmission.Source(1, SUN);
+        // Keep the real directory, worker code and update order. Only defer the executor and omit GPU writes.
+        var tasks = new ArrayDeque<Runnable>();
+        var store = new CoarseTiles.Store(new CoarseTileDirectory(1024)) {
+            @Override CommandEncoder encoder() { return null; }
+            @Override void writeKeys(CommandEncoder encoder, ByteBuffer staging, int row, int count) {}
+            @Override void writeLight(CommandEncoder encoder, ByteBuffer staging, int row, int count) {}
+        };
+        var tiles = new CoarseTiles(0, store, 2, tasks::add);
+        var staging = ByteBuffer.allocate(CoarseTiles.UPLOAD_ROWS * CoarseAtlas.ROW_BYTES);
+        class Frames {
+            int tick;
+            void draw(int cameraX) {
+                var capture = scene.publish();
+                assertEquals(receivers, CoarseTiles.Box.receivers(capture));
+                assertTrue(tiles.update(scene, capture, new Vec3(cameraX * 16, 1, 0), target, target,
+                    generation -> null, tick * .05, Quality.FAST, staging, ++tick * 50_000_000L, true));
+            }
+            // The timed walk visits at least one key per frame. Allow a full lap even on a slow host.
+            void lap(int cameraX) {
+                int count = CoarseTiles.order(receivers, cameraX, 0, 0).size();
+                for (int i = 0; i <= count; i++) draw(cameraX);
+            }
+        }
+        var frames = new Frames();
+        frames.lap(1);
+        var first = tiles.runningFor(key);
+        assertNotNull(first);
+        assertEquals(1, first.missing.absent);
+        assertEquals(1, first.missing.archived);
+        var tile = first.tile;
+
+        scene.move(outside, 0);
+        frames.draw(0);
+        assertFalse(scene.snapshot().expectsClient(11, 0));
+        scene.set(11 - outside.x() - outside.z() * outside.width(), 0, floor);
+        frames.draw(0);
+        assertFalse(first.missing.provisional(first.plan, scene.snapshot()));
+        assertSame(first, tiles.runningFor(key));
+        if (!pending) {
+            tasks.remove().run();
+            frames.lap(0);
+            assertSame(first.missing, tile.displayed);
+            assertTrue(tile.row >= 0 && tile.checked);
+            assertEquals(target.generation(), tile.checkedGeneration);
+            assertEquals(1, tiles.started());
+        }
+
+        scene.move(inside, 0);
+        var returned = scene.publish();
+        assertTrue(first.missing.ready(first.plan, returned));
+        frames.draw(1);
+        if (pending) {
+            assertSame(first, tiles.runningFor(key));
+            tasks.remove().run();
+        }
+        frames.lap(1);
+        var repair = tiles.runningFor(key);
+        assertNotNull(repair, "the same Sun needs a repair on re-entry");
+        assertEquals(target.generation(), repair.generation);
+        assertFalse(repair.again);
+        assertSame(first.missing, tile.displayed);
+        assertTrue(tile.displayed.provisional(first.plan, returned));
+        int prior = tile.row;
+        assertTrue(prior >= 0);
+        tasks.remove().run();
+        assertFalse(repair.result.join().relit());
+        frames.lap(1);
+        assertSame(repair.missing, tile.displayed);
+        assertFalse(tile.displayed.provisional(first.plan, returned));
+        assertNotEquals(prior, tile.row);
+        assertTrue(tile.checked);
+        for (int i = 0; i < 8; i++) frames.draw(1);
+        assertEquals(2, tiles.started());
+        assertEquals(0, tiles.running());
+        assertTrue(tasks.isEmpty());
     }
 
     @Test void unchangedUnloadReloadKeepsSnapshotAndSectionIdentity() {
