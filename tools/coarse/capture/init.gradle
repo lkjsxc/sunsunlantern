@@ -1,0 +1,25 @@
+// Opt in with -I tools/coarse/capture/init.gradle. Keep the probe out of the mod and normal builds.
+rootProject { project ->
+    project.pluginManager.withPlugin('java') {
+        def main = project.sourceSets.main
+        def probe = project.sourceSets.create('captureReplay') {
+            java.srcDir 'tools/coarse/capture'
+            compileClasspath = main.output + main.compileClasspath
+            runtimeClasspath = output + main.runtimeClasspath
+        }
+        def entry = 'io.github.lkjsxc.sunsunlantern.shadow.CaptureReplay'
+        def agent = project.tasks.register('captureSizeAgent', Jar) {
+            from probe.output
+            destinationDirectory = project.layout.buildDirectory.dir('captureReplay')
+            archiveFileName = 'size-agent.jar'
+            manifest.attributes('Premain-Class': entry)
+        }
+        project.tasks.register('captureReplay', JavaExec) {
+            dependsOn agent
+            mainClass = entry
+            classpath = probe.runtimeClasspath
+            workingDir = agent.get().destinationDirectory.get().asFile
+            jvmArgs "-javaagent:${agent.get().archiveFile.get().asFile}", '-XX:ActiveProcessorCount=2', '-Xmx512m'
+        }
+    }
+}
