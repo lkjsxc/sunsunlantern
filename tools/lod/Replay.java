@@ -4,11 +4,14 @@ import com.sun.management.ThreadMXBean;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -39,6 +42,13 @@ public final class Replay {
     }
 
     private static void trial(Flight flight, Map<Pos, Patch> patches, boolean dh, int pair, boolean audit) {
+        trial(flight, patches, dh, pair, audit, null);
+    }
+
+    private static List<Eligibility.Arm> trial(Flight flight, Map<Pos, Patch> patches, boolean dh,
+                                                int pair, boolean audit, Set<Pos> eligible) {
+        if (eligible != null && (!audit || pair != 0)) throw new IllegalArgumentException("eligibility is inventory audit only");
+        var observations = new ArrayList<Eligibility.Arm>();
         var resident = new HashMap<Pos, Capture>();
         var source = new LodInput();
         var scene = new CoarseScene(1);
@@ -48,6 +58,7 @@ public final class Replay {
         int entered = 0, full = 0, initialFull = 0;
         for (var step : flight.steps()) {
             var b = step.bounds();
+            Set<Pos> capturedKeys = eligible == null ? null : new HashSet<>();
             if (!step.entered().isEmpty()) {
                 resident.keySet().removeIf(pos -> !b.containsColumn(pos.x(), pos.z(), 0));
                 var captured = new Capture[step.entered().size()];
@@ -75,11 +86,21 @@ public final class Replay {
                 scene.publish();
                 install += System.nanoTime() - t1;
                 if (step == flight.steps().getFirst()) { initial = wall; initialFull = full; }
-                for (int i = 0; i < captured.length; i++)
-                    if (captured[i] != null) resident.put(step.entered().get(i), captured[i]);
+                for (int i = 0; i < captured.length; i++) {
+                    if (captured[i] == null) continue;
+                    Pos pos = step.entered().get(i);
+                    resident.put(pos, captured[i]);
+                    if (capturedKeys != null) capturedKeys.add(pos);
+                }
                 if (audit) peakBytes = Math.max(peakBytes, payload(resident));
             }
             int count = Flight.known(step, resident, scene.snapshot());
+            if (eligible != null) {
+                var row = Eligibility.observe(step.receivers(), step.entered(), eligible, patches.keySet(),
+                    capturedKeys, resident.keySet());
+                if (row.known() != count) throw new AssertionError("known count mismatch");
+                observations.add(row);
+            }
             valid += (long) count * step.ticks();
             requests += (long) step.receivers().size() * step.ticks();
             movingValid += (long) count * step.flying();
@@ -90,6 +111,19 @@ public final class Replay {
         if (pair > 0 || audit) System.out.printf("trial,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
             flight.distance(), dh ? "dh" : "own", pair, flight.poses(), entered, full, initialFull,
             wall, initial, cpu, allocated, install, peakBytes, valid, requests, movingValid, movingRequests, flight.steps().size());
+        return observations;
+    }
+
+    private static void joined(Flight flight, Eligibility<Pos> eligibility, List<Eligibility.Arm> dh, List<Eligibility.Arm> own) {
+        if (dh.size() != flight.steps().size() || own.size() != dh.size()) throw new AssertionError("missing inventory steps");
+        for (int i = 0; i < dh.size(); i++) {
+            var step = flight.steps().get(i);
+            var row = eligibility.join(step.receivers());
+            if (row.requested() != step.receivers().size() || row.dh() != dh.get(i).eligible()
+                || row.own() != own.get(i).eligible()) throw new AssertionError("receiver join mismatch");
+            System.out.printf("eligibility,%d,%d,%d,%d,%d,%s,%s,%s%n", flight.distance(), step.tick(), step.ticks(),
+                step.flying(), row.requested(), row.csv(), dh.get(i).csv(), own.get(i).csv());
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -117,16 +151,22 @@ public final class Replay {
         if (vanilla) Checks.standalone(patches, wide);
         var candidates = args.length == 4 ? Vanilla.read(Path.of(args[3]), wide) : patches;
         if (candidates != patches) Checks.inventory(candidates);
-        var paired = vanilla ? patches : Checks.run(patches, candidates, wide);
+        var pairing = vanilla ? null : Checks.run(patches, candidates, wide);
+        var paired = vanilla ? patches : pairing.paired();
         var pairedOwn = new HashMap<Pos, Patch>();
         for (Pos pos : paired.keySet()) pairedOwn.put(pos, candidates.get(pos));
         int pairs = Integer.parseInt(args[2]);
         System.out.printf("trial,distance,arm,pair,poses,entered,full,initialFull,wallNs,initialNs,cpuNs,allocatedBytes,installNs,peakPayloadBytes,validTicks,requestedTicks,movingValidTicks,movingRequestedTicks,steps%n");
+        if (!vanilla) System.out.println(Eligibility.header());
         for (int distance : new int[]{24, 64}) {
             var flight = Flight.read(plan, distance);
             // Audit separately from the measured trials. Zero = inventory, -1 = matched.
-            if (!vanilla) trial(flight, patches, true, 0, true);
-            trial(flight, candidates, false, 0, true);
+            if (vanilla) trial(flight, candidates, false, 0, true);
+            else {
+                var dh = trial(flight, patches, true, 0, true, pairing.eligibility().dh());
+                var own = trial(flight, candidates, false, 0, true, pairing.eligibility().own());
+                joined(flight, pairing.eligibility(), dh, own);
+            }
             if (!vanilla) {
                 trial(flight, paired, true, -1, true);
                 trial(flight, pairedOwn, false, -1, true);

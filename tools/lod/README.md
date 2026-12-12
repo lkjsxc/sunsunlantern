@@ -91,3 +91,36 @@ block-detail children alongside decoded L1 parents. A valid stored parent
 can outlive its children or reflect a partial input. Audit that availability
 gap before using a matched subset for timing. A rejected footprint contributes
 zero coverage and supplies no sky or invented air.
+
+### Joined eligibility (untimed)
+
+Paired JVMs now emit an `eligibility` CSV row for every trial-0 step, using
+exactly the receiver mask from `step`. The six disjoint counts are both with
+complete DH children, both without complete DH children, DH-only with complete
+children, DH-only without complete children, own-only, and neither. DH admission
+uses the successful decoded parent in `Checks.run`; own admission uses the same
+complete-run predicate as candidate capture, even for keys absent from DH.
+`bothComplete` is the strict timed intersection; `bothIncomplete` resolves the
+formerly unobserved overlap. Keys, coordinates, and terrain states are not
+included in these rows.
+
+Each arm records eligible entering receivers, attempted capture (input patch
+present), non-null captures, entering known, eligible retained receivers,
+retained known, and unexpected known outside the eligible set. Entering refers
+to the replay window, not entry into the finer-hole-excluded receiver mask.
+Known counts use the resident set only after the existing snapshot invariant
+has checked every receiver. A publication mismatch aborts rather than producing
+a misleading loss count. All accounting is outside capture/install timing;
+matched and positive trials do not collect rows.
+
+`summarize.py` checks each joined partition against the existing step rows,
+weights by both full ticks and moving ticks, and checks the trial totals and
+strict matched intersection. The signed known coverage gap is exclusive DH
+eligibility minus exclusive own eligibility plus the difference in per-arm
+known-minus-eligible residuals. Historical logs lack this join and cannot
+identify the incomplete-child overlap. The join does not distinguish absent
+raw chunks from rejected or incomplete raw chunks, nor represent live budgets.
+
+The dependency-free synthetic check can run without a world or game classes:
+`javac -d /tmp/lod-eligibility tools/lod/Eligibility{,Test}.java` then
+`java -cp /tmp/lod-eligibility io.github.lkjsxc.sunsunlantern.shadow.EligibilityTest`.

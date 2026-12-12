@@ -129,9 +129,18 @@ final class Checks {
             samples, dhFaces, ownFaces, shared, changed, sum / (9 * shared), peak);
     }
 
-    static Map<Pos, Patch> run(Map<Pos, Patch> patches, Map<Pos, Patch> candidates, Flight flight) {
+    record Pairing(Map<Pos, Patch> paired, Eligibility<Pos> eligibility) {}
+
+    static Pairing run(Map<Pos, Patch> patches, Map<Pos, Patch> candidates, Flight flight) {
         fixture();
         var paired = new HashMap<Pos, Patch>();
+        var acceptedDh = new HashSet<Pos>();
+        var completeDh = new HashSet<Pos>();
+        var acceptedOwn = new HashSet<Pos>();
+        // Candidate admission is exactly the complete-run predicate in LodInput.capture,
+        // including candidates with no corresponding DH patch.
+        for (var entry : candidates.entrySet())
+            if (complete(entry.getValue().blocks)) acceptedOwn.add(entry.getKey());
         var input = new LodInput();
         var step = flight.steps().getFirst();
         var bounds = step.bounds();
@@ -148,9 +157,14 @@ final class Checks {
             Capture dh = Archive.dh(pos, p);
             Patch child = candidates.get(pos);
             Capture own = child == null ? null : input.capture(pos.x(), pos.z(), child.blocks);
-            if (dh != null) dhFull++;
+            if (dh != null) {
+                dhFull++;
+                acceptedDh.add(pos);
+                if (complete(p.blocks)) completeDh.add(pos);
+            }
+            require((own != null) == acceptedOwn.contains(pos), "candidate admission mismatch");
             // Only pair footprints where DH also has complete support for its light list.
-            if (dh == null || own == null || !complete(p.blocks)) continue;
+            if (dh == null || own == null || !completeDh.contains(pos)) continue;
             paired.put(pos, p);
             if (dh.first() != own.first()) levelDifferences++;
             var leftTops = dh.sections().getFirst().data().tops();
@@ -187,6 +201,6 @@ final class Checks {
         System.out.printf("cells,total=%d,materialDiff=%d,openDiff=%d,skyDiff=%d,tops=%d,equalTops=%d,withinOneCell=%d%n",
             compared, materials, occupancy, sky, tops, equalTops, closeTops);
         probes(step, left.publish(), right.publish(), paired);
-        return paired;
+        return new Pairing(paired, new Eligibility<>(acceptedDh, acceptedOwn, completeDh));
     }
 }

@@ -47,7 +47,90 @@ def report(path, paired):
                       f" min={min(ratios):.4f} max={max(ratios):.4f} lower={sum(q < 1 for q in ratios)}")
 
 
-root = Path(sys.argv[1])
-report(root / "paired.log", True)
-report(root / "direct.log", True)
-report(root / "vanilla.log", False)
+CATEGORIES = ("bothComplete", "bothIncomplete", "dhOnlyComplete", "dhOnlyIncomplete", "ownOnly", "neither")
+STAGES = ("EnteredEligible", "EnteredAttempted", "EnteredCaptured", "EnteredKnown",
+          "RetainedEligible", "RetainedKnown", "UnexpectedKnown")
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def joined_totals(rows, steps, audits, radius):
+    """Check the per-step partition against the unmodified inventory step/trial rows."""
+    selected = [r for r in rows if r["distance"] == radius]
+    ticks = {r["tick"] for r in selected}
+    require(len(ticks) == len(selected) == audits["dh", 0]["steps"], "missing/duplicate joined steps")
+    for arm in ("dh", "own"):
+        require(ticks == {t for d, a, t in steps if d == radius and a == arm}, "joined step keys differ")
+    for r in selected:
+        require(0 <= r["flying"] <= r["ticks"] and r["ticks"] > 0, "invalid weights")
+        require(all(r[k] >= 0 for k in CATEGORIES), "negative eligibility category")
+        require(sum(r[k] for k in CATEGORIES) == r["requested"], "eligibility partition differs")
+        expected = {"dh": sum(r[k] for k in CATEGORIES[:4]),
+                    "own": r["bothComplete"] + r["bothIncomplete"] + r["ownOnly"]}
+        for arm in ("dh", "own"):
+            ee, ea, ec, ek, re, rk, uk = (r[arm + k] for k in STAGES)
+            require(0 <= ec <= ea <= ee and 0 <= ek <= ee and 0 <= rk <= re and uk >= 0,
+                    "invalid stage counts")
+            require(ee + re == expected[arm], "arm eligibility differs from join")
+            step = steps[radius, arm, r["tick"]]
+            require(step == (r["ticks"], r["flying"], ek + rk + uk, r["requested"]),
+                    "joined step differs from inventory")
+    result = {}
+    fields = ("requested", *CATEGORIES, *(a + k for a in ("dh", "own") for k in STAGES))
+    for weight, valid, requested in (("ticks", "validTicks", "requestedTicks"),
+                                     ("flying", "movingValidTicks", "movingRequestedTicks")):
+        total = {k: sum(r[k] * r[weight] for r in selected) for k in fields}
+        for arm in ("dh", "own"):
+            known = sum(total[arm + k] for k in ("EnteredKnown", "RetainedKnown", "UnexpectedKnown"))
+            eligible = total[arm + "EnteredEligible"] + total[arm + "RetainedEligible"]
+            require(known == audits[arm, 0][valid] and total["requested"] == audits[arm, 0][requested],
+                    "weighted join differs from inventory trial")
+            require(total["bothComplete"] == audits[arm, -1][valid] and
+                    total["requested"] == audits[arm, -1][requested], "strict matched coverage differs")
+            total[arm + "Known"] = known
+            total[arm + "Eligible"] = eligible
+            total[arm + "Residual"] = known - eligible
+        exclusive = total["dhOnlyComplete"] + total["dhOnlyIncomplete"] - total["ownOnly"]
+        net = total["dhKnown"] - total["ownKnown"]
+        require(net == exclusive + total["dhResidual"] - total["ownResidual"], "net decomposition differs")
+        total["net"] = net
+        total["exclusiveNet"] = exclusive
+        result[weight] = total
+    return result
+
+
+def joined_report(path):
+    with path.open() as log:
+        lines = [line for line in log if line.startswith("eligibility,")]
+    if not lines:
+        print(f"{path.name}: no joined eligibility rows (legacy log; incomplete-child overlap unknown)")
+        return
+    rows = [{k: int(v) for k, v in row.items() if k != "eligibility"}
+            for row in csv.DictReader(lines)]
+    require(rows, "joined header without data")
+    steps = {}
+    with path.open() as log:
+        for line in log:
+            if line.startswith("step,"):
+                _, radius, arm, tick, ticks, flying, _, known, requested = line.strip().split(",")
+                key = (int(radius), arm, int(tick))
+                require(key not in steps, "duplicate inventory step")
+                steps[key] = tuple(map(int, (ticks, flying, known, requested)))
+    raw = list(trials(path))
+    require({r["distance"] for r in rows} == {24, 64}, "unexpected joined radii")
+    for radius in (24, 64):
+        audits = {(r["arm"], r["pair"]): r for r in raw if r["distance"] == radius and r["pair"] in (0, -1)}
+        for weight, total in joined_totals(rows, steps, audits, radius).items():
+            print(f"{path.name} R{radius} {weight} eligibility " + " ".join(f"{k}={v}" for k, v in total.items()))
+
+
+if __name__ == "__main__":
+    root = Path(sys.argv[1])
+    report(root / "paired.log", True)
+    report(root / "direct.log", True)
+    report(root / "vanilla.log", False)
+    joined_report(root / "paired.log")
+    joined_report(root / "direct.log")
