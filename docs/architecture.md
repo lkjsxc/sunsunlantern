@@ -820,7 +820,7 @@ before composite. Unknown alpha, unavailable depth, unusable projection or
 missing skylight volume leaves native fog in control. Far water with nothing
 drawn behind it, as at the lowest detail's outer edge, is shaded as deep water:
 left to the provider it kept the day's blue through dusk, a band along the
-horizon three to six times as blue as the water before it. The deferred-transparency route retains
+horizon of (32, 50, 115) on the display against (16, 34, 43) before it. The deferred-transparency route retains
 provider fog and water. DH and Voxy supply no validated final depth for the
 underwater post-process, so the game retains underwater fog on those routes.
 Voxy has no Lantern far attachment adapter.
