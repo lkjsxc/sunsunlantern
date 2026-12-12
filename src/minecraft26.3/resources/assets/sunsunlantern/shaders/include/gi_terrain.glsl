@@ -194,6 +194,41 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility, bool ma
 #endif
 }
 
+// What lamps gave a face beside this one, and how far the two share their other light; -1 without such a face.
+vec4 lanternLampNeighbor(ivec3 cell, int face, int size, float visibility, bool matchBeamOnly) {
+    if (!lanternGiContains(cell, size)) return vec4(0.0, 0.0, 0.0, -1.0);
+    ivec3 slot = lanternGiSlot(cell, size);
+    int row = slot.y * size + slot.z;
+    if (texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r < 1.5 / 255.0) return vec4(0.0, 0.0, 0.0, -1.0);
+    ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
+    float target = texelFetch(LanternRadiance, texel, 0).a;
+    if (target < 1.0) return vec4(0.0, 0.0, 0.0, -1.0);
+    return vec4(texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).rgb, lanternGiMatches(target, visibility, matchBeamOnly));
+}
+
+// Faces share their light by how alike their view of the sky is, which keeps a roof's edge and a shadow's.
+// A lamp's light has no such edge: it falls off evenly over a floor whatever sky each square sees, and
+// where two squares did not share, the floor before a lit doorway was drawn in squares, each of one
+// brightness. This is what the lamps' part gains when every face of the direction shares it.
+vec3 lanternLampShare(float visibility, bool beam, vec2 w, ivec3 u, ivec3 v, ivec3 cell, int face, int size) {
+    ivec3 slot = lanternGiSlot(cell, size);
+    vec3 own = texelFetch(LanternRadiance, ivec2(6 * (6 * slot.x + face) + 3, slot.y * size + slot.z), 0).rgb;
+    vec4 sideU = lanternLampNeighbor(cell + u, face, size, visibility, beam);
+    vec4 sideV = lanternLampNeighbor(cell + v, face, size, visibility, beam);
+    vec2 held = vec2(max(sideU.a, 0.0), max(sideV.a, 0.0));
+    vec2 open = vec2(float(sideU.a >= 0.0), float(sideV.a >= 0.0));
+    vec3 leftHeld = mix(own, sideV.rgb, w.y * held.y), leftOpen = mix(own, sideV.rgb, w.y * open.y);
+    vec3 rightHeld = sideU.rgb, rightOpen = sideU.rgb;
+    if (open.x * open.y > 0.0) {
+        vec4 diagonal = lanternLampNeighbor(cell + u + v, face, size, visibility, beam);
+        if (diagonal.a >= 0.0) {
+            if (held.x * held.y > 0.0) rightHeld = mix(rightHeld, diagonal.rgb, w.y * held.y * diagonal.a);
+            rightOpen = mix(rightOpen, diagonal.rgb, w.y);
+        }
+    }
+    return mix(leftOpen, rightOpen, w.x * open.x) - mix(leftHeld, rightHeld, w.x * held.x);
+}
+
 vec3 lanternGiInterpolate(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int face, int size) {
     // Shaded faces borrow from published faces of the same orientation in proportion to how alike
     // their sky visibility is.
@@ -212,11 +247,16 @@ vec3 lanternGiInterpolate(vec4 incident, vec3 world, vec3 axis, ivec3 cell, int 
     vec4 sideV = lanternGiNeighbor(cell + v, face, size, incident.a, beam, 0);
     vec3 left = mix(incident.rgb, sideV.rgb, w.y * sideV.a);
     vec3 right = sideU.rgb;
+    float full = min(sideU.a, sideV.a);
     if (sideU.a * sideV.a > 0.0) {
         vec4 diagonal = lanternGiNeighbor(cell + u + v, face, size, incident.a, beam, 0);
         right = mix(right, diagonal.rgb, w.y * sideV.a * diagonal.a);
+        full = min(full, diagonal.a);
     }
-    return mix(left, right, w.x * sideU.a);
+    vec3 light = mix(left, right, w.x * sideU.a);
+    // Where every neighbour shares fully the lamps' part is shared already.
+    if (full < 0.999) light += lanternLampShare(incident.a, beam, w, u, v, cell, face, size);
+    return light;
 }
 
 // A lower up-face in a cardinal neighbor certifies that the voxel above it is air.

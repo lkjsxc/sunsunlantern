@@ -468,6 +468,14 @@ color. Water retains its existing underwater path. Full-block face normals
 are implicit in the atlas addressing and can be used with the outgoing
 diffuse field by a future reflection pass.
 
+Across a surface the shader blends a face's light with the faces of the same
+direction beside it. Light from the Sun and the sky is shared by how alike the
+faces' sky visibility is, so the edge of a roof's shade and of a shadow stays
+where it is. What lamps gave is shared by every such face whatever sky it
+sees: a lamp's light has no edge there, and the floor before a lit doorway,
+where each square sees a different share of the sky, was otherwise drawn in
+squares of one brightness each.
+
 The bounce does not stop at the last sweep. Fast makes four sweeps and Full
 six, each from the whole sweep before, and the first of them stay as they are:
 the first bounce and the early pictures of a cold solve are theirs. Before the
