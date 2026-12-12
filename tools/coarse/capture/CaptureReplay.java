@@ -40,7 +40,8 @@ public final class CaptureReplay {
         check(control.equals("52b7a83ab24522b71e4b9e46277130dd07b6c077406f2e20c23c9852548066bc"),
             "geometry differs from the original replay at 5e6c5d7");
         new CaptureReplay(null).checkCacheAndClear();
-        new CaptureReplay(null).checkPartialAbandon();
+        new CaptureReplay(null).checkPartialAbandon(false);
+        new CaptureReplay(null).checkPartialAbandon(true);
         Bootstrap.realStdoutPrintln("capture\tcontrol_sha256\t" + control);
         Bootstrap.realStdoutPrintln("capture\tmeasured_sha256\t" + observed);
     }
@@ -217,7 +218,7 @@ public final class CaptureReplay {
     }
 
     // Retain two raw owners while a private capture writes, is abandoned, and is reused.
-    private void checkPartialAbandon() throws Exception {
+    private void checkPartialAbandon(boolean deadlineReturn) throws Exception {
         move(0);
         var stone = Blocks.STONE.defaultBlockState();
         int overflow = VoxelTransport.DIFFUSE | 0x400040;
@@ -241,14 +242,16 @@ public final class CaptureReplay {
 
         int contrasting = VoxelTransport.DIFFUSE | 0x777777;
         materials.put(stone, contrasting);
-        // Interrupt the 65th read, not the clock: 64 real writes must have completed
-        // irrespective of host load. The test catches only this injected interruption.
+        // The exception control stops at 64. The deadline case seeds a mid-quantum
+        // cursor with one real write, then resumes with an already expired deadline.
+        // This is synthetic entry at cursor 1, not ordinary deadline resumption.
+        int stopAfter = deadlineReturn ? 1 : 64;
         var stopped = new RuntimeException("synthetic partial capture stop");
         var partial = new LevelChunkSection(
             new PalettedContainer<>(stone, Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY)), null) {
             private int reads;
             @Override public BlockState getBlockState(int x, int y, int z) {
-                if (reads++ == 64) throw stopped;
+                if (reads++ == stopAfter) throw stopped;
                 return super.getBlockState(x, y, z);
             }
         };
@@ -258,11 +261,12 @@ public final class CaptureReplay {
         Object capture = construct.newInstance(scene, 4, 4, 0, 0, partial, tops);
         active.set(scene, capture);
         int[] writing = (int[]) cells.get(capture);
-        int[] expectedPartial = writing.clone();
+        int[] expectedPartial = writing.clone(), expectedSeed = writing.clone();
         for (int i = 0; i < 64; i++) {
             int at = (i >> 4) + 256 * (i & 15);
             check(expectedPartial[at] != contrasting, "partial fixture must change every written cell");
             expectedPartial[at] = contrasting;
+            if (i < stopAfter) expectedSeed[at] = contrasting;
         }
         try {
             advance.invoke(capture, null, Long.MAX_VALUE);
@@ -270,7 +274,16 @@ public final class CaptureReplay {
         } catch (InvocationTargetException e) {
             if (e.getCause() != stopped) throw e;
         }
-        check(field(active.getType(), "cursor").getInt(capture) == 64
+        var cursor = field(active.getType(), "cursor");
+        check(cursor.getInt(capture) == stopAfter && Arrays.equals(writing, expectedSeed),
+            "unexpected synthetic seed writes");
+        if (deadlineReturn) {
+            // Only cursor multiples of 64 check the clock. Long.MIN_VALUE is
+            // unconditionally expired, so the next check must return false at 64.
+            check(!(boolean) advance.invoke(capture, null, Long.MIN_VALUE),
+                "expected actual deadline return");
+        }
+        check(cursor.getInt(capture) == 64
             && Arrays.equals(writing, expectedPartial), "expected exactly 64 partial writes");
         checkRetained(retained, 2, overflowStorage, overflowDigest);
         checkRetained(retained, 0, rawStorage, rawDigest);
@@ -294,7 +307,8 @@ public final class CaptureReplay {
             "replacement did not overwrite the full abandoned buffer");
         checkRetained(retained, 2, overflowStorage, overflowDigest);
         checkRetained(retained, 0, rawStorage, rawDigest);
-        Bootstrap.realStdoutPrintln("capture_partial\t64\t" + overflowDigest + "\t" + rawDigest
+        Bootstrap.realStdoutPrintln((deadlineReturn ? "capture_deadline\t1\t64\t" : "capture_partial\t64\t")
+            + overflowDigest + "\t" + rawDigest
             + "\t" + replacementDigest + "\tprivate_scratch_reused");
     }
 
