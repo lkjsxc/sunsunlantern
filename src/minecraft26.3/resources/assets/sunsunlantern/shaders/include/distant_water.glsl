@@ -21,6 +21,9 @@ vec4 lanternDistantWater(vec3 position, vec3 dx, vec3 dy, vec3 normal, float sce
     vec3 toBed = bed.xyz / bed.w - position;
     float path = max(0.0, dot(toBed, eyeRay));
     float depth = max(0.0, -dot(toBed, normal));
+    // Nothing was drawn behind this water: the lowest detail keeps no bed under it. It is deep water, not
+    // the provider's own colour, which keeps the day's blue through dusk and the night.
+    if (sceneDepth == DistantDepthMapping.z) path = depth = 256.0;
     float surface = smoothstep(0.05, 0.35, depth);
     float shallow = 1.0 - smoothstep(0.65, 1.65, depth);
     vec3 ripple = lanternWaterSpectrum(position, (position + DistantWaterPhase.xyz) / 256.0,

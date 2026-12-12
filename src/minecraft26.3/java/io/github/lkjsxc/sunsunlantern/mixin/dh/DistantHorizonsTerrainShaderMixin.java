@@ -115,9 +115,9 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     + "#include <sunsunlantern:dh_normal.glsl>\n#include <sunsunlantern:distant_water.glsl>\n\nvoid main()")
                 .replace("fragColor = vertexColor;", "vec3 lanternDx = dFdx(vertexWorldPos);\n"
                     + "    vec3 lanternDy = dFdy(vertexWorldPos);\n    fragColor = vertexColor;")
-                .replace("if (uNoiseEnabled", "if (lanternMaterial == 12u) {\n        float depth = texelFetch(LanternDistantDepth, ivec2(gl_FragCoord.xy), 0).r;\n        if (depth != DistantDepthMapping.z) {\n"
+                .replace("if (uNoiseEnabled", "if (lanternMaterial == 12u) {\n        float depth = texelFetch(LanternDistantDepth, ivec2(gl_FragCoord.xy), 0).r;\n"
                     + "        fragColor = lanternDistantWater(vertexWorldPos, lanternDx, lanternDy, dhNormal(vNormalIndex), depth);\n"
-                    + "        return;\n        }\n    }\n    if (uNoiseEnabled"));
+                    + "        return;\n    }\n    if (uNoiseEnabled"));
         }
     }
 }
