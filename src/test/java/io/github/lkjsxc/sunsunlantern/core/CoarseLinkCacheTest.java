@@ -20,6 +20,7 @@ final class CoarseLinkCacheTest {
     private static final class Sections implements CoarseLinkCache.Scene {
         final Token fixed = new Token();
         Token east = new Token();
+        Token farCorner = new Token();
         CoarseLinkCache cache = new CoarseLinkCache(LIMIT);
         boolean shutter, lamp, gap;
 
@@ -28,7 +29,10 @@ final class CoarseLinkCacheTest {
                 new Bounds(16, 0, 0, 16, 16, 16));
         }
         public CoarseLinkCache linkCache() { return cache; }
-        public Object linkToken(int x, int y, int z) { return x == 1 ? (gap ? null : east) : fixed; }
+        public Object linkToken(int x, int y, int z) {
+            if (x == 2 && y == 2 && z == 2) return farCorner;
+            return x == 1 ? (gap ? null : east) : fixed;
+        }
 
         public int cell(int x, int y, int z) {
             if (gap && x >> 4 == 1) return UNKNOWN;
@@ -94,6 +98,23 @@ final class CoarseLinkCacheTest {
         scene.shutter = false;
         scene.east = new Token();
         assertEquals(open, compare(scene, EAST, Quality.FULL, 0, false).snapshot());
+    }
+
+    @Test void incompleteLastTokenCannotOverwritePublishedEvidence() {
+        var scene = new Sections();
+        var original = scene.farCorner;
+        // WEST visits two sections. Only the second needs (2, 2, 2), last in its Full halo.
+        compare(scene, WEST, Quality.FULL, 0, false);
+        assertEquals(new CoarseLinkCache.Stats(2, 0, 0), scene.cache.stats());
+        scene.farCorner = null;
+        compare(scene, WEST, Quality.FULL, 0, true);
+        assertEquals(new CoarseLinkCache.Stats(3, 1, 0), scene.cache.stats());
+        scene.farCorner = original;
+        compare(scene, WEST, Quality.FULL, 0, true);
+        assertEquals(new CoarseLinkCache.Stats(5, 3, 0), scene.cache.stats());
+        scene.farCorner = new Token();
+        compare(scene, WEST, Quality.FULL, 0, true);
+        assertEquals(new CoarseLinkCache.Stats(7, 4, 0), scene.cache.stats());
     }
 
     @Test void clippedAndOversizedSectionsFallBackToTracing() {

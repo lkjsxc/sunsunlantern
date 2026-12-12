@@ -25,7 +25,8 @@ public final class CoarseLinkCache {
     private record Key(int x, int y, int z, Quality quality, int cellBlocks) {}
     private record Entry(Object[] tokens, int[] words) {
         // Include key, map node and table slot, arrays and up to one plain Object per token.
-        long bytes() { return 256L + 32L * tokens.length + 4L * words.length; }
+        static long baseBytes(int tokenCount) { return 256L + 32L * tokenCount; }
+        long bytes() { return baseBytes(tokens.length) + 4L * words.length; }
 
         boolean matches(Object[] current) {
             for (int i = 0; i < tokens.length; i++) if (tokens[i] != current[i]) return false;
@@ -93,8 +94,9 @@ public final class CoarseLinkCache {
         private final CoarseLinkCache cache;
         private final Quality quality;
         private final int cellBlocks, radius, maxWords;
+        private final Object[] tokens;
         private Key key;
-        private Object[] tokens;
+        private boolean recording;
         private int[] input, output = new int[256];
         private int pos, header;
 
@@ -104,8 +106,10 @@ public final class CoarseLinkCache {
             this.quality = quality;
             this.cellBlocks = cellBlocks;
             this.radius = radius;
-            // Bound unfinished work even if a single section has many more hits than usual.
-            maxWords = (int) Math.min(65536, cache.limit / 4);
+            int span = 2 * radius + 1;
+            tokens = new Object[span * span * span];
+            // Stop recording before a section would exceed either the entry budget or the scratch cap.
+            maxWords = Math.clamp((cache.limit - Entry.baseBytes(tokens.length)) / 4, 0, 65536);
         }
 
         boolean begin(int x, int y, int z) {
@@ -115,24 +119,18 @@ public final class CoarseLinkCache {
                 key = new Key(sx, sy, sz, quality, cellBlocks);
                 pos = 0;
                 input = null;
-                int span = 2 * radius + 1;
-                tokens = new Object[span * span * span];
+                // A complete scan overwrites every slot. A partial scan can neither look up nor record.
                 int i = 0;
                 for (int dy = -radius; dy <= radius; dy++)
                     for (int dz = -radius; dz <= radius; dz++)
                         for (int dx = -radius; dx <= radius; dx++) {
                             Object token = scene.linkToken(sx + dx, sy + dy, sz + dz);
-                            if (token == null) {
-                                tokens = null;
-                                return false;
-                            }
+                            if (token == null) return false;
                             tokens[i++] = token;
                         }
                 var entry = cache.lookup(key, tokens);
-                if (entry != null) {
-                    input = entry.words;
-                    tokens = null;
-                }
+                if (entry != null) input = entry.words;
+                else recording = true;
             }
             if (input != null) return true;
             header = pos;
@@ -142,7 +140,7 @@ public final class CoarseLinkCache {
 
         int next() { return input[pos++]; }
 
-        boolean recording() { return tokens != null; }
+        boolean recording() { return recording; }
 
         void hit(int x, int y, int z, int normal) {
             // Relative to the section origin. The longest reach is 18 cells.
@@ -153,9 +151,9 @@ public final class CoarseLinkCache {
         void endHits() { output[header] = pos - header - 1; }
 
         void append(int word) {
-            if (tokens == null) return;
+            if (!recording) return;
             if (pos == maxWords) {
-                tokens = null;
+                recording = false;
                 return;
             }
             if (pos == output.length) output = Arrays.copyOf(output, 2 * pos);
@@ -163,7 +161,9 @@ public final class CoarseLinkCache {
         }
 
         void finish() {
-            if (tokens != null) cache.publish(key, new Entry(tokens, Arrays.copyOf(output, pos)));
+            if (!recording) return;
+            recording = false;
+            cache.publish(key, new Entry(tokens.clone(), Arrays.copyOf(output, pos)));
         }
     }
 }

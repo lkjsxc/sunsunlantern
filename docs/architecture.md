@@ -714,6 +714,8 @@ order, including hits outside the first field. An adjacent solve can admit
 those donors or lose others. It finds the hit faces in its own index, then
 computes primary light and all bounce orders afresh. The cache keeps
 quality and cell size separate and skips sections that exceed 65,536 words.
+Each worker scans successive halos into one array per solve. Only a complete
+miss that fits the budget publishes a private copy of the identities and stream.
 It evicts the least recently used sections to keep estimated entry storage
 within 8 MiB. Worker scratch space, live readers of evicted entries and the
 field buffer pool are separate.
