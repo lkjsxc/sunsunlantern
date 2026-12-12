@@ -114,7 +114,13 @@ public final class Replay {
         return observations;
     }
 
-    private static void joined(Flight flight, Eligibility<Pos> eligibility, List<Eligibility.Arm> dh, List<Eligibility.Arm> own) {
+    static void headers(boolean vanilla) {
+        System.out.printf("trial,distance,arm,pair,poses,entered,full,initialFull,wallNs,initialNs,cpuNs,allocatedBytes,installNs,peakPayloadBytes,validTicks,requestedTicks,movingValidTicks,movingRequestedTicks,steps%n");
+        // Bootstrap prefixes println with a log record. Keep the CSV header as raw as its rows.
+        if (!vanilla) System.out.printf("%s%n", Eligibility.header());
+    }
+
+    static void joined(Flight flight, Eligibility<Pos> eligibility, List<Eligibility.Arm> dh, List<Eligibility.Arm> own) {
         if (dh.size() != flight.steps().size() || own.size() != dh.size()) throw new AssertionError("missing inventory steps");
         for (int i = 0; i < dh.size(); i++) {
             var step = flight.steps().get(i);
@@ -156,8 +162,7 @@ public final class Replay {
         var pairedOwn = new HashMap<Pos, Patch>();
         for (Pos pos : paired.keySet()) pairedOwn.put(pos, candidates.get(pos));
         int pairs = Integer.parseInt(args[2]);
-        System.out.printf("trial,distance,arm,pair,poses,entered,full,initialFull,wallNs,initialNs,cpuNs,allocatedBytes,installNs,peakPayloadBytes,validTicks,requestedTicks,movingValidTicks,movingRequestedTicks,steps%n");
-        if (!vanilla) System.out.println(Eligibility.header());
+        headers(vanilla);
         for (int distance : new int[]{24, 64}) {
             var flight = Flight.read(plan, distance);
             // Audit separately from the measured trials. Zero = inventory, -1 = matched.

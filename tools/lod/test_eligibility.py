@@ -2,10 +2,12 @@
 import contextlib
 import csv
 import io
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
-from summarize import CATEGORIES, STAGES, joined_report, joined_totals
+from summarize import CATEGORIES, JOINED_HEADER, STAGES, joined_report, joined_totals
 
 
 class EligibilityTest(unittest.TestCase):
@@ -89,6 +91,41 @@ class EligibilityTest(unittest.TestCase):
             path.write_text("eligibility," + ",".join(fields) + "\n")
             with self.assertRaisesRegex(ValueError, "header without data"):
                 joined_report(path)
+
+    def test_bad_joined_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "broken.log"
+            header = ",".join(JOINED_HEADER) + "\n"
+            row = "eligibility," + ",".join("0" for _ in JOINED_HEADER[1:]) + "\n"
+            for log in ("", row, "[STDOUT]: " + header + row, "eligibility,distance,tick\n" + row,
+                        header.replace("bothComplete,bothIncomplete", "bothIncomplete,bothComplete") + row):
+                with self.subTest(log=log):
+                    path.write_text(log)
+                    with self.assertRaisesRegex(ValueError, r"broken.log: missing or malformed .*header.*STDOUT"):
+                        joined_report(path)
+            path.write_text(header + header + row)
+            with self.assertRaisesRegex(ValueError, "duplicate joined eligibility header"):
+                joined_report(path)
+
+    def test_bootstrapped_log(self):
+        tools = Path(__file__).resolve().parent
+        classpath = tools.parents[1] / "build/lod/classpath"
+        if not classpath.exists():
+            self.skipTest("Run the offline 26.3 lodClasspath task first (tools/lod/README.md)")
+        cp = classpath.read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["javac", "-proc:none", "-cp", cp, "-d", tmp, *tools.glob("*.java")], check=True)
+            path = Path(tmp) / "bootstrap.log"
+            with path.open("w") as log:
+                subprocess.run(["java", "--enable-native-access=ALL-UNNAMED", "-cp", tmp + os.pathsep + cp,
+                                "io.github.lkjsxc.sunsunlantern.shadow.EligibilityLogTest"],
+                               cwd=tmp, stdout=log, check=True)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                joined_report(path)
+            for radius in (24, 64):
+                self.assertIn(f"R{radius} flying eligibility requested=4 bothComplete=2 bothIncomplete=2",
+                              output.getvalue())
 
     def test_reject_corrupted_join(self):
         rows, steps, audits = self.fixture(24, False)

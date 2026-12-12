@@ -50,6 +50,8 @@ def report(path, paired):
 CATEGORIES = ("bothComplete", "bothIncomplete", "dhOnlyComplete", "dhOnlyIncomplete", "ownOnly", "neither")
 STAGES = ("EnteredEligible", "EnteredAttempted", "EnteredCaptured", "EnteredKnown",
           "RetainedEligible", "RetainedKnown", "UnexpectedKnown")
+JOINED_COUNTS = ("requested", *CATEGORIES, *(a + k for a in ("dh", "own") for k in STAGES))
+JOINED_HEADER = ["eligibility", "distance", "tick", "ticks", "flying", *JOINED_COUNTS]
 
 
 def require(ok, reason):
@@ -79,10 +81,9 @@ def joined_totals(rows, steps, audits, radius):
             require(step == (r["ticks"], r["flying"], ek + rk + uk, r["requested"]),
                     "joined step differs from inventory")
     result = {}
-    fields = ("requested", *CATEGORIES, *(a + k for a in ("dh", "own") for k in STAGES))
     for weight, valid, requested in (("ticks", "validTicks", "requestedTicks"),
                                      ("flying", "movingValidTicks", "movingRequestedTicks")):
-        total = {k: sum(r[k] * r[weight] for r in selected) for k in fields}
+        total = {k: sum(r[k] * r[weight] for r in selected) for k in JOINED_COUNTS}
         for arm in ("dh", "own"):
             known = sum(total[arm + k] for k in ("EnteredKnown", "RetainedKnown", "UnexpectedKnown"))
             eligible = total[arm + "EnteredEligible"] + total[arm + "RetainedEligible"]
@@ -104,13 +105,16 @@ def joined_totals(rows, steps, audits, radius):
 
 def joined_report(path):
     with path.open() as log:
-        lines = [line for line in log if line.startswith("eligibility,")]
-    if not lines:
-        print(f"{path.name}: no joined eligibility rows (legacy log; incomplete-child overlap unknown)")
-        return
-    rows = [{k: int(v) for k, v in row.items() if k != "eligibility"}
-            for row in csv.DictReader(lines)]
-    require(rows, "joined header without data")
+        reader = csv.reader(line for line in log if line.startswith("eligibility,"))
+        require(next(reader, None) == JOINED_HEADER,
+                f"{path}: missing or malformed joined eligibility header. Check for a [STDOUT] prefix "
+                "and verify that Replay and summarize.py use the same columns. "
+                f"Expected {','.join(JOINED_HEADER)}")
+        rows = []
+        for row in reader:
+            require(row != JOINED_HEADER, f"{path}: duplicate joined eligibility header. Use a single replay log.")
+            rows.append(dict(zip(JOINED_HEADER[1:], map(int, row[1:]), strict=True)))
+    require(rows, f"{path}: joined header without data")
     steps = {}
     with path.open() as log:
         for line in log:

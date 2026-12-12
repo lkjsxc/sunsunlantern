@@ -124,3 +124,21 @@ raw chunks from rejected or incomplete raw chunks, nor represent live budgets.
 The dependency-free synthetic check can run without a world or game classes:
 `javac -d /tmp/lod-eligibility tools/lod/Eligibility{,Test}.java` then
 `java -cp /tmp/lod-eligibility io.github.lkjsxc.sunsunlantern.shadow.EligibilityTest`.
+
+**Project lesson, 2026-12-13, owner sun-header-astra-1213.** Minecraft 26.3
+bootstrap redirects stdout and prefixes `println` with a log record. Emit CSV
+headers and rows with `printf` so each starts in column one. The joined parser
+requires the complete ordered header in paired and direct logs. It rejects a
+missing, prefixed or malformed header before interpreting numeric rows.
+
+To check the logger and parser together without a world, run these commands
+from the checkout root on JDK 25 with the cached 26.3 dependencies.
+
+```sh
+gradle --offline --no-daemon -I tools/lod/classpath.gradle lodClasspath
+python3 tools/lod/test_eligibility.py -v
+```
+
+The Python suite compiles the harness in a temporary directory, runs Minecraft
+bootstrap and parses raw stdout from two synthetic receiver inventories.
+Without `build/lod/classpath` it skips only this integration check.
