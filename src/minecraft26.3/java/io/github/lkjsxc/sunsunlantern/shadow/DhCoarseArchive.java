@@ -74,7 +74,7 @@ final class DhCoarseArchive {
     private static final long EDIT_DELAY = TimeUnit.MILLISECONDS.toNanos(200);
     private static final long EDIT_RETRY = TimeUnit.MILLISECONDS.toNanos(800);
     private static final long BACKGROUND_INTERVAL = TimeUnit.MILLISECONDS.toNanos(500);
-    /** First reads in one 40 ms step of the worker. */
+    /** First reads, or edits read again, in one 40 ms step of the worker. */
     private static final long STEP_NS = TimeUnit.MILLISECONDS.toNanos(8);
     /** How long a ring waits for Distant Horizons to answer its first read. */
     private static final long READY_NS = TimeUnit.SECONDS.toNanos(60);
@@ -255,16 +255,10 @@ final class DhCoarseArchive {
                 for (Window next = moves.poll(); next != null; next = moves.poll()) move(next);
                 if (ring.isEmpty()) return;
                 long now = System.nanoTime();
-                for (var entry : edits.entrySet()) {
-                    var pos = entry.getKey();
-                    var edit = entry.getValue();
-                    if (now - edit.due < 0 || !edits.remove(pos, edit)) continue;
-                    // A DH notification can precede the database commit; the second
-                    // read catches a write still in progress at the first lookup.
-                    if (!edit.retry) edits.putIfAbsent(pos, new Edit(edit.observed, now + EDIT_RETRY, true));
-                    readFresh(pos, edit.observed);
-                    return;
-                }
+                // Columns that have had no read come before the edits: the tiles around such a column wait for it,
+                // and none waits for an edit. Distant Horizons reports every chunk the client loads as modified,
+                // and with the edits first, one a step, a flight at a render distance of 32 chunks left 2,607
+                // columns of the ring unread 25 s after it ended, behind 4,018 edits, and 155 tiles showing nothing.
                 if (nextWarm < ring.size()) {
                     try {
                         while (nextWarm < ring.size() && System.nanoTime() - now < STEP_NS) {
@@ -280,6 +274,19 @@ final class DhCoarseArchive {
                     }
                     return;
                 }
+                boolean edited = false;
+                for (var entry : edits.entrySet()) {
+                    var pos = entry.getKey();
+                    var edit = entry.getValue();
+                    if (now - edit.due < 0 || !edits.remove(pos, edit)) continue;
+                    // A DH notification can precede the database commit; the second
+                    // read catches a write still in progress at the first lookup.
+                    if (!edit.retry) edits.putIfAbsent(pos, new Edit(edit.observed, now + EDIT_RETRY, true));
+                    readFresh(pos, edit.observed);
+                    edited = true;
+                    if (System.nanoTime() - now >= STEP_NS) break;
+                }
+                if (edited) return;
                 if (now - nextBackground < 0) return;
                 // Pace discovery of generated columns and retry data missing
                 // during warm-up without repeating whole-ring refreshes.

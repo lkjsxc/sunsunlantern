@@ -782,6 +782,14 @@ that loading takes every thread that comes free while any is queued. After a
 teleport, with a software renderer and an allowance of two threads, every read
 waited for more than three minutes and no tile around the new place was solved.
 
+That reader takes the columns of the ring that have had no read before the
+columns Distant Horizons reports as modified, and reads several of the latter
+in a step. A tile waits for every column its rays can reach, and none waits for
+an edit. Distant Horizons reports each chunk the client loads as modified. With
+the edits first, one in a 40 ms step, a flight at a render distance of 32 chunks
+ended with 2,607 columns of the ring unread behind 4,018 edits, and 25 s later
+155 tiles that see the sky still showed no table.
+
 The worker takes tiles in this order. First the tiles within one tile of the
 camera that do not yet hold a proposed Sun. Then a tile that holds a block
 edit, the oldest edit first and those around the camera before the rest, so the
