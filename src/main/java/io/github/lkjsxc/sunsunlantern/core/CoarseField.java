@@ -177,6 +177,7 @@ public final class CoarseField {
     private int regionCursor, scan, groupCursor, linkGroup, linkSample, skyHits;
     private int remainingSkyLanes;
     private double[][] linkDirections;
+    private CoarseGather gather;
     private int primaryCursor, detailCursor, bounceCursor, sweep = 1;
     // As in the near solver, the last order goes round again in place until a pass moves no group by a
     // step a screen can show. The last sweep itself says which groups it moved: dark stone, none. A pass
@@ -544,6 +545,7 @@ public final class CoarseField {
 
     private void linkStep() {
         if (linkGroup == groupCount) {
+            gather = null;
             topologyComplete = true;
             phase = memberCount == 0 ? Phase.COMPLETE : Phase.PRIMARY;
             return;
@@ -560,12 +562,9 @@ public final class CoarseField {
             linkDirections = representative ? directions(group) : directionsFor(member);
         }
         var directions = refiningSky ? quality.risingSkyDirections(normal) : linkDirections;
-        var direction = directions[linkSample];
-        int result = VoxelTransport.gather(scene, ray,
-            VoxelTransport.point(memberX(member), VoxelTransport.DX[normal]),
-            VoxelTransport.point(memberY(member), VoxelTransport.DY[normal]),
-            VoxelTransport.point(memberZ(member), VoxelTransport.DZ[normal]),
-            normal, direction[0], direction[1], direction[2], gatherReach);
+        if (gather == null) gather = new CoarseGather(bounds, buffers, gatherReach);
+        if (linkSample == 0) gather.select(directions, normal);
+        int result = gather.cast(scene, ray, memberX(member), memberY(member), memberZ(member), linkSample);
         visibilityRays++;
         if (result == VoxelTransport.SKY) skyHits++;
         if (representative && ray.fullCubeHit) skyBlockedByGeometry = true;

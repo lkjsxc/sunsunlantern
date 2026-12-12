@@ -343,6 +343,35 @@ final class CoarseFieldTest {
         }
     }
 
+    @Test void reusedBuffersForgetOpenPathsWhenTheRoofClosesAndTheLampIsRemoved() {
+        var bounds = new Bounds(0, 0, 0, 16, 16, 16);
+        for (var quality : Quality.values()) {
+            var scene = new VoxelTransportPacing.Rooms();
+            var buffers = new CoarseFieldBuffers();
+            var open = new CoarseField(scene, bounds, VoxelTransportPacing.SUN, quality, 0, buffers);
+            finish(open);
+            assertTrue(open.incident(7, 3, 7, 1)[0] > 0);
+            open.park();
+
+            scene.shutter(true);
+            var closed = new CoarseField(scene, bounds, VoxelTransportPacing.SUN, quality, 0, buffers);
+            finish(closed);
+            assertArrayEquals(new float[9], closed.incident(7, 3, 7, 1));
+            assertEquals(solve(scene, bounds, VoxelTransportPacing.SUN, quality).snapshot(), closed.snapshot());
+
+            scene.lamp(true);
+            closed.restart(scene, VoxelTransportPacing.SUN);
+            finish(closed);
+            assertTrue(closed.incident(7, 3, 7, 1)[0] > 0);
+            closed.park();
+            scene.lamp(false);
+            closed.restart(scene, VoxelTransportPacing.SUN, buffers);
+            finish(closed);
+            assertArrayEquals(new float[9], closed.incident(7, 3, 7, 1));
+            assertEquals(solve(scene, bounds, VoxelTransportPacing.SUN, quality).snapshot(), closed.snapshot());
+        }
+    }
+
     @Test void fieldKeepsItsLinksAfterReleasingTheSnapshot() {
         var scene = new VoxelTransportPacing.Rooms();
         var bounds = new Bounds(0, 0, 0, 32, 32, 32);

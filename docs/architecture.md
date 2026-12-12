@@ -686,6 +686,14 @@ same captured voxels, rays, reach, materials and sweep counts as any other
 solve. The collar's faces give the tile its bounce across the border and are
 left to the tiles that own them.
 
+CoarseGather records the voxel walk of each face-centred gather direction
+through air once per normal and reach. It reuses the offsets only where
+rounding the world coordinate leaves the walk unchanged. Edge contacts,
+shapes, partial blocks and unknown exits use the full walk. A worker marks
+cells it finds empty during this solve in a byte array of up to 2.3 MiB.
+It clears the marks before another field uses the array, so a closed opening
+blocks the next solve even when it runs on the same worker.
+
 Every tile keeps its own small hash table in consecutive rows of one shared
 pair of textures (CoarseTileDirectory). The first 64 rows of the key texture are
 a directory in two blocks with one texel per tile each: the tile's first row and

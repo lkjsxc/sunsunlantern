@@ -11,9 +11,19 @@ import java.util.Arrays;
 public final class CoarseFieldBuffers {
     private int[] emission, table;
     private short[] detail;
+    private byte[] air;
     private float[] primary;
     private final float[][] orders = new float[3][], smoothing = new float[2][];
     private long allocations;
+
+    // Only valid during one geometry solve. A later solve can close any of these cells.
+    byte[] air(int length) {
+        if (air == null || air.length < length) {
+            air = new byte[length];
+            allocations++;
+        } else Arrays.fill(air, 0, length, (byte) 0);
+        return air;
+    }
 
     int[] emission(int length) {
         if (emission == null || emission.length < length) {
@@ -76,6 +86,7 @@ public final class CoarseFieldBuffers {
     // Conservative accounting of payload, headers and the bank's references.
     long bytes() {
         long bytes = 128;
+        if (air != null) bytes += 32L + air.length;
         if (emission != null) bytes += 32L + 4L * emission.length;
         if (table != null) bytes += 32L + 4L * table.length;
         if (detail != null) bytes += 32L + 2L * detail.length;
