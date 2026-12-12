@@ -4,6 +4,7 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
@@ -12,6 +13,7 @@ import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.function.IntUnaryOperator;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.server.Bootstrap;
@@ -38,6 +40,7 @@ public final class CaptureReplay {
         check(control.equals("52b7a83ab24522b71e4b9e46277130dd07b6c077406f2e20c23c9852548066bc"),
             "geometry differs from the original replay at 5e6c5d7");
         new CaptureReplay(null).checkCacheAndClear();
+        new CaptureReplay(null).checkPartialAbandon();
         Bootstrap.realStdoutPrintln("capture\tcontrol_sha256\t" + control);
         Bootstrap.realStdoutPrintln("capture\tmeasured_sha256\t" + observed);
     }
@@ -211,6 +214,110 @@ public final class CaptureReplay {
         read(4, true);
         scene.clear();
         check(scratch.get(scene) == null && active.get(scene) == null, "clear retained unfinished capture");
+    }
+
+    // Retain two raw owners while a private capture writes, is abandoned, and is reused.
+    private void checkPartialAbandon() throws Exception {
+        move(0);
+        var stone = Blocks.STONE.defaultBlockState();
+        int overflow = VoxelTransport.DIFFUSE | 0x400040;
+        int stoneMaterial = VoxelTransport.DIFFUSE | 0x888888;
+        for (int i = 0; i <= 64; i++) {
+            materials.put(stone, VoxelTransport.DIFFUSE | (0x400000 + i));
+            read(2, false);
+        }
+        check(shared.size() == 64 && !shared.containsKey(overflow), "expected uncached uniform overflow");
+        materials.put(stone, stoneMaterial);
+        read(0, false);
+        var retained = scene.publish();
+        int[] overflowStorage = sectionData(retained, 2).cells();
+        int[] rawStorage = sectionData(retained, 0).cells();
+        check(overflowStorage != null && rawStorage != null && overflowStorage != rawStorage,
+            "expected independent raw section storage");
+        String overflowDigest = cellDigest(i -> overflow);
+        String rawDigest = cellDigest(i -> i < 256 ? VoxelTransport.DIFFUSE | i : stoneMaterial);
+        checkRetained(retained, 2, overflowStorage, overflowDigest);
+        checkRetained(retained, 0, rawStorage, rawDigest);
+
+        int contrasting = VoxelTransport.DIFFUSE | 0x777777;
+        materials.put(stone, contrasting);
+        // Interrupt the 65th read, not the clock: 64 real writes must have completed
+        // irrespective of host load. The test catches only this injected interruption.
+        var stopped = new RuntimeException("synthetic partial capture stop");
+        var partial = new LevelChunkSection(
+            new PalettedContainer<>(stone, Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY)), null) {
+            private int reads;
+            @Override public BlockState getBlockState(int x, int y, int z) {
+                if (reads++ == 64) throw stopped;
+                return super.getBlockState(x, y, z);
+            }
+        };
+        check(active.get(scene) == null, "unexpected active capture before partial read");
+        var tops = new int[256];
+        Arrays.fill(tops, 15);
+        Object capture = construct.newInstance(scene, 4, 4, 0, 0, partial, tops);
+        active.set(scene, capture);
+        int[] writing = (int[]) cells.get(capture);
+        int[] expectedPartial = writing.clone();
+        for (int i = 0; i < 64; i++) {
+            int at = (i >> 4) + 256 * (i & 15);
+            check(expectedPartial[at] != contrasting, "partial fixture must change every written cell");
+            expectedPartial[at] = contrasting;
+        }
+        try {
+            advance.invoke(capture, null, Long.MAX_VALUE);
+            throw new AssertionError("expected partial read interruption");
+        } catch (InvocationTargetException e) {
+            if (e.getCause() != stopped) throw e;
+        }
+        check(field(active.getType(), "cursor").getInt(capture) == 64
+            && Arrays.equals(writing, expectedPartial), "expected exactly 64 partial writes");
+        checkRetained(retained, 2, overflowStorage, overflowDigest);
+        checkRetained(retained, 0, rawStorage, rawDigest);
+        check(writing != overflowStorage && writing != rawStorage && scratch.get(scene) == writing,
+            "partial write must use private scratch");
+        check(scene.publish() == retained, "partial capture changed the published snapshot");
+
+        move(6);
+        check(active.get(scene) == null && scratch.get(scene) == writing, "move did not abandon private scratch");
+        checkRetained(retained, 2, overflowStorage, overflowDigest);
+        checkRetained(retained, 0, rawStorage, rawDigest);
+        materials.put(stone, stoneMaterial);
+        read(4, false); // Column 10: mixed, packs independently of the working array.
+        var replacement = scene.publish();
+        check(active.get(scene) == null && scratch.get(scene) == writing,
+            "replacement did not keep the abandoned scratch");
+        check(sectionData(replacement, 10).packed(), "replacement must pack");
+        String replacementDigest = cellDigest(i -> i < 256 ? stoneMaterial : VoxelTransport.AIR);
+        check(replacementDigest.equals(cellDigest(i -> writing[i]))
+            && replacementDigest.equals(snapshotCellDigest(replacement, 10)),
+            "replacement did not overwrite the full abandoned buffer");
+        checkRetained(retained, 2, overflowStorage, overflowDigest);
+        checkRetained(retained, 0, rawStorage, rawDigest);
+        Bootstrap.realStdoutPrintln("capture_partial\t64\t" + overflowDigest + "\t" + rawDigest
+            + "\t" + replacementDigest + "\tprivate_scratch_reused");
+    }
+
+    private static ShadowVolume.TransportSection sectionData(CoarseScene.Snapshot snapshot, int sx) throws Exception {
+        var section = CoarseScene.Snapshot.class.getDeclaredMethod("section", int.class, int.class, int.class);
+        section.setAccessible(true);
+        return ((CoarseScene.Image) section.invoke(snapshot, sx, 0, 0)).data();
+    }
+
+    private static void checkRetained(CoarseScene.Snapshot snapshot, int sx, int[] storage, String expected)
+        throws Exception {
+        check(sectionData(snapshot, sx).cells() == storage, "retained storage identity changed at " + sx);
+        check(expected.equals(snapshotCellDigest(snapshot, sx)), "retained cell digest changed at " + sx);
+    }
+
+    private static String snapshotCellDigest(CoarseScene.Snapshot snapshot, int sx) throws Exception {
+        return cellDigest(i -> snapshot.cell(sx * 16 + (i & 15), i >> 8, (i >> 4) & 15));
+    }
+
+    private static String cellDigest(IntUnaryOperator cell) throws Exception {
+        var bytes = ByteBuffer.allocate(4096 * Integer.BYTES);
+        for (int i = 0; i < 4096; i++) bytes.putInt(cell.applyAsInt(i));
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes.array()));
     }
 
     private void sample(String phase, int expectedNew, int expectedOwned) throws Exception {
