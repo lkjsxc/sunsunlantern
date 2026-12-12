@@ -28,7 +28,11 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * 2^level blocks on a side, in cell units, all read from it (see {@link #updateLevel}); the columns
  * the block-detail tiles already serve are left out of its receivers, tile by tile (see {@link Hole}). */
 final class CoarseScene {
-    private static final long CAPTURE_NS = 500_000;
+    /** A frame's time for reading sections, used only while some wait. At half a millisecond the read fell 5,000 to
+     * 18,000 sections behind the chunks arriving at a render distance of 32 chunks, every frame at its deadline,
+     * while the tiles around them waited with the workers idle: over a flight of 150 s the tiles that see the sky
+     * showed no table for 17,000 tile-seconds, at this for 7,400 and 8,100, and at one millisecond for 9,800. */
+    private static final long CAPTURE_NS = 1_500_000;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final int RAY_ONLY_MARGIN = DistantHorizonsSupport.available() ? 0 : 1;
     private static final int TILE = io.github.lkjsxc.sunsunlantern.core.CoarseTileDirectory.SECTIONS;

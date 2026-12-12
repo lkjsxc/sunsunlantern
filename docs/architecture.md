@@ -790,6 +790,17 @@ the edits first, one in a 40 ms step, a flight at a render distance of 32 chunks
 ended with 2,607 columns of the ring unread behind 4,018 edits, and 25 s later
 155 tiles that see the sky still showed no table.
 
+The client's own sections are read on the render thread for at most 1.5 ms of a
+frame, and only while some wait. At 0.5 ms the read fell 5,000 to 18,000
+sections behind the chunks arriving in that flight and reached its deadline in
+every frame, while the tiles around those sections waited and the workers stood
+idle. Over the 150 s, tiles that see the sky showed no table for 17,000
+tile-seconds at 0.5 ms, 9,800 at 1 ms, and 7,400 and 8,100 at 1.5 ms, where the
+read uses 0.9 ms of a frame on average. The median frame of the flight went from
+9.9 and 10.3 ms to 10.7 and 10.9 ms on a Radeon 780M, the reading and the
+solves and uploads that follow it; nothing is read, and nothing is added to a
+frame, once the camera rests.
+
 The worker takes tiles in this order. First the tiles within one tile of the
 camera that do not yet hold a proposed Sun. Then a tile that holds a block
 edit, the oldest edit first and those around the camera before the rest, so the
