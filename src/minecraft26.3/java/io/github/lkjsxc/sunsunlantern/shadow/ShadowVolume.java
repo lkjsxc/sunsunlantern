@@ -124,13 +124,14 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
      * A section's transport materials, heights and lights. The far capture holds tens of thousands of these
      * (at a render distance of 32 chunks about 54 000, 0.9 GB as arrays of ints, and the heap of 3 GB was
      * full), so the sections it reads itself are packed: {@code cells} is null, {@code palette} lists the
-     * materials the section holds and {@code index} has one byte for each cell (see {@link #pack}). The near
-     * field's sections are never packed: it reads and edits {@code cells} in place.
+     * materials the section holds and {@code index} has for each cell its place in that list (see
+     * {@link #pack}), in 1, 2, 4 or 8 bits: 2 to the power {@code bits}, the fewest that count the list, low
+     * bits first in a byte. The near field's sections are never packed: it reads and edits {@code cells} in place.
      */
-    record TransportSection(int[] cells, int[] tops, List<Source> sources, byte[] index, int[] palette) {
-        TransportSection(int[] cells, int[] tops, List<Source> sources) { this(cells, tops, sources, null, null); }
+    record TransportSection(int[] cells, int[] tops, List<Source> sources, byte[] index, int[] palette, int bits) {
+        TransportSection(int[] cells, int[] tops, List<Source> sources) { this(cells, tops, sources, null, null, 0); }
 
-        /** One byte a cell when the section holds at most 256 materials; else the cells as they are. */
+        /** Packed when the section holds at most 256 materials; else the cells as they are. */
         static TransportSection pack(int[] cells, int[] tops, List<Source> sources) {
             int[] palette = new int[16];
             byte[] index = new byte[cells.length];
@@ -149,16 +150,29 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
                 }
                 index[i] = (byte) lastAt;
             }
-            return new TransportSection(null, tops, sources, index, Arrays.copyOf(palette, count));
+            int bits = count <= 2 ? 0 : count <= 4 ? 1 : count <= 16 ? 2 : 3;
+            if (bits < 3) {
+                // Cells a byte, and the bits of one.
+                int each = 8 >> bits, width = 1 << bits;
+                byte[] narrow = new byte[(cells.length + each - 1) / each];
+                for (int i = 0; i < cells.length; i++) narrow[i / each] |= (byte) (index[i] << i % each * width);
+                index = narrow;
+            }
+            return new TransportSection(null, tops, sources, index, Arrays.copyOf(palette, count), bits);
         }
 
         boolean packed() { return index != null; }
-        int cell(int at) { return index != null ? palette[index[at] & 255] : cells[at]; }
+        private int cellCount() { return index != null ? index.length << 3 - bits : cells.length; }
+        int cell(int at) {
+            if (index == null) return cells[at];
+            int toByte = 3 - bits;
+            return palette[index[at >> toByte] >> ((at & (1 << toByte) - 1) << bits) & (1 << (1 << bits)) - 1];
+        }
         /** The cells as an array of their own, which the caller may change. */
         int[] unpacked() {
             if (index == null) return cells.clone();
-            int[] result = new int[index.length];
-            for (int i = 0; i < result.length; i++) result[i] = palette[index[i] & 255];
+            int[] result = new int[index.length << 3 - bits];
+            for (int i = 0; i < result.length; i++) result[i] = cell(i);
             return result;
         }
         /** Whether any cell satisfies the test; a packed section asks its few materials. */
@@ -173,34 +187,21 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         boolean sameCells(TransportSection other) {
             if (sharesCells(other)) return true;
             if (index == null && other.index == null) return Arrays.equals(cells, other.cells);
-            int length = index != null ? index.length : cells.length;
-            if (length != (other.index != null ? other.index.length : other.cells.length)) return false;
+            int length = cellCount();
+            if (length != other.cellCount()) return false;
             for (int i = 0; i < length; i++) if (cell(i) != other.cell(i)) return false;
             return true;
         }
         /** This section's cells with other heights and lights. */
         TransportSection with(int[] tops, List<Source> sources) {
-            return new TransportSection(cells, tops, sources, index, palette);
+            return new TransportSection(cells, tops, sources, index, palette, bits);
         }
         /** This section with one cell changed, in arrays of its own. */
         TransportSection withCell(int at, int cell, int[] tops, List<Source> sources) {
-            if (index == null) {
-                int[] changed = cells.clone();
-                changed[at] = cell;
-                return new TransportSection(changed, tops, sources);
-            }
-            int slot = 0;
-            while (slot < palette.length && palette[slot] != cell) slot++;
-            if (slot == 256) {
-                int[] changed = unpacked();
-                changed[at] = cell;
-                return new TransportSection(changed, tops, sources);
-            }
-            int[] materials = slot < palette.length ? palette : Arrays.copyOf(palette, slot + 1);
-            materials[slot] = cell;
-            byte[] changed = index.clone();
-            changed[at] = (byte) slot;
-            return new TransportSection(null, tops, sources, changed, materials);
+            int[] changed = unpacked();
+            changed[at] = cell;
+            // Packed again whole: the change may bring a material that needs more bits a cell, or the 257th.
+            return index == null ? new TransportSection(changed, tops, sources) : pack(changed, tops, sources);
         }
         TransportSection reuseGeometry(TransportSection other) {
             if (other == null || !sameCells(other) || !Arrays.equals(tops, other.tops)) return this;

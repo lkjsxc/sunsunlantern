@@ -443,6 +443,22 @@ class CoarseSceneTest {
         assertEquals(3, packed.palette().length);
         for (int i = 2; i < 4096; i++) assertEquals(cells[i], added.cell(i));
 
+        // The fewest bits a cell that count the materials: three take two bits, a fourth still does, a fifth four.
+        assertEquals(1024, packed.index().length);
+        assertEquals(1024, added.index().length);
+        var fifth = added.withCell(2, VoxelTransport.DIFFUSE | 0x20d020, tops, List.of());
+        assertEquals(2048, fifth.index().length);
+        assertEquals(red, fifth.cell(1));
+        for (int i = 3; i < 4096; i++) assertEquals(cells[i], fifth.cell(i));
+        for (int materials : new int[] {1, 2, 3, 4, 5, 16, 17, 255, 256}) {
+            int[] some = new int[4096];
+            for (int i = 0; i < 4096; i++) some[i] = VoxelTransport.DIFFUSE | (i * 31 + i / 16) % materials;
+            var section = ShadowVolume.TransportSection.pack(some, tops, List.of());
+            assertEquals(materials <= 2 ? 512 : materials <= 4 ? 1024 : materials <= 16 ? 2048 : 4096, section.index().length);
+            for (int i = 0; i < 4096; i++) assertEquals(some[i], section.cell(i));
+            assertArrayEquals(some, section.unpacked());
+        }
+
         // More than 256 materials stay as they are; a packed section that meets its 257th is unpacked.
         int[] many = new int[4096];
         for (int i = 0; i < 4096; i++) many[i] = VoxelTransport.DIFFUSE | (i % 257);
