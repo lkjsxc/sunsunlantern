@@ -2,6 +2,7 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
+import io.github.lkjsxc.sunsunlantern.core.CoarseLinkCache;
 import io.github.lkjsxc.sunsunlantern.core.OpenAirSections;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
@@ -38,13 +39,50 @@ final class CoarseScene {
     private static final int RAY_ONLY_MARGIN = DistantHorizonsSupport.available() ? 0 : 1;
     private static final int TILE = io.github.lkjsxc.sunsunlantern.core.CoarseTileDirectory.SECTIONS;
     private static final int[] AIR = new int[4096], OPEN_TOPS = new int[256];
+    static final long LINK_BYTES = 8L << 20;
+    // Only canonical OPEN can answer yes at a sky edge. Its nine horizontal answers
+    // select one of these identities, independently of the size and history of the capture.
+    private static final Object[] OPEN_TOKENS = new Object[1 << 9];
     private static final ShadowVolume.TransportSection OPEN;
     static {
+        Arrays.setAll(OPEN_TOKENS, ignored -> new Object());
         Arrays.fill(OPEN_TOPS, Integer.MIN_VALUE);
         OPEN = new ShadowVolume.TransportSection(AIR, OPEN_TOPS, List.of());
     }
-    record Image(ShadowVolume.TransportSection data, boolean receivers, boolean archived) {
+    // A cache entry can outlive this image. Its identity must never refer back to the data.
+    private static final class LinkIdentity {
+        private static final int KNOWN = 1, INCOMPLETE = 2;
+        private volatile int state;
+
+        Object token(ShadowVolume.TransportSection data) {
+            // Check on first worker use, outside the capture budget. Concurrent checks of
+            // the same immutable geometry always agree. Packed images need only a palette scan.
+            if (state == 0) {
+                boolean known = !data.anyCell(cell -> cell == VoxelTransport.UNKNOWN);
+                for (int top : data.tops()) if (top == Integer.MAX_VALUE) known = false;
+                state = known ? KNOWN : INCOMPLETE;
+            }
+            return state == KNOWN ? this : null;
+        }
+    }
+
+    record Image(ShadowVolume.TransportSection data, boolean receivers, boolean archived, LinkIdentity identity) {
         Image(ShadowVolume.TransportSection data, boolean receivers) { this(data, receivers, false); }
+        Image(ShadowVolume.TransportSection data, boolean receivers, boolean archived) {
+            this(withHeights(data), receivers, archived, data == OPEN ? null : new LinkIdentity());
+        }
+        Image asArchived() { return new Image(data, receivers, true, identity); }
+
+        // A missing height closes the cold query and prevents reuse. MIN_VALUE is valid:
+        // the complete archive can report no motion-blocking surface in a column.
+        private static ShadowVolume.TransportSection withHeights(ShadowVolume.TransportSection data) {
+            int[] tops = data.tops();
+            if (tops != null && tops.length == 256) return data;
+            int[] complete = new int[256];
+            Arrays.fill(complete, Integer.MAX_VALUE);
+            if (tops != null && tops.length < 256) System.arraycopy(tops, 0, complete, 0, tops.length);
+            return data.with(complete, data.sources());
+        }
     }
     private record Column(Image[] images, int[] tops) {}
     private static final Image OPEN_IMAGE = new Image(OPEN, false);
@@ -112,7 +150,7 @@ final class CoarseScene {
     // Only one capture writes at a time. A new read overwrites all 4096 cells before
     // finish, even if the previous read was abandoned mid-section.
     private int[] captureScratch;
-    private long generation;
+    private CoarseLinkCache links;
     private boolean changed;
     /** For the timing log: archive sections that replaced another, and ones that came again unchanged. */
     private long archiveSet, archiveSame, loggedSet, loggedSame;
@@ -187,7 +225,7 @@ final class CoarseScene {
         edited.clear(); publishedEdits.clear();
         changedSections.clear(); publishedChanges.clear(); changedEverything = publishedEverything = true;
         order = new int[0]; scan = receivers = 0;
-        generation++; changed = true;
+        links = null; changed = true;
     }
 
     Snapshot update(ClientLevel level, ShadowVolume near, BlockPos camera, int renderDistance) {
@@ -250,7 +288,7 @@ final class CoarseScene {
                     if (prior != null && prior.archived && section != null && prior.receivers == section.receivers
                         && section.data.reuseGeometry(prior.data) == prior.data) { archiveSame++; continue; }
                     archiveSet++;
-                    set(column, sy, section == null ? null : new Image(section.data, section.receivers, true));
+                    set(column, sy, section == null ? null : section.asArchived());
                 }
             }
         }
@@ -338,7 +376,7 @@ final class CoarseScene {
                 if (prior != null && section != null && prior.receivers == section.receivers
                     && section.data.reuseGeometry(prior.data) == prior.data) { archiveSame++; continue; }
                 archiveSet++;
-                set(column, sy, section == null ? null : new Image(section.data, section.receivers, true));
+                set(column, sy, section == null ? null : section.asArchived());
             }
         }
         if (TIMING && deadline - loggedNs > 1_000_000_000L) {
@@ -348,7 +386,7 @@ final class CoarseScene {
                 columns.length, archiveSet, archiveSame, receivers, hole);
             loggedNs = deadline; loggedArchive = read; loggedSet = archiveSet; loggedSame = archiveSame;
         }
-        return publish();
+        return publish(inner);
     }
 
     /**
@@ -370,9 +408,15 @@ final class CoarseScene {
         return tx1 >= tx0 && tz1 >= tz0 ? new Hole(tx0 * TILE, tz0 * TILE, (tx1 + 1) * TILE - 1, (tz1 + 1) * TILE - 1) : null;
     }
 
-    Snapshot publish() {
-        if (snapshot == null || changed) {
-            snapshot = new Snapshot(this, generation, bounds, columns.clone(), receivers, null, hole);
+    Snapshot publish() { return publish(null); }
+
+    // Both detail levels of a world share one budget. Freeze the cache with the capture:
+    // an old worker may prepare its tile even after clear() has switched worlds.
+    Snapshot publish(Snapshot inner) {
+        if (inner != null) links = inner.links;
+        if (links == null) links = new CoarseLinkCache(LINK_BYTES);
+        if (snapshot == null || changed || snapshot.links != links) {
+            snapshot = new Snapshot(level, links, bounds, columns.clone(), receivers, null, hole);
             changed = false;
             publishedEverything |= changedEverything || publishedChanges.size() + changedSections.size() > CHANGES;
             if (!publishedEverything) publishedChanges.addAll(changedSections);
@@ -487,13 +531,9 @@ final class CoarseScene {
                     if (!nextSources.equals(sources)) sources = List.copyOf(nextSources);
                 }
             }
-            if (edit.height()) {
-                // Only a top that moves through this section changes its open sky.
-                int floor = (sy << 4) - 1;
-                if (Math.clamp(tops[at], floor, floor + 16) != Math.clamp(top, floor, floor + 16)) {
-                    tops = updatedTops == null ? tops.clone() : updatedTops;
-                    tops[at] = top;
-                }
+            if (edit.height() && !sameHeight(sy, tops[at], top)) {
+                tops = updatedTops == null ? tops.clone() : updatedTops;
+                tops[at] = top;
             }
             if (cellChanged || tops != previous.tops() || sources != previous.sources()) {
                 set(column, sy, new Image(cellChanged ? previous.withCell(cellIndex, edit.after(), tops, sources)
@@ -503,7 +543,7 @@ final class CoarseScene {
     }
 
     static Image airSection(int sy, int[] tops) {
-        return OpenAirSections.entirelyAbove(sy, tops) ? OPEN_IMAGE
+        return tops != null && tops.length == 256 && OpenAirSections.entirelyAbove(sy, tops) ? OPEN_IMAGE
             : new Image(new ShadowVolume.TransportSection(AIR, tops, List.of()), false);
     }
 
@@ -617,8 +657,11 @@ final class CoarseScene {
         if (before == next) return;
         if (before != null && next != null) {
             // Unchanged content keeps its identity: tiles compare sections by it.
-            next = new Image(reuseGeometry(sy, next, before), next.receivers, next.archived);
-            if (next.data == before.data && next.receivers == before.receivers && before.archived == next.archived) return;
+            var data = reuseGeometry(sy, next, before);
+            if (data == before.data && next.receivers == before.receivers && before.archived == next.archived) return;
+            // Sources are read afresh. A change to them alone keeps the gather identity.
+            if (sameTransportGeometry(data, before.data))
+                next = new Image(data, next.receivers, next.archived, before.identity);
         }
         if (receiverColumn(column)) {
             if (before != null && before.receivers) receivers--;
@@ -633,6 +676,13 @@ final class CoarseScene {
         return first.sharesCells(second) && first.tops() == second.tops() && (first == OPEN) == (second == OPEN);
     }
 
+    // Two heights above the section both close its sky, but a missing one cannot certify a gather.
+    private static boolean sameHeight(int sy, int a, int b) {
+        if (a == Integer.MAX_VALUE || b == Integer.MAX_VALUE) return a == b;
+        int floor = (sy << 4) - 1;
+        return Math.clamp(a, floor, floor + 16) == Math.clamp(b, floor, floor + 16);
+    }
+
     private static ShadowVolume.TransportSection reuseGeometry(int sy, Image next, Image before) {
         var previous = before.data;
         boolean archived = next.archived || before.archived;
@@ -643,12 +693,9 @@ final class CoarseScene {
         // DH only decodes heights within and above its vertical window. The
         // resident heightmap may locate a surface far below an archived one.
         // A section's openSky queries cannot distinguish either height there.
-        int floor = (sy << 4) - 1, ceiling = floor + 16;
         var tops = data.tops();
         var oldTops = previous.tops();
-        for (int i = 0; i < tops.length; i++) {
-            if (Math.clamp(tops[i], floor, ceiling) != Math.clamp(oldTops[i], floor, ceiling)) return data;
-        }
+        for (int i = 0; i < tops.length; i++) if (!sameHeight(sy, tops[i], oldTops[i])) return data;
         return data.sources().equals(previous.sources()) ? previous
             : previous.with(oldTops, data.sources());
     }
@@ -730,23 +777,23 @@ final class CoarseScene {
         }
     }
 
-    static final class Snapshot implements CoarseField.RegionalScene {
+    static final class Snapshot implements CoarseLinkCache.Scene {
         private final Object token = new Object();
-        private final CoarseScene owner;
-        private final long generation;
+        private final int level;
+        private final CoarseLinkCache links;
         private final Bounds sectionBounds;
         private final Column[] columns;
         private final int receivers;
         private final Map<Integer, List<Emitter>> nearby;
         private final Hole hole;
         private volatile List<CoarseField.Bounds> regions;
-        private Snapshot(CoarseScene owner, long generation, Bounds bounds, Column[] columns, int receivers,
+        private Snapshot(int level, CoarseLinkCache links, Bounds bounds, Column[] columns, int receivers,
                          Map<Integer, List<Emitter>> nearby, Hole hole) {
-            this.owner = owner; this.generation = generation; this.sectionBounds = bounds;
+            this.level = level; this.links = links; this.sectionBounds = bounds;
             this.columns = columns; this.receivers = receivers; this.nearby = nearby; this.hole = hole;
         }
         /** The capture's detail level: its cells are 2^level blocks on a side. */
-        int level() { return owner.level; }
+        int level() { return level; }
         /** Columns whose receivers a finer capture holds, or null. */
         Hole hole() { return hole; }
         /** Raw capture extent. Its centre and archive margin determine the client disc before tile alignment. */
@@ -825,7 +872,7 @@ final class CoarseScene {
             }
             var frozen = new HashMap<Integer, List<Emitter>>();
             lists.forEach((key, value) -> frozen.put(key, List.copyOf(value)));
-            var result = new Snapshot(owner, generation, bounds, columns, receivers, Map.copyOf(frozen), hole);
+            var result = new Snapshot(level, links, bounds, columns, receivers, Map.copyOf(frozen), hole);
             // The receiver sections of the solve's own box, in the order receiverRegions() lists them: a solve
             // keeps only those inside its bounds. Each tile's solve used to list the receiver sections of the
             // whole domain, and a tile that kept its ray links kept the list (1.3 million entries at a render
@@ -935,17 +982,34 @@ final class CoarseScene {
             var image = section(x >> 4, y >> 4, z >> 4);
             return image != null && y > image.data.tops()[(x & 15) + 16 * (z & 15)];
         }
+        @Override public CoarseLinkCache linkCache() { return links; }
+
+        @Override public Object linkToken(int sx, int sy, int sz) {
+            var image = section(sx, sy, sz);
+            if (image == null) return null;
+            if (image.data != OPEN) return image.identity.token(image.data);
+
+            // A horizontal DDA step can cross both axes or stay in the same column.
+            // All nine answers are constant over this section, but can change on a slide
+            // or even when an archive image arrives far above the gather's vertical halo.
+            int mask = 0;
+            for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
+                mask = (mask << 1) | (skyEdge(image, sx, sy, sz, sx + dx, sz + dz) ? 1 : 0);
+            return OPEN_TOKENS[mask];
+        }
+
         @Override public boolean openSkyEdge(int x, int y, int z, int nextX, int nextZ) {
-            int sx = x >> 4, sz = z >> 4;
-            var image = section(sx, y >> 4, sz);
-            if (image == null || image.data != OPEN) return false;
+            int sx = x >> 4, sy = y >> 4, sz = z >> 4;
+            var image = section(sx, sy, sz);
+            return image != null && image.data == OPEN && skyEdge(image, sx, sy, sz, nextX >> 4, nextZ >> 4);
+        }
+        private boolean skyEdge(Image image, int sx, int sy, int sz, int tx, int tz) {
             var b = sectionBounds;
-            int tx = nextX >> 4, tz = nextZ >> 4;
             if (!b.containsColumn(tx, tz, 0) || !b.receiverColumn(tx, tz) && b.tiled()) return true;
             if (b.archiveMargin == 0 || b.containsColumn(tx, tz, b.archiveMargin)) return false;
             // The ray only calls this on missing voxels. An unfinished archive
             // ring must preserve the certified edge of the client capture.
-            if (!image.archived && section(tx, y >> 4, tz) == null && b.containsColumn(sx, sz, b.archiveMargin)) return true;
+            if (!image.archived && section(tx, sy, tz) == null && b.containsColumn(sx, sz, b.archiveMargin)) return true;
             // Distant Horizons has nothing for the column and draws nothing there: no wall stands at
             // the end of what it holds. (A tile waits until the ring around it has been read.)
             for (var other : columns[tx - b.x + b.width * (tz - b.z)].images) if (other != null) return false;
@@ -954,7 +1018,6 @@ final class CoarseScene {
         @Override public int emission(int x, int y, int z) {
             var image = section(x >> 4, y >> 4, z >> 4);
             if (image == null) return 0;
-            int level = owner.level;
             // By index: this is asked for every face, and an iterator each time was garbage for the collector.
             var sources = image.data.sources();
             int count = sources.size();
@@ -989,7 +1052,7 @@ final class CoarseScene {
             float power = VoxelTransport.LAMP_POWER * source.emission() / 15.0f;
             float red = power * VoxelTransport.emitterTint(source.palette(), 0);
             float green = power * VoxelTransport.emitterTint(source.palette(), 1), blue = power * VoxelTransport.emitterTint(source.palette(), 2);
-            if (owner.level > 0) {
+            if (level > 0) {
                 addMerged(emitters, source, x, y, z, red, green, blue);
                 return;
             }

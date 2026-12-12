@@ -795,6 +795,7 @@ class CoarseSceneTest {
             new ShadowVolume.TransportSection(original.data().cells().clone(), tops, List.of(torch)), true));
         var raised = scene.publish();
         assertTrue(before.openSky(0, 15, 0)); assertFalse(raised.openSky(0, 15, 0));
+        assertNotSame(before.linkToken(0, 0, 0), raised.linkToken(0, 0, 0));
         assertFalse(raised.unchangedSince(before, 0, 0, 0, 0, 3, 0));
         assertTrue(raised.unchangedSince(before, 8, 0, 0, 9, 3, 0));
 
@@ -806,6 +807,144 @@ class CoarseSceneTest {
         assertTrue(raised.emission(0, 2, 0) > 0); assertEquals(0, after.emission(0, 2, 0));
         assertFalse(after.unchangedSince(raised, 0, 0, 0, 0, 3, 0));
         assertTrue(after.unchangedSince(before, 8, 0, 0, 9, 3, 0));
+    }
+
+    @Test void preparedGathersShareOneWorldBudgetAndIgnoreLateWorkersAfterClear() {
+        var scene = new CoarseScene();
+        var bounds = new CoarseScene.Bounds(-1, -1, -1, 3, 3, 3);
+        var ground = floor(List.of());
+        scene.move(bounds, 0);
+        for (int column = 0; column < 9; column++) for (int y = -1; y <= 1; y++)
+            scene.set(column, y, CoarseScene.airSection(y, new int[256]));
+        scene.set(4, 0, ground);
+        var first = scene.publish();
+        var cache = first.linkCache();
+        var cold = solve(first, SUN);
+        assertTrue(cold.visibilityRays() > 0);
+        assertEquals(1, cache.stats().eligible());
+        assertEquals(0, cache.stats().reused());
+
+        // Equal recapture, then a source-only change, both preserve gather geometry.
+        scene.set(4, 0, floor(List.of()));
+        var again = solve(scene.publish(), SUN);
+        assertEquals(cold.snapshot(), again.snapshot());
+        assertTrue(again.visibilityRays() < cold.visibilityRays());
+        var torch = new Source(0, 2, 0, 128, 128, 128, 15, 0, true, Support.NONE, false, Spill.NONE);
+        scene.set(4, 0, floor(List.of(torch)));
+        var lit = scene.publish();
+        assertSame(first.linkToken(0, 0, 0), lit.linkToken(0, 0, 0));
+        assertNotEquals(cold.snapshot(), solve(lit, SUN).snapshot());
+        assertEquals(2, cache.stats().reused());
+
+        // The same coordinates on the merged level use a different reach and key.
+        var outer = new CoarseScene(1);
+        outer.move(bounds, 0);
+        for (int column = 0; column < 9; column++) for (int y = -1; y <= 1; y++)
+            outer.set(column, y, CoarseScene.airSection(y, new int[256]));
+        outer.set(4, 0, ground);
+        var far = outer.publish(first);
+        assertSame(cache, far.linkCache());
+        assertTrue(solve(far, SUN).visibilityRays() > 0);
+        assertEquals(2, cache.stats().reused());
+        assertTrue(cache.retainedBytes() > 0 && cache.retainedBytes() <= CoarseScene.LINK_BYTES);
+
+        scene.clear();
+        scene.move(bounds, 0);
+        var fresh = scene.publish();
+        assertNotSame(cache, fresh.linkCache());
+        assertSame(fresh.linkCache(), outer.publish(fresh).linkCache());
+        assertSame(cache, first.prepare(0, 0, 0, 0, 0, 0).linkCache());
+        assertEquals(cold.snapshot(), solve(first, SUN).snapshot());
+        assertEquals(3, cache.stats().reused());
+        assertEquals(0, fresh.linkCache().retainedBytes());
+    }
+
+    @Test void missingSectionUnknownVoxelAndMissingHeightEachForbidAHit() {
+        var scene = new CoarseScene();
+        scene.move(new CoarseScene.Bounds(-1, -1, -1, 3, 3, 3), 0);
+        for (int column = 0; column < 9; column++) for (int y = -1; y <= 1; y++)
+            scene.set(column, y, CoarseScene.airSection(y, new int[256]));
+        scene.set(4, 0, floor(List.of()));
+        var known = scene.publish();
+        solve(known, SUN);
+        var cache = known.linkCache();
+        var before = cache.stats();
+        assertEquals(1, before.eligible());
+
+        int[] cells = new int[4096];
+        cells[4095] = VoxelTransport.UNKNOWN;
+        int[] missing = new int[256];
+        missing[255] = Integer.MAX_VALUE;
+        for (var gap : new CoarseScene.Image[] {null,
+                new CoarseScene.Image(ShadowVolume.TransportSection.pack(cells, new int[256], List.of()), false),
+                CoarseScene.airSection(1, null), CoarseScene.airSection(1, new int[255]),
+                CoarseScene.airSection(1, missing)}) {
+            scene.set(8, 1, gap);
+            var incomplete = scene.publish();
+            assertNull(incomplete.linkToken(1, 1, 1));
+            assertTrue(solve(incomplete, SUN).visibilityRays() > 0);
+            assertEquals(before, cache.stats());
+        }
+        scene.set(8, 1, CoarseScene.airSection(1, new int[256]));
+        solve(scene.publish(), SUN);
+        assertEquals(1, cache.stats().reused());
+    }
+
+    @Test void archiveAndEditKeepMissingHeightsDistinctFromKnownClosedSky() {
+        var ground = floor(List.of());
+        ground.data().tops()[0] = 32;
+        var scene = scene(ground.asArchived());
+        var known = scene.snapshot();
+        assertNotNull(known.linkToken(0, 0, 0));
+        assertFalse(known.openSky(0, 15, 0));
+
+        var missing = floor(List.of());
+        missing.data().tops()[0] = Integer.MAX_VALUE;
+        scene.set(0, 0, missing);
+        var incomplete = scene.publish();
+        assertFalse(incomplete.openSky(0, 15, 0));
+        assertNull(incomplete.linkToken(0, 0, 0));
+
+        var edit = new GiScene.Edit(VoxelTransport.AIR, VoxelTransport.AIR, false, true, null, null);
+        scene.blockEdited(new BlockPos(0, 32, 0), edit, 32);
+        assertNotNull(scene.publish().linkToken(0, 0, 0));
+        scene.blockEdited(new BlockPos(0, 32, 0), edit, Integer.MAX_VALUE);
+        assertNull(scene.publish().linkToken(0, 0, 0));
+    }
+
+    @Test void movingBoundsChangeSkyIdentityWithoutChangingRetainedData() {
+        var scene = new CoarseScene();
+        scene.move(new CoarseScene.Bounds(-2, 0, -1, 3, 2, 3), 0);
+        scene.set(5, 1, CoarseScene.airSection(1, new int[256]));
+        var before = scene.publish();
+        var open = before.linkToken(0, 1, 0);
+        assertNotNull(open);
+        assertTrue(before.openSkyEdge(15, 22, 8, 16, 8));
+        scene.move(new CoarseScene.Bounds(-1, 0, -1, 3, 2, 3), 0);
+        var after = scene.publish();
+        assertTrue(after.unchangedSince(before, -1, 0, -1, 1, 1, 1));
+        assertFalse(after.openSkyEdge(15, 22, 8, 16, 8));
+        assertNotSame(open, after.linkToken(0, 1, 0));
+        assertSame(open, before.linkToken(0, 1, 0));
+    }
+
+    @Test void diagonalSkyIdentityTracksProvenanceAndDistantColumnOccupancy() {
+        var scene = new CoarseScene();
+        scene.move(new CoarseScene.Bounds(-1, -2, -1, 5, 8, 5, 0, 1), 0);
+        var air = CoarseScene.airSection(1, new int[256]);
+        // At (2,1,2), only the diagonal destination (3,3) changes.
+        scene.set(18, 1, new CoarseScene.Image(air.data(), false, true));
+        var empty = scene.publish();
+        assertTrue(empty.openSkyEdge(47, 22, 47, 48, 48));
+        scene.set(24, 4, floor(List.of()));
+        var occupied = scene.publish();
+        assertTrue(occupied.unchangedSince(empty, 0, -2, 0, 4, 2, 4));
+        assertFalse(occupied.openSkyEdge(47, 22, 47, 48, 48));
+        assertNotSame(empty.linkToken(2, 1, 2), occupied.linkToken(2, 1, 2));
+        scene.set(18, 1, air);
+        var resident = scene.publish();
+        assertTrue(resident.openSkyEdge(47, 22, 47, 48, 48));
+        assertNotSame(occupied.linkToken(2, 1, 2), resident.linkToken(2, 1, 2));
     }
 
     @Test void recenterKeepsOverlappingCaptureIdentity() {
@@ -830,6 +969,7 @@ class CoarseSceneTest {
             new GiScene.Edit(WHITE, VoxelTransport.BLOCKER, false, false, null, null), 0);
         var revoked = scene.publish();
         assertEquals(VoxelTransport.UNKNOWN, revoked.cell(2, 2, 2));
+        assertNull(revoked.linkToken(0, 0, 0));
         assertEquals(VoxelTransport.UNKNOWN, revoked.cell(0, 0, 0));
         assertFalse(revoked.unchangedSince(before, 0, 0, 0, 0, 3, 0));
         assertTrue(revoked.unchangedSince(before, 8, 0, 0, 9, 3, 0));

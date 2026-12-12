@@ -35,7 +35,7 @@ public final class CoarseLinkCache {
 
     private final LinkedHashMap<Key, Entry> entries = new LinkedHashMap<>(64, .75f, true);
     private final long limit;
-    private long retained;
+    private long retained, eligible, reused, evicted;
 
     public CoarseLinkCache(long limit) {
         if (limit < 0) throw new IllegalArgumentException("negative link cache limit");
@@ -44,14 +44,27 @@ public final class CoarseLinkCache {
 
     public synchronized long retainedBytes() { return retained; }
 
-    private synchronized Entry lookup(Key key) { return entries.get(key); }
+    /** Section visits with complete evidence, matching streams selected, and budget evictions. */
+    public record Stats(long eligible, long reused, long evicted) {}
+    public synchronized Stats stats() { return new Stats(eligible, reused, evicted); }
+
+    private synchronized Entry lookup(Key key, Object[] tokens) {
+        eligible++;
+        var entry = entries.get(key);
+        if (entry == null || !entry.matches(tokens)) return null;
+        reused++;
+        return entry;
+    }
 
     private synchronized void publish(Key key, Entry entry) {
         if (entry.bytes() > limit) return;
         var old = entries.put(key, entry);
         if (old != null) retained -= old.bytes();
         retained += entry.bytes();
-        while (retained > limit) retained -= entries.pollFirstEntry().getValue().bytes();
+        while (retained > limit) {
+            retained -= entries.pollFirstEntry().getValue().bytes();
+            evicted++;
+        }
     }
 
     static Cursor cursor(VoxelTransport.Scene scene, List<CoarseField.Bounds> regions,
@@ -115,8 +128,8 @@ public final class CoarseLinkCache {
                             }
                             tokens[i++] = token;
                         }
-                var entry = cache.lookup(key);
-                if (entry != null && entry.matches(tokens)) {
+                var entry = cache.lookup(key, tokens);
+                if (entry != null) {
                     input = entry.words;
                     tokens = null;
                 }

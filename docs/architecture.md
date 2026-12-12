@@ -693,20 +693,30 @@ cells it finds empty during this solve in a byte array of up to 2.3 MiB.
 It clears the marks before another field uses the array, so a closed opening
 blocks the next solve even when it runs on the same worker.
 
-The optional CoarseLinkCache prototype shares gather results across whole
-16³ receiver sections. The client does not enable it. A participating scene
-provides a world-scoped cache and a token for each section that certifies
-materials, sky heights and sky-edge answers. A missing token anywhere in
-gather reach forces fresh rays. At block detail the required margin is one
-section for Fast and two for Full. A change to sky-edge evidence can require
-a new token even when the section's cells are identical.
+In the 26.3 client, CoarseLinkCache shares gather results across whole 16³
+receiver sections. Both detail levels share a cache for the world. Each
+snapshot keeps its own reference so a worker finishing after a world change
+can publish only to the old cache. A fresh gather needs evidence for every
+section in reach, even where a tile already on screen can ignore a section
+that left the capture. The margin at block detail is one section for Fast
+and two for Full. An absent section, an unknown voxel or a missing height
+anywhere in that volume forces fresh rays.
+
+Each immutable section has a small identity that certifies its materials and
+sky heights without holding the terrain in the cache. A source change alone
+preserves it. Only certified open air can let a ray leave through a sky edge.
+Its identity encodes the nine answers for the current column and its eight
+neighbours. Moving the bounds or reading another height of a neighbouring
+archive column can change those answers while every local voxel stays still.
 
 The cache stores each member's sky values and every diffuse hit in ray
 order, including hits outside the first field. An adjacent solve can admit
 those donors or lose others. It finds the hit faces in its own index, then
 computes primary light and all bounce orders afresh. The cache keeps
-quality and cell size separate, evicts the least recently used sections to
-fit its byte budget and skips sections that exceed 65,536 words.
+quality and cell size separate and skips sections that exceed 65,536 words.
+It evicts the least recently used sections to keep estimated entry storage
+within 8 MiB. Worker scratch space, live readers of evicted entries and the
+field buffer pool are separate.
 
 Every tile keeps its own small hash table in consecutive rows of one shared
 pair of textures (CoarseTileDirectory). The first 64 rows of the key texture are
