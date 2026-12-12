@@ -19,13 +19,21 @@ moves to a disjoint empty window and clears the scene. The shape mix stresses ow
 It provides no estimate of frequencies in a game.
 
 Rows beginning with `capture` report new and cumulative allocations plus ownership at
-each boundary. Only `Capture.cells` arrays count. Bytes are the VM's estimated shallow
+each boundary. Only distinct `Capture.cells` arrays count. Bytes are the VM's estimated shallow
 sizes including headers. Each array also has 4,096 integers of payload. Height maps, packed
 indices and palettes, the static air array and other allocations are outside this measure.
 The meter identifies allocations with weak keys and counts distinct arrays reachable from
-the active capture, uniform cache, scene columns, current and saved snapshots, and witness.
-An array leaving these roots may remain on the heap until collected.
+the active capture, scene scratch buffer, uniform cache, scene columns, current and saved
+snapshots, and witness. A buffer in use counts once and an idle spare still counts. An
+array leaving these roots may remain on the heap until collected.
 
-The replay checks counts at each boundary, identity on unchanged recapture and the saved
-snapshot's contents after movement. Counting off and on must produce the same SHA-256 over
-all 99 populated windows including cell materials, open sky, emissions and receiver flags.
+Each scene can reuse one buffer after packing, a uniform cache hit, uniform air or an
+abandoned read. The next capture overwrites every cell before publication. A new uniform
+material or a section with over 256 materials keeps the raw array, even if a subsequent
+geometry comparison preserves the previous section and discards the new one.
+
+The replay checks counts at each boundary, identity and witness validity on unchanged
+recapture, and the saved snapshot's contents after movement. Counting off and on must
+match the original replay at `5e6c5d7` over all 99 populated windows including cell
+materials, open sky, emissions and receiver flags. Separate unmetered checks cross the
+uniform cache limit and clear the scene with an idle spare and an unfinished capture.
