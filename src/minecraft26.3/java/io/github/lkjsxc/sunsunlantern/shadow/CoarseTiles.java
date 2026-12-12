@@ -99,11 +99,13 @@ final class CoarseTiles {
     /** Display-clock units (1.85 s) over which a tile's first table replaces the light a mesh brought itself (Distant Horizons' own). */
     private static final double APPEAR = 1.85 * GiDisplayHistory.RATE;
     /**
-     * Ray links kept for the next Sun: an eighth of the heap, 128 MB at the least and 1 GB at the most.
-     * Farther tiles give theirs up first and pay a fresh solve.
+     * Ray links kept for the next Sun: a twelfth of the heap, 128 MB at the least and 1 GB at the most.
+     * Farther tiles give theirs up first and pay a fresh solve. It was an eighth while a link took four bytes;
+     * with two, a tile's kept field is five eighths of what it was and a twelfth keeps the tiles an eighth did.
+     * At a render distance of 32 chunks and 3 GB, a moving Sun's tiles keep 171 MB and none loses its links.
      */
     static final long FIELD_BYTES = Math.clamp(Long.getLong("sunsunlantern.tileLinkMb",
-        Runtime.getRuntime().maxMemory() / 8 >> 20), 128, 1024) << 20;
+        Runtime.getRuntime().maxMemory() / 12 >> 20), 128, 1024) << 20;
     /**
      * Blocks from the camera's tile within which a shadow's edge is traced in thirds of a face (eight
      * more Sun rays for each face it crosses). A face is three pixels wide at 256 blocks on a screen
