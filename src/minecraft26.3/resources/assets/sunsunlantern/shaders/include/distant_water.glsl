@@ -28,7 +28,7 @@ vec4 lanternDistantWater(vec3 position, vec3 dx, vec3 dy, vec3 normal, float sce
     float shallow = 1.0 - smoothstep(0.65, 1.65, depth);
     vec3 ripple = lanternWaterSpectrum(position, (position + DistantWaterPhase.xyz) / 256.0,
         DistantWaterPhase.w, dx, dy);
-    normal = normalize(normal + ripple * surface);
+    normal = normalize(normal + ripple * (surface * lanternWaterSlopeMasking(clamp(-dot(eyeRay, normal), 0.0, 1.0))));
     float facing = clamp(-dot(eyeRay, normal), 0.0, 1.0);
     float fresnel = lanternWaterFresnel(lanternWaterGrazing(facing, shallow), shallow, surface);
     vec3 transmission = lanternWaterTransmission(path, shallow);

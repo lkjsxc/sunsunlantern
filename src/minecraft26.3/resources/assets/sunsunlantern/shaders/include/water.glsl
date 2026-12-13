@@ -99,7 +99,8 @@ vec4 lanternWater(vec4 vanilla, vec2 uv) {
             }
         }
     }
-    vec3 normal = normalize(surfaceNormal + ripple * surface + vec3(rainRing.x, 0.0, rainRing.y));
+    float masking = lanternWaterSlopeMasking(clamp(-dot(eyeRay, surfaceNormal), 0.0, 1.0));
+    vec3 normal = normalize(surfaceNormal + ripple * (surface * masking) + vec3(rainRing.x, 0.0, rainRing.y));
     float facing = clamp(-dot(eyeRay, normal), 0.0, 1.0);
     float grazing = lanternWaterGrazing(facing, shallow);
     float fresnel = lanternWaterFresnel(grazing, shallow, surface);
