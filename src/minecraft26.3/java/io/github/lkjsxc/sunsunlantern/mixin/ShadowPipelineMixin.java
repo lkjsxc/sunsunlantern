@@ -6,6 +6,7 @@ import io.github.lkjsxc.sunsunlantern.atmosphere.CloudTintPipelines;
 import io.github.lkjsxc.sunsunlantern.view.TemporalResolve;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
 import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
+import io.github.lkjsxc.sunsunlantern.shadow.ContinuousGiPipelines;
 import io.github.lkjsxc.sunsunlantern.water.WaterPipelines;
 import net.minecraft.client.renderer.RenderPipelines;
 import org.spongepowered.asm.mixin.Mixin;
@@ -39,5 +40,7 @@ abstract class ShadowPipelineMixin {
         TemporalResolve.register(ShadowPipelineMixin::registerOptional);
         WaterPipelines.registerStock(ShadowPipelineMixin::registerOptional);
         GiTerrain.registerStock(ShadowPipelineMixin::registerOptional);
+        if (Boolean.getBoolean("sunsunlantern.continuousGiProbe"))
+            ContinuousGiPipelines.register(ShadowPipelineMixin::registerOptional);
     }
 }

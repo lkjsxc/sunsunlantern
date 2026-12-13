@@ -39,6 +39,7 @@ public final class ShadowClient implements ClientModInitializer {
             return;
         }
         instance = this;
+        if (Boolean.getBoolean("sunsunlantern.continuousGiProbe")) ContinuousGiProbe.install();
         FarTerrain.initialize();
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> {
             var command = ClientCommands.literal("lanterntransport");
