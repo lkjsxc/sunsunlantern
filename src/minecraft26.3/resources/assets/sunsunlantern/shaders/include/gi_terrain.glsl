@@ -334,9 +334,9 @@ float lanternMeshShade(vec3 normal) {
 
 // The white beam is absent from near RGB. A face lit through coloured
 // glass keeps its solved beam. Revocation contributes no live light.
-float lanternNearCoverage(float visibility, float difference, int reach, vec3 solved, vec3 facing) {
+vec3 lanternNearCoverage(float visibility, float difference, int reach, vec3 solved) {
     float share = clamp(float(visibility >= 3.0) + difference, 0.0, 1.0);
-    return lanternLiveCoverage(visibility, share, reach, solved, facing);
+    return lanternLiveCoverage(visibility, share, reach, solved);
 }
 
 vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
@@ -498,8 +498,8 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     // A zero detail word still has a source. Ticket issue, release, and adjacent
     // slots can all be ahead of this receiver, even on the settled route.
     vec4 directions = live ? texelFetch(LanternRadiance, texel + ivec2(6, 0), 0) : vec4(0.0);
-    float targetLive = live ? lanternNearCoverage(incident.a, lanternDetailShare, (flags >> 1) & 31,
-        lanternSolvedDirection(directions.xy), facing) : 0.0;
+    vec3 targetLive = live ? lanternNearCoverage(incident.a, lanternDetailShare, (flags >> 1) & 31,
+        lanternSolvedDirection(directions.xy)) : vec3(0.0);
     if (live) detail = vec3(0.0);
     vec3 beamNow = GiPrimary.w * GiBeam.rgb, skyNow = GiSkyLight.w * GiSkyLight.rgb;
     vec3 ratio = lanternSourceRatio(texel, incident.rgb, beamNow, skyNow);
@@ -508,8 +508,8 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
 #endif
         vec3 surface = ratio * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
         surface = max(vec3(0.0), surface + max(detail, -surface));
-        vec3 beamLive = targetLive > 0.0
-            ? lanternLiveBeam(facing, liveLit, 0.0, targetLive, beamNow) : vec3(0.0);
+        vec3 beamLive = targetLive.x > 0.0
+            ? lanternLiveBeam(facing, liveLit, 0.0, vec3(0.0), targetLive, vec2(0, 1), beamNow) : vec3(0.0);
         return reflectance * max(vec3(0.0), surface + float(incident.a >= solvedBeam) * turned + beamLive) + emitted;
 #ifndef LANTERN_GI_SETTLED
     }
@@ -529,8 +529,8 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     float oldDetailWord = a > 0.0 && oldVisibility > 0.0
         ? texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a : 0.0;
     vec3 oldDetail = lanternSunDetail(oldDetailWord, world, face, cell, size, true);
-    float priorLive = live ? lanternNearCoverage(oldVisibility, lanternDetailShare, flags >> 6,
-        lanternSolvedDirection(directions.zw), facing) : 0.0;
+    vec3 priorLive = live ? lanternNearCoverage(oldVisibility, lanternDetailShare, flags >> 6,
+        lanternSolvedDirection(directions.zw)) : vec3(0.0);
     if (live) oldDetail = vec3(0.0);
     vec3 result;
     if (oldVisibility == incident.a) {
@@ -562,9 +562,8 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     // Each endpoint of the blend carries the exchange only while its own receiver is in the beam.
     result += turned * (a * float(oldVisibility >= solvedBeam) + t * float(incident.a >= solvedBeam)) / max(k, 0.000001);
     // A release changes the right to replace shade, never the direction traced.
-    float coverage = (a * priorLive + t * targetLive) / max(k, 0.000001);
-    if (coverage > 0.0) {
-        result += lanternLiveBeam(facing, liveLit, 0.0, coverage, beamNow);
+    if (a * priorLive.x + t * targetLive.x > 0.0) {
+        result += lanternLiveBeam(facing, liveLit, 0.0, priorLive, targetLive, vec2(a, t) / max(k, 0.000001), beamNow);
     }
     return reflectance * max(vec3(0.0), result) + emitted;
 #endif

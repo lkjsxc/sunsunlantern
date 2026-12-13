@@ -12,6 +12,7 @@
 #include <sunsunlantern:world_blocks.glsl>
 
 const int LIVE_HAS_CASTERS = 128;
+const int LIVE_CAPTURED = 128; // green byte, including air
 const int LIVE_LEAVES = 2;
 const float LIVE_RANGE = 52.0;
 // In a cell's second byte: a block of boxes. The atlas holds each such cell's shape number below its
@@ -22,10 +23,6 @@ const int LIVE_SHAPE_TABLE = 3168;
 
 ivec2 lanternLiveCell(ivec3 cell) {
     return worldVoxel(cell, GiLiveAtlas.xyz);
-}
-
-int lanternLiveVoxel(ivec3 cell) {
-    return lanternLiveCell(cell).r;
 }
 
 // Whether a ray is stopped by the boxes of a shaped cell between two distances along it. A box the ray
@@ -107,28 +104,36 @@ float lanternLivePhase(vec3 surface, vec3 axis) {
     return (float(LIVE_BLUE_NOISE[face.x + 8 * face.y]) / 64.0 - 0.5) * 3.14159265;
 }
 
+// Both live rays contribute to this minimum. For a grazing hit the dependency
+// begins on entry to the voxel being smoothed. A cleared section has no caster
+// flag, so check its capture bit before skipping to its far boundary.
+float lanternMissingEntry = 1e9;
+
+bool lanternLiveShared(ivec3 side, int block, inout int flags) {
+    if (!inVolume(side)) return false;
+    ivec2 voxel = lanternLiveCell(side);
+    flags &= voxel.g;
+    return lanternLiveMaterial(voxel.r) == block;
+}
+
 // A ray represents part of the Sun's disc. Smooth grazing hits across the exposed faces of a
 // voxel, but keep shared faces of the same material fully connected.
-float lanternLiveCover(ivec3 cell, int block, vec3 enter, vec3 exit, float radius) {
+float lanternLiveCover(ivec3 cell, int block, vec3 enter, vec3 exit, float radius, float distance) {
     vec3 low = max(enter, exit);
     vec3 high = 1.0 - min(enter, exit);
+    int flags = LIVE_CAPTURED;
     float result = 1.0;
     for (int axis = 0; axis < 3; ++axis) {
         ivec3 neighbor = ivec3(0);
         neighbor[axis] = 1;
-        if (low[axis] < radius) {
-            ivec3 side = cell - neighbor;
-            if (!inVolume(side) || lanternLiveMaterial(lanternLiveVoxel(side)) != block) {
-                result *= smoothstep(0.0, radius, low[axis]);
-            }
+        if (low[axis] < radius && !lanternLiveShared(cell - neighbor, block, flags)) {
+            result *= smoothstep(0.0, radius, low[axis]);
         }
-        if (high[axis] < radius) {
-            ivec3 side = cell + neighbor;
-            if (!inVolume(side) || lanternLiveMaterial(lanternLiveVoxel(side)) != block) {
-                result *= smoothstep(0.0, radius, high[axis]);
-            }
+        if (high[axis] < radius && !lanternLiveShared(cell + neighbor, block, flags)) {
+            result *= smoothstep(0.0, radius, high[axis]);
         }
     }
+    if ((flags & LIVE_CAPTURED) == 0) lanternMissingEntry = min(lanternMissingEntry, distance);
     return result;
 }
 
@@ -149,7 +154,9 @@ vec2 lanternLiveTrace(vec3 start, vec3 direction) {
         ivec3 section = cell & ~15;
         if (any(notEqual(section, lastSection))) {
             lastSection = section;
-            if ((lanternLiveVoxel(section) & LIVE_HAS_CASTERS) == 0) {
+            ivec2 header = lanternLiveCell(section);
+            if ((header.g & LIVE_CAPTURED) == 0) lanternMissingEntry = min(lanternMissingEntry, distance);
+            if ((header.r & LIVE_HAS_CASTERS) == 0) {
                 ivec3 edge = section + ivec3(mix(vec3(0), vec3(15), positive));
                 vec3 boundary = next + vec3(abs(edge - cell)) * delta;
                 distance = min(boundary.x, min(boundary.y, boundary.z));
@@ -171,7 +178,7 @@ vec2 lanternLiveTrace(vec3 start, vec3 direction) {
             vec3 enter = start + direction * distance - vec3(cell);
             vec3 exit = start + direction * exitDistance - vec3(cell);
             float weight = 1.0 - smoothstep(35.0, LIVE_RANGE, distance);
-            float hit = weight * lanternLiveCover(cell, block, enter, exit, radius);
+            float hit = weight * lanternLiveCover(cell, block, enter, exit, radius, distance);
             if (block == OPAQUE) {
                 solid += (1.0 - solid) * hit;
                 if (solid > 0.97) {
@@ -193,6 +200,8 @@ vec2 lanternLiveTrace(vec3 start, vec3 direction) {
         cell += stride * ivec3(crossed);
         next += mix(vec3(0), delta, crossed);
     }
+    // The live direction can leave the atlas sooner than the solved direction.
+    if (!inVolume(cell)) lanternMissingEntry = min(lanternMissingEntry, distance);
     float canopy = smoothstep(0.03, 1.45, leafPath);
     return vec2(solid, (1.0 - solid) * canopy);
 }
@@ -238,7 +247,7 @@ bool lanternLiveCaptured(vec3 start, vec3 direction, float reach) {
     ivec3 section = ivec3(start) >> 4;
     ivec3 last = ivec3(end) >> 4;
     for (;;) {
-        if ((worldVoxel(section << 4, GiLiveAtlas.xyz).g & 128) == 0) return false;
+        if ((worldVoxel(section << 4, GiLiveAtlas.xyz).g & LIVE_CAPTURED) == 0) return false;
         if (all(equal(section, last))) return true;
         ivec3 step = sign(last - section);
         vec3 next = vec3((section + max(step, 0)) << 4);
@@ -251,42 +260,31 @@ bool lanternLiveCaptured(vec3 start, vec3 direction, float reach) {
 // Coverage on which this frame's trace can replace the solved white beam. The solver
 // already followed the centre and its thirds. Reach in pairs of blocks is the furthest
 // blocker on those rays. 31 includes far heights, unsupported media and unknown exits.
-// Only override local shade if the volume can see that far from this fragment.
-float lanternLiveCoverage(float visibility, float share, int reach, vec3 solved, vec3 facing) {
-    if (visibility < 1.0 || visibility >= 5.0) return 0.0;
-    if (share >= 1.0 || reach == 0) return 1.0;
+// Keep the allowed coverage, coverage without local evidence and distance in
+// blocks together until both rays have visited their sections and neighbours.
+vec3 lanternLiveCoverage(float visibility, float share, int reach, vec3 solved) {
+    if (visibility < 1.0 || visibility >= 5.0) return vec3(0.0);
+    if (share >= 1.0 || reach == 0) return vec3(1.0, 1.0, 0.0);
     // When the Moon takes over, a solve for the Sun says nothing about its shadow.
     float agreed = smoothstep(0.978, 0.9976, dot(solved, GiLiveSun.xyz));
     float local = 0.0;
+    float distance = 2.0 * float(reach);
     if (reach < 31 && agreed > 0.0) {
         vec3 at = GiLiveCamera.xyz + lanternGiPosition;
-        float distance = 2.0 * float(reach);
         vec3 end = at + distance * solved;
         vec3 edge = min(end, vec3(16 * SECTION_COUNTS) - end);
         local = smoothstep(1.0, 3.0, min(edge.x, min(edge.y, edge.z)));
-        if (local > 0.0) {
-            // Either live ray can enter a section that the solved centre missed.
-            // Use the same face bias, disc phase and directions as the trace.
-            vec3 offset = lanternLiveOffset(at, GiLiveSun.xyz, lanternLiveAxis(facing));
-            for (int ray = -1; ray < 2; ++ray) {
-                vec3 start = ray < 0 ? at : lanternLiveStart(at, facing);
-                vec3 direction = ray < 0 ? solved : lanternLiveDirection(GiLiveSun.xyz, offset, ray);
-                if (!lanternLiveCaptured(start, direction, distance)) {
-                    local = 0.0;
-                    break;
-                }
-            }
-        }
+        if (local > 0.0 && !lanternLiveCaptured(at, solved, distance)) local = 0.0;
     }
-    return 1.0 - agreed * (1.0 - local) * (1.0 - share);
+    return vec3(1.0 - agreed * (1.0 - local) * (1.0 - share), 1.0 - agreed * (1.0 - share), distance);
 }
 
 // One current-disc trace serves both endpoints, the near field and the tiles.
 float lanternLiveSeen = -1.0;
 
 // The near field has no white beam in its RGB. The tiles still hold their solved share.
-// Blend the endpoint coverages before tracing, so a frozen face keeps its prior shadow.
-vec3 lanternLiveBeam(vec3 facing, vec3 lit, float held, float coverage, vec3 beam) {
+// Apply the same taps to each endpoint's own reach before blending.
+vec3 lanternLiveBeam(vec3 facing, vec3 lit, float held, vec3 prior, vec3 target, vec2 weights, vec3 beam) {
     if (GiLiveCamera.w <= 0.0 || max(beam.r, max(beam.g, beam.b)) <= 0.0) return vec3(0.0);
     float weight = GiLiveCamera.w * (1.0 - smoothstep(38.0, LIVE_RANGE, length(lanternGiPosition)));
     if (weight <= 0.0) return vec3(0.0);
@@ -297,12 +295,19 @@ vec3 lanternLiveBeam(vec3 facing, vec3 lit, float held, float coverage, vec3 bea
     if (weight <= 0.0) return vec3(0.0);
     float cosLive = max(0.0, dot(lit, GiLiveSun.xyz));
     float seen = 0.0;
-    if (cosLive > 0.0 && coverage > 0.0) {
+    float allowed = dot(weights, vec2(prior.x, target.x));
+    if (cosLive > 0.0 && allowed > 0.0) {
+        // Distances are even integers in [0, 62]. Keep both exact in one register
+        // across the trace. Each endpoint can lose only its own local contribution.
+        float reach = prior.z + 64.0 * target.z;
+        vec2 withheld = weights * vec2(prior.x - prior.y, target.x - target.y);
         if (lanternLiveSeen < 0.0) {
             lanternLiveSeen = lanternLiveVisibility(lanternLiveStart(at, facing), GiLiveSun.xyz, at,
                 lanternLiveAxis(facing));
         }
-        seen = lanternLiveSeen * coverage;
+        vec2 distances = vec2(mod(reach, 64.0), floor(reach / 64.0));
+        vec2 blocked = step(vec2(lanternMissingEntry), distances);
+        seen = lanternLiveSeen * max(0.0, allowed - dot(withheld, blocked));
     }
     return weight * beam * (seen * cosLive - held);
 }

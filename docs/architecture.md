@@ -555,6 +555,18 @@ can be replaced where the atlas reaches it. When the solved and live directions
 diverge substantially, the old shade loses authority. No fragment retraces a
 solved direction to find the old caster.
 
+The centre still needs capture through the retained blocker. Each live disc
+ray checks the green capture bit at every section header it visits, including
+a section skipped because its red byte has no casters. A conditional smoothing
+read can cross a section boundary too. Count that dependency on entry to the
+voxel being smoothed. Keep the smallest missing distance on either ray or the
+distance at which a ray leaves the atlas. For a missing entry at or before
+the endpoint's retained blocker, keep its solved shade subject to the usual
+lit share and direction agreement. A missing entry farther away leaves the
+live estimate in place. This may miss a hidden caster beyond the sampled
+reach. Apply each endpoint's test before mixing and reuse the live result
+for both the near field and coarse tables.
+
 For the near field, bits 1–5 and 6–10 of the emitted-light alpha hold target
 and previous reach, respectively. Bit 0 keeps its inset meaning. A retarget
 retains the mask, class, reach and direction of the same endpoint. A seventh
