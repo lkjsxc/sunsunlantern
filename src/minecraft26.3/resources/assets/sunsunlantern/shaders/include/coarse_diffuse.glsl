@@ -362,67 +362,49 @@ ivec3 lanternFaceNormal(int face) {
     return face < 2 ? ivec3(0, sign, 0) : face < 4 ? ivec3(0, 0, sign) : ivec3(sign, 0, 0);
 }
 
-// One level's face for the block cell with its filter class, or alpha zero. local is camera relative in blocks.
-vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed,
+// Filter and relight only the winning face, after the priority search.
+// Keep interpolation out of the loop over candidate cells and detail levels.
+vec4 lanternCoarseShade(vec4 completed, int level, ivec3 at, vec3 local, vec3 axis, int face, bool fullFace,
                         vec3 albedo, int mode) {
-    ivec3 at = cell >> level;
-    // The camera's low bits keep the fraction that of the world position in cells.
     vec3 scaled = (local + vec3(CoarseCamera.xyz & ((1 << level) - 1))) / float(1 << level);
-    for (int depth = 0; depth < 2; depth++) {
-        vec4 completed = lanternCoarseCompleted(level, at, face, albedo, mode);
-        if (completed.a > 0.0) {
-            int sunMask = lanternCoarseSunMask, priorMask = lanternCoarsePriorMask;
-            float fade = lanternCoarseFade;
-            float appearance = lanternCoarseAppearance;
-            int arrival = lanternCoarseArrival;
-            vec4 sun = lanternCoarseSun, priorSun = lanternCoarsePriorSun;
-            vec3 normal = vec3(lanternFaceNormal(face));
-            vec3 current = lanternSolvedDirection(sun.zw);
-            vec3 previous = fade < 1.0 ? lanternSolvedDirection(priorSun.zw) : current;
-            float cosine = max(0.0, dot(normal, current));
-            float oldCosine = max(0.0, dot(normal, previous));
-            float currentDelta = 0.0, priorDelta = 0.0;
-            if (fade >= 1.0) priorMask = sunMask;
-            vec3 value = fullFace && completed.a > 1.0
-                ? lanternCoarseInterpolate(level, completed, scaled, axis, at, face, albedo) : completed.rgb;
-            // A face the shadow's edge crosses: the beam is put where the Sun reaches the face, by its
-            // thirds (lanternMaskCover), as lanternSunDetail does around the camera.
-            if ((sunMask | priorMask) != 0 && fullFace && mode == 0) {
-                vec2 plane = face >= 4 ? scaled.yz : face >= 2 ? scaled.xy : scaled.xz;
-                vec2 q = fract(plane);
-                currentDelta = lanternMaskCover(sunMask, q) - float((sunMask >> 4) & 1);
-                priorDelta = lanternMaskCover(priorMask, q) - float((priorMask >> 4) & 1);
-                float difference = mix(priorDelta * oldCosine, currentDelta * cosine, fade);
-                value = max(vec3(0.0), value + giToLinear(albedo)
-                    * (difference * CoarsePrimary.w) * CoarseBeam.rgb);
-            }
-            lanternCoarseAppearance = appearance;
-            lanternCoarseArrival = arrival;
-            lanternCoarseFade = fade;
-            lanternCoarseSun = sun;
-            lanternCoarsePriorSun = priorSun;
-#ifdef LANTERN_GI_TERRAIN
-            lanternCoarseDirect = lanternCoarseCoverage(sun, currentDelta, current, cosine);
-            if (fade < 1.0) {
-                lanternCoarseDirect = mix(lanternCoarseCoverage(priorSun, priorDelta, previous, oldCosine),
-                    lanternCoarseDirect, fade);
-            }
-#endif
-            return vec4(value, completed.a);
-        }
-        if (!crossed) break;
-        at.y--;
+    int sunMask = lanternCoarseSunMask, priorMask = lanternCoarsePriorMask;
+    float fade = lanternCoarseFade;
+    float appearance = lanternCoarseAppearance;
+    int arrival = lanternCoarseArrival;
+    vec4 sun = lanternCoarseSun, priorSun = lanternCoarsePriorSun;
+    vec3 normal = vec3(lanternFaceNormal(face));
+    vec3 current = lanternSolvedDirection(sun.zw);
+    vec3 previous = fade < 1.0 ? lanternSolvedDirection(priorSun.zw) : current;
+    float cosine = max(0.0, dot(normal, current));
+    float oldCosine = max(0.0, dot(normal, previous));
+    float currentDelta = 0.0, priorDelta = 0.0;
+    if (fade >= 1.0) priorMask = sunMask;
+    vec3 value = fullFace && completed.a > 1.0
+        ? lanternCoarseInterpolate(level, completed, scaled, axis, at, face, albedo) : completed.rgb;
+    // A face the shadow's edge crosses: the beam is put where the Sun reaches the face, by its
+    // thirds (lanternMaskCover), as lanternSunDetail does around the camera.
+    if ((sunMask | priorMask) != 0 && fullFace && mode == 0) {
+        vec2 plane = face >= 4 ? scaled.yz : face >= 2 ? scaled.xy : scaled.xz;
+        vec2 q = fract(plane);
+        currentDelta = lanternMaskCover(sunMask, q) - float((sunMask >> 4) & 1);
+        priorDelta = lanternMaskCover(priorMask, q) - float((priorMask >> 4) & 1);
+        float difference = mix(priorDelta * oldCosine, currentDelta * cosine, fade);
+        value = max(vec3(0.0), value + giToLinear(albedo)
+            * (difference * CoarsePrimary.w) * CoarseBeam.rgb);
     }
-    return vec4(0.0);
-}
-
-// The block cell's face at block detail, or in the merged cells past it; alpha zero when neither holds it.
-vec4 lanternCoarseFind(ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed, vec3 albedo, int mode) {
-    vec4 found = lanternCoarseLevel(0, cell, local, axis, face, fullFace, crossed, albedo, mode);
-    if (found.a > 0.0 || CoarseLevelOrigin.w <= 0) return found;
-    found = lanternCoarseLevel(CoarseLevelOrigin.w, cell, local, axis, face, fullFace, crossed, albedo, mode);
-    if (found.a > 0.0 && (CoarseLevelGrid.w & 1) != 0) found.rgb *= vec3(1.0, 0.35, 1.0);
-    return found;
+    lanternCoarseAppearance = appearance;
+    lanternCoarseArrival = arrival;
+    lanternCoarseFade = fade;
+    lanternCoarseSun = sun;
+    lanternCoarsePriorSun = priorSun;
+#ifdef LANTERN_GI_TERRAIN
+    lanternCoarseDirect = lanternCoarseCoverage(sun, currentDelta, current, cosine);
+    if (fade < 1.0) {
+        lanternCoarseDirect = mix(lanternCoarseCoverage(priorSun, priorDelta, previous, oldCosine),
+            lanternCoarseDirect, fade);
+    }
+#endif
+    return vec4(value, completed.a);
 }
 
 // Whether a fragment at this cell of a level can find no face there. Every receiver it may read lies within
@@ -460,44 +442,93 @@ LanternReceiver lanternCoarseMiss(ivec3 cell) {
     return LanternReceiver(pending ? LANTERN_PENDING : LANTERN_MISSING, 0.0);
 }
 
-// Resolve and shade one receiver in priority order, including any borrowed face.
+// Enumerate cells in the same priority order for the displayed and previous
+// directory. A check for a cube's own top can stop borrowing without a hit.
+bool lanternCoarseCandidate(int attempt, ivec3 cell, int face, bool fullFace, bool crossed, bool insetTop,
+                            vec3 normal, out ivec3 at, out int side, out bool deeper, out bool checkTop) {
+    const ivec3 down = ivec3(0, -1, 0);
+    at = cell;
+    side = face;
+    deeper = false;
+    checkTop = false;
+    if (crossed) {
+        at += down;
+        side = 1;
+        deeper = true;
+        return attempt == 0;
+    }
+    if (fullFace) {
+        if (attempt == 0) return true;
+        if (attempt == 1) {
+            at += lanternFaceNormal(face);
+            return true;
+        }
+#ifdef LANTERN_GI_TERRAIN
+        // Doors and cauldrons can borrow from the ground. A cube with a
+        // solved top keeps its mesh, as do emitters and DH cubes.
+        side = 1;
+        if (attempt == 2) {
+            checkTop = true;
+            return !lanternMeshEmitter(normal);
+        }
+        at += down;
+        deeper = true;
+        return attempt == 3;
+#else
+        return false;
+#endif
+    }
+    if (insetTop) {
+        side = 1;
+        if (attempt == 1) at += down;
+        return attempt < 2;
+    }
+    // A shaped surface tries its own face, top, inward neighbour, then
+    // the three cells below it. Emitters keep their own light on a miss.
+    if (attempt == 0) return true;
+    if (attempt == 2) {
+        at -= lanternFaceNormal(face);
+        return true;
+    }
+    side = 1;
+    if (attempt == 1) return !lanternMeshEmitter(normal);
+    deeper = attempt == 3;
+    at += deeper ? down : 3 * down;
+    return true;
+}
+
 vec4 lanternCoarseLookup(ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed,
                          bool insetTop, vec3 albedo, vec3 normal, int mode) {
-    const ivec3 down = ivec3(0, -1, 0);
-    // Set where the face found is a top standing in for a face of another direction.
-    bool turned = false;
-    vec4 found;
-    if (crossed) {
-        found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
-    } else if (fullFace) {
-        found = lanternCoarseFind(cell, local, axis, face, true, false, albedo, mode);
-        if (found.a == 0.0) found = lanternCoarseFind(cell + lanternFaceNormal(face), local, axis, face, false, false, albedo, mode);
-#ifdef LANTERN_GI_TERRAIN
-        // A door, a trapdoor, a cauldron: a cell with no solved top. A cube with one keeps its mesh light.
-        // Distant Horizons draws cubes only and keeps its own fallback.
-        if (found.a == 0.0 && !lanternMeshEmitter(normal)
-            && lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode).a == 0.0) {
-            found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
-            turned = face != 1;
-        }
-#endif
-    } else if (insetTop) {
-        found = lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode);
-        if (found.a == 0.0) found = lanternCoarseFind(cell + down, local, axis, 1, false, false, albedo, mode);
-    } else {
-        found = lanternCoarseFind(cell, local, axis, face, false, false, albedo, mode);
-        if (found.a == 0.0 && !lanternMeshEmitter(normal)) {
-            found = lanternCoarseFind(cell, local, axis, 1, false, false, albedo, mode);
-            turned = face != 1;
-            if (found.a == 0.0) {
-                found = lanternCoarseFind(cell - lanternFaceNormal(face), local, axis, face, false, false, albedo, mode);
-                if (found.a > 0.0) turned = false;
+    vec4 found = vec4(0.0);
+    int level, side;
+    ivec3 hit;
+    bool direct;
+    for (int attempt = 0; attempt < 5; attempt++) {
+        ivec3 at;
+        bool deeper, checkTop;
+        if (!lanternCoarseCandidate(attempt, cell, face, fullFace, crossed, insetTop, normal,
+                                    at, side, deeper, checkTop)) break;
+        // Try both depths within each detail level before moving on.
+        for (int detail = 0; detail < 2; detail++) {
+            level = detail == 0 ? 0 : CoarseLevelOrigin.w;
+            hit = at >> level;
+            for (int depth = 0; depth < 2; depth++) {
+                found = lanternCoarseCompleted(level, hit, side, albedo, mode);
+                if (found.a > 0.0 || !deeper) break;
+                hit.y--;
             }
-            // The ground below, as for a crossed quad.
-            if (found.a == 0.0) found = lanternCoarseFind(cell + down, local, axis, 1, false, true, albedo, mode);
-            if (found.a == 0.0) found = lanternCoarseFind(cell + 3 * down, local, axis, 1, false, false, albedo, mode);
+            if (found.a > 0.0 || CoarseLevelOrigin.w <= 0) break;
+        }
+        if (found.a > 0.0) {
+            if (checkTop) return vec4(0.0);
+            direct = fullFace && attempt == 0;
+            break;
         }
     }
+    if (found.a <= 0.0) return found;
+    found = lanternCoarseShade(found, level, hit, local, axis, side, direct, albedo, mode);
+    if (level != 0 && (CoarseLevelGrid.w & 1) != 0) found.rgb *= vec3(1.0, 0.35, 1.0);
+    bool turned = !crossed && side != face;
     // As lanternDiffuse does: in the top's beam the face takes the Sun at its own angle. A class of four
     // or more is a face in the beam.
     if (turned && mode == 0 && found.a >= 4.0) {
@@ -514,7 +545,7 @@ vec4 lanternCoarseLookup(ivec3 cell, vec3 local, vec3 axis, int face, bool fullF
     }
 #ifdef LANTERN_GI_TERRAIN
     // The live beam takes the place of the solved one around the camera, as in lanternDiffuse.
-    if (found.a > 0.0 && mode == 0 && any(greaterThan(lanternCoarseDirect, vec2(0.0)))) {
+    if (mode == 0 && any(greaterThan(lanternCoarseDirect, vec2(0.0)))) {
         vec3 up = vec3(0.0, 1.0, 0.0);
         found.rgb = max(vec3(0.0), found.rgb + giToLinear(albedo) * lanternLiveBeam(normal, crossed ? up : normal,
             lanternCoarseDirect.x, lanternCoarseDirect.y, CoarsePrimary.w * CoarseBeam.rgb));
@@ -558,26 +589,26 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out L
     // A same-face exchange has already blended its two tables. Only an
     // appearing face needs the second search. Bypass the current marker on
     // that pass because the previous table can contain a different face.
-    vec3 value = vec3(0.0);
-    for (int pass = 0; pass < 2; pass++) {
-        lanternCoarseLookingBack = pass != 0;
-        vec4 found = lanternCoarseLookup(cell, local, axis, face, fullFace, crossed, insetTop, albedo, normal, mode);
-        if (pass == 0) {
-            if (found.a <= 0.0) {
-                receiver = lanternCoarseMiss(cell);
-                return vec3(0.0);
-            }
-            receiver = LanternReceiver(LANTERN_SOLVED, lanternCoarseAppearance);
-            value = found.rgb;
-            if (receiver.shown >= 1.0) break;
-            lanternCoarseCutoff = lanternCoarseArrival;
-        } else if (found.a > 0.0) {
-            // Only the part neither solved endpoint covers belongs to the mesh.
-            float old = (1.0 - receiver.shown) * lanternCoarseAppearance;
-            float covered = receiver.shown + old;
-            if (covered > 0.0) value = mix(found.rgb, value, receiver.shown / covered);
-            receiver.shown = covered;
-        }
+    // Keep the passes separate so the compiler can discard look-back state
+    // from the common path and avoid carrying a whole lookup around a loop.
+    lanternCoarseLookingBack = false;
+    vec4 found = lanternCoarseLookup(cell, local, axis, face, fullFace, crossed, insetTop, albedo, normal, mode);
+    if (found.a <= 0.0) {
+        receiver = lanternCoarseMiss(cell);
+        return vec3(0.0);
+    }
+    receiver = LanternReceiver(LANTERN_SOLVED, lanternCoarseAppearance);
+    vec3 value = found.rgb;
+    if (receiver.shown >= 1.0) return value;
+    lanternCoarseLookingBack = true;
+    lanternCoarseCutoff = lanternCoarseArrival;
+    vec4 before = lanternCoarseLookup(cell, local, axis, face, fullFace, crossed, insetTop, albedo, normal, mode);
+    if (before.a > 0.0) {
+        // Only the part neither solved endpoint covers belongs to the mesh.
+        float old = (1.0 - receiver.shown) * lanternCoarseAppearance;
+        float covered = receiver.shown + old;
+        if (covered > 0.0) value = mix(before.rgb, value, receiver.shown / covered);
+        receiver.shown = covered;
     }
     return value;
 }
