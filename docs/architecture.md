@@ -126,6 +126,15 @@ dimensions use the game's atmosphere. Near translucent materials draw after the 
 
 ## Water
 
+On 26.3 Vulkan with Sodium 0.9.2's compact vertex format, constructing the
+world renderer submits the original solid, cutout and classic translucent
+pipelines to Minecraft's background workers. Improved transparency skips
+the classic translucent build. Each shader cache owns one batch. Its first
+miss for the exact Sodium descriptor finishes the pending build on the render
+thread. A failed build leaves the normal lookup in place. Cache clearing
+finishes and closes unused builds before the shader source closes.
+Sodium still binds its originals whenever lighting or water is off or loading.
+
 The 26.3 Overworld water pass uses the existing stock and Sodium translucent
 terrain geometry. It recognizes still, flowing and overlay water sprites by their
 stitched atlas bounds. The same material shader runs in both terrain renderers.

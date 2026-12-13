@@ -19,7 +19,9 @@ public final class RendererMixins implements IMixinConfigPlugin {
         if (mixinClassName.contains(".mixin.dh.")) {
             return DistantHorizonsSupport.available();
         }
-        if (mixinClassName.endsWith(".SodiumCompactTintMixin")) return SodiumCompactTint.SUPPORTED;
+        if (mixinClassName.endsWith(".SodiumCompactTintMixin") || mixinClassName.endsWith(".SodiumPipelineCacheMixin")) {
+            return SodiumCompactTint.SUPPORTED;
+        }
         if (mixinClassName.endsWith(".SodiumTerrainMixin") || mixinClassName.endsWith(".SodiumMeshTimingMixin")
             || mixinClassName.endsWith(".WaterSodiumTerrainMixin")) {
             return loader.isModLoaded("sodium");
