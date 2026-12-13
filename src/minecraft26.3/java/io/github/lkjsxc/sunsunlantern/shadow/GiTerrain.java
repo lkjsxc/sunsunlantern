@@ -739,14 +739,15 @@ public final class GiTerrain extends RenderPipeline {
         var device = RenderSystem.getDevice();
         var encoder = device.createCommandEncoder();
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(160 + CelestialUniforms.PRIMARY_BYTES + SunDetail.UNIFORM_BYTES + 2 * 16 * PRIOR_SUNS);
+            var bytes = stack.malloc(176 + CelestialUniforms.PRIMARY_BYTES + SunDetail.UNIFORM_BYTES + 2 * 16 * PRIOR_SUNS);
             // The solved light is kept for sources of strength one: the frame's own Sun gives the strength.
             Sun now = ViewCelestial.active() ? ViewCelestial.state().transport() : issuedSun;
             bytes.putFloat((float) (camera.pos.x - domain.x())).putFloat((float) (camera.pos.y - domain.y()))
                 .putFloat((float) (camera.pos.z - domain.z())).putFloat(history.shaderPhase());
             int atlasOrigin = (domain.x() & 31) | (domain.y() & 31) << 5 | (domain.z() & 31) << 10;
             bytes.putInt(SIZE).putInt(InspectionLayer.current().ordinal()).putInt(atlasOrigin).putInt(skylitCamera ? 1 : 0);
-            CelestialUniforms.primary(bytes, issuedSun, now, ViewCelestial.gain());
+            var shown = CoarseTerrain.displayedSource();
+            CelestialUniforms.primary(bytes, shown.sun(), now, ViewCelestial.gain());
             for (int g = 0; g < GiDisplayHistory.SUN_GROUPS; g++) {
                 // A release that has just begun fades from the Sun shown before the one it brings in.
                 if (history.sunTag(g) != releaseTags[g]) { releaseTags[g] = history.sunTag(g); priorSuns[g] = beforeIssuedSun; }
@@ -770,7 +771,7 @@ public final class GiTerrain extends RenderPipeline {
             var origin = LIVE_BEAM && ViewCelestial.active() ? ShadowClient.volumeOrigin() : null;
             liveBlocks = origin == null ? null : ShadowRenderer.prepareWorldBlocks(encoder);
             if (liveBlocks == null) {
-                for (int i = 0; i < 16; i++) bytes.putInt(0);
+                for (int i = 0; i < 20; i++) bytes.putInt(0);
             } else {
                 var live = ViewCelestial.state();
                 bytes.putFloat((float) (camera.pos.x - (origin.x() << 4))).putFloat((float) (camera.pos.y - (origin.y() << 4)))
@@ -778,7 +779,10 @@ public final class GiTerrain extends RenderPipeline {
                 ShadowRenderer.writeAtlasOffset(bytes, origin);
                 bytes.putInt(origin.x() << 4).putInt(origin.y() << 4).putInt(origin.z() << 4).putInt(0);
                 bytes.putFloat((float) live.primaryX()).putFloat((float) live.primaryY())
-                    .putFloat((float) live.primaryZ()).putFloat(0);
+                    .putFloat((float) live.primaryZ()).putFloat(shown.generation() == issuedCelestial ? 0 : 1);
+                var prior = beforeIssuedSun == null ? shown.sun() : beforeIssuedSun;
+                bytes.putFloat((float) prior.x()).putFloat((float) prior.y()).putFloat((float) prior.z())
+                    .putFloat(CoarseTerrain.displayedWeight());
             }
             bytes.flip();
             frame = encoder.transientMemory().uploadGpu(bytes, device.getDeviceInfo().limits().minUniformOffsetAlignment(),

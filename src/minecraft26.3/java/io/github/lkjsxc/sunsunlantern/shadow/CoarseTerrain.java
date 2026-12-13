@@ -51,7 +51,6 @@ public final class CoarseTerrain {
     private static boolean prepared, unavailable;
     private static GpuBufferSlice frame;
     private static Vec3 eye;
-    private static Sun viewSun;
     private static Source requestedSource;
     private static Quality requestedQuality;
     private static CoarseScene.Snapshot captured;
@@ -158,7 +157,7 @@ public final class CoarseTerrain {
 
     static void prepare(ClientLevel level, Vec3 camera, Sun sun, Quality quality, double clock) {
         if (sun == null || captured == null || world != level || requestedQuality != quality) { end(); return; }
-        prepared = true; frame = null; eye = camera; viewSun = sun;
+        prepared = true; frame = null; eye = camera;
         requestedSource = SOURCES.proposal() == null ? SOURCES.admitted() : SOURCES.proposal();
         displayClock = clock;
         if (unavailable) { end(); return; }
@@ -202,6 +201,14 @@ public final class CoarseTerrain {
             && generation != requestedSource.generation() && generation != tileShown.generation());
     }
 
+    /** The same direction must explain the visibility held by both fields until their shared release. */
+    static Source displayedSource() { return tileShown; }
+
+    static float displayedWeight() {
+        var release = RELEASES.get(tileShown.generation());
+        return release == null ? 1 : release.weight(displayClock);
+    }
+
     static boolean unavailable() { return unavailable; }
     public static boolean ready() { return prepared && !unavailable && TILES.ready(); }
 
@@ -219,6 +226,7 @@ public final class CoarseTerrain {
             bytes.putFloat((float) (eye.x - x)).putFloat((float) (eye.y - y)).putFloat((float) (eye.z - z)).putFloat(0);
             // A tile's table keeps its light for sources of strength one, in its own Sun's direction: the
             // frame's Sun gives the strength. The mesh fallback takes the near owner's quantized direction.
+            var viewSun = tileShown.sun();
             CelestialUniforms.primary(bytes, viewSun, ViewCelestial.active() ? ViewCelestial.state().transport() : viewSun,
                 ViewCelestial.gain());
             float night = ViewCelestial.active() ? ViewCelestial.state().terrainNightWeight() : 0;
@@ -247,7 +255,7 @@ public final class CoarseTerrain {
         end();
         TILES.reset(); LEVEL_TILES.reset(); STORE.clear();
         LEVEL_CAPTURE.clear(); levelCaptured = null; levelFailed = levelShown = false;
-        world = null; requestedQuality = null; viewSun = null; eye = null;
+        world = null; requestedQuality = null; eye = null;
         captured = null; unavailable = false; requestedSource = null; tileShown = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
         if (DISTANT) FarShadows.clear();

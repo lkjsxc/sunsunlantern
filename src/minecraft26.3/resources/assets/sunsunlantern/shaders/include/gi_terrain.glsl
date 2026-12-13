@@ -30,7 +30,8 @@ layout(std140) uniform LanternGi {
     vec4 GiLiveCamera; // the camera in the block volume the live beam is traced through; the live beam's share
     ivec4 GiLiveAtlas; // that volume's offset in its atlas
     ivec4 GiLiveOrigin; // its origin in the world
-    vec4 GiLiveSun; // the direction of this frame's Sun
+    vec4 GiLiveSun; // this frame's Sun direction, and whether a new solved Sun is still staging
+    vec4 GiPreviousSun; // solved direction before the shared release, and the new direction's weight
 };
 uniform sampler2D LanternRadiance;
 uniform sampler2D LanternRadianceValid;
@@ -92,6 +93,12 @@ float lanternProgress(float validity, inout float priorCoverage) {
 }
 #endif
 
+// During a Sun change the live trace must explain the shadow held on screen. Code 2 freezes
+// an uploaded row on its prior endpoint until the shared release switches the solved direction.
+bool lanternHeldBeam(float validity) {
+    return GiLiveSun.w > 0.0 && round(validity * 255.0) == 2.0;
+}
+
 // The thirds of a face of the near field that the Sun reaches, for the endpoint asked for; or -1 where the
 // cell holds no such face. A face without a word is lit whole or not at all, by its place in the beam.
 int lanternGiMask(ivec3 cell, int face, int size, bool old) {
@@ -102,7 +109,7 @@ int lanternGiMask(ivec3 cell, int face, int size, bool old) {
     if (validity < 1.5 / 255.0) return -1;
     ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
     // A face that is not fading holds one Sun, which is both endpoints.
-    bool before = old && validity != 1.0;
+    bool before = (old && validity != 1.0) || lanternHeldBeam(validity);
     float visibility = texelFetch(LanternRadiance, texel + ivec2(before ? 1 : 0, 0), 0).a;
     if (visibility < 1.0) return -1;
     int word = abs(int(round(texelFetch(LanternRadiance, texel + ivec2(before ? 3 : 2, 0), 0).a)));
@@ -322,13 +329,13 @@ float lanternMeshShade(vec3 normal) {
 // of it is traced here. share is the part of the solved beam the face holds, which tells a far caster's
 // shadow; masked is set where the face keeps its thirds, which the solver read at their centres.
 vec3 lanternNearLive(vec3 facing, vec3 lit, float share, bool masked, bool borrowed,
-                     vec3 world, vec3 normal, ivec3 cell) {
+                     vec3 world, vec3 normal, ivec3 cell, vec3 solved) {
     vec3 axis = abs(normal);
     vec3 center = vec3(cell) + 0.5;
     vec3 probe = borrowed ? center + 0.5 * normal
         : mix(masked ? (floor(world * 3.0) + 0.5) / 3.0 : center, world, axis);
     probe += 0.025 * normal - GiCameraInDomain.xyz;
-    return lanternLiveBeam(facing, lit, vec3(0.0), clamp(share, 0.0, 1.0), probe, GiPrimary.xyz, GiPrimary.w * GiBeam.rgb);
+    return lanternLiveBeam(facing, lit, vec3(0.0), clamp(share, 0.0, 1.0), probe, solved, GiPrimary.w * GiBeam.rgb);
 }
 
 // Whether a face of this class holds the white beam, which the live beam replaces. A beam coloured by glass
@@ -487,24 +494,35 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
 #endif
     vec3 reflectance = giToLinear(albedo);
     emitted = lanternGlow(emitted, reflectance);
-    float detailWord = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
+    // Read the class and the thirds from the same endpoint, including across a row boundary.
+    bool frozen = lanternHeldBeam(validity);
+    float beamClass = frozen ? texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a : incident.a;
+    float detailWord = texelFetch(LanternRadiance, texel + ivec2(frozen ? 3 : 2, 0), 0).a;
     vec3 detail = lanternSunDetail(detailWord, world, face, cell, size, false);
-    float detailShare = lanternDetailShare;
+    vec3 beamLive = !live || beamClass < 1.0 || beamClass >= 5.0 ? vec3(0.0) : lanternNearLive(facing, liveLit,
+        lanternInBeam(beamClass) + lanternDetailShare, detailWord != 0.0, borrowed, fragmentWorld, normal, cell, GiPrimary.xyz);
+#ifndef LANTERN_GI_SETTLED
+    // The trace of this frame's Sun is shared. Fade only the two solved explanations of its shadow.
+    if (live && GiPreviousSun.w < 1.0) {
+        float priorClass = validity == 1.0 ? incident.a : texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
+        float priorWord = validity == 1.0 ? detailWord : texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a;
+        float share = lanternInBeam(priorClass) + lanternSunDifference(priorWord, world, face, cell, size, true);
+        vec3 before = priorClass < 1.0 || priorClass >= 5.0 ? vec3(0.0) : lanternNearLive(facing, liveLit,
+            share, priorWord != 0.0, borrowed, fragmentWorld, normal, cell, GiPreviousSun.xyz);
+        beamLive = mix(before, beamLive, GiPreviousSun.w);
+    }
+#endif
     if (live) detail = vec3(0.0);
     vec3 beamNow = GiPrimary.w * GiBeam.rgb, skyNow = GiSkyLight.w * GiSkyLight.rgb;
     vec3 ratio = lanternSourceRatio(texel, incident.rgb, beamNow, skyNow);
 #ifdef LANTERN_GI_SETTLED
     vec3 surface = ratio * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
     surface = max(vec3(0.0), surface + max(detail, -surface));
-    vec3 beamLive = !live || incident.a >= 5.0 ? vec3(0.0) : lanternNearLive(facing, liveLit,
-        lanternInBeam(incident.a) + detailShare, detailWord != 0.0, borrowed, fragmentWorld, normal, cell);
     return reflectance * max(vec3(0.0), surface + float(incident.a >= solvedBeam) * turned + beamLive) + emitted;
 #else
     if (validity == 1.0) {
         vec3 surface = ratio * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
         surface = max(vec3(0.0), surface + max(detail, -surface));
-        vec3 beamLive = !live || incident.a >= 5.0 ? vec3(0.0) : lanternNearLive(facing, liveLit,
-            lanternInBeam(incident.a) + detailShare, detailWord != 0.0, borrowed, fragmentWorld, normal, cell);
         return reflectance * max(vec3(0.0), surface + float(incident.a >= solvedBeam) * turned + beamLive) + emitted;
     }
     vec4 prior = texelFetch(LanternRadiance, texel + ivec2(5, 0), 0);
@@ -552,11 +570,6 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     result = max(vec3(0.0), result);
     // Each endpoint of the blend carries the exchange only while its own receiver is in the beam.
     result += turned * (a * float(oldVisibility >= solvedBeam) + t * float(incident.a >= solvedBeam)) / max(k, 0.000001);
-    // The live beam does not fade between two solved Suns: it is this frame's.
-    if (live && incident.a < 5.0) {
-        result += lanternNearLive(facing, liveLit, lanternInBeam(incident.a) + detailShare, detailWord != 0.0,
-            borrowed, fragmentWorld, normal, cell);
-    }
-    return reflectance * max(vec3(0.0), result) + emitted;
+    return reflectance * max(vec3(0.0), result + beamLive) + emitted;
 #endif
 }

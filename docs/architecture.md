@@ -931,9 +931,17 @@ celestial proposal is pinned while the tiles within one tile of the camera
 solve for it and upload their tables beside the ones shown; ordinary near
 geometry and source edits continue with the admitted Sun. Only a proposal those
 tiles hold whole on the GPU is admitted to near publication, after the prior
-celestial release has settled. The accepted near ticket then releases the near
-field and those tiles from the same clock and phase zero; farther tiles follow
-nearest first, each with its own half-second fade. Each admitted celestial generation is distinct,
+celestial release has settled. During staging, both fields keep the displayed
+Sun direction for checking whether a nearby caster explains a solved shadow.
+A staged near row reads its previous visibility class and 3 × 3 mask for that
+check. Adjacent rows select their own endpoints independently. The live rays,
+beam strength and sky colour still follow the current frame. The accepted
+near ticket releases the new direction, near field and those tiles from the
+same clock and phase zero. During that fade the near shader tests the
+shadow with each solved direction and its matching face data. It blends
+the results with the release weight and reuses the current frame's live
+visibility for both. Farther tiles follow nearest first, each with its own
+half-second fade. Each admitted celestial generation is distinct,
 including an A-to-B-to-A reversal; geometry and held-light updates do not invent
 a new celestial generation. Desired keys can coalesce while the pinned proposal
 finishes. This preserves completed near values, but can delay warm celestial
@@ -981,7 +989,7 @@ adapter (including a future Voxy adapter) must:
   separately. Decline replacement if the stage cannot guarantee these.
 - Feed the material tint, stable world-face location and normal to
   `lanternCoarseLinear`, binding the shared coarse key/radiance tables and
-  captured-section mask. Borrow the issued quantized Sun and the frozen per-view
+  captured-section mask. Borrow the displayed quantized Sun and the frozen per-view
   exposure. Mesh block/sky light is reserved for explicitly uncaptured sections.
   `DiffuseShaderDefines` retains the near edge taper and 8-to-16-block camera
   taper. Native LOD geometry, material detail and seam fade remain provider-owned.
