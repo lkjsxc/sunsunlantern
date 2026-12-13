@@ -222,9 +222,29 @@ float lanternLiveCoverage(float visibility, float share, int reach, vec3 solved)
     if (share >= 1.0 || reach == 0) return 1.0;
     float local = 0.0;
     if (reach < 31) {
-        vec3 end = GiLiveCamera.xyz + lanternGiPosition + (2.0 * float(reach)) * solved;
+        vec3 start = GiLiveCamera.xyz + lanternGiPosition;
+        vec3 end = start + (2.0 * float(reach)) * solved;
         vec3 edge = min(end, vec3(16 * SECTION_COUNTS) - end);
         local = smoothstep(1.0, 3.0, min(edge.x, min(edge.y, edge.z)));
+        // A teleport clears entering sections before their capture. An empty
+        // slot cannot justify lifting solved shade. Check the captured flag
+        // once per section up to the old blocker, including the face's own.
+        if (local > 0.0 && inVolume(ivec3(floor(start)))) {
+            ivec3 section = ivec3(start) >> 4;
+            ivec3 last = ivec3(end) >> 4;
+            for (;;) {
+                if ((worldVoxel(section << 4, GiLiveAtlas.xyz).g & 128) == 0) {
+                    local = 0.0;
+                    break;
+                }
+                if (all(equal(section, last))) break;
+                ivec3 step = sign(last - section);
+                vec3 next = vec3((section + max(step, 0)) << 4);
+                vec3 distance = abs(next - start) / max(abs(solved), vec3(0.000001));
+                distance = mix(distance, vec3(1e9), equal(section, last));
+                section += step * ivec3(lessThanEqual(distance, vec3(min(distance.x, min(distance.y, distance.z)))));
+            }
+        }
     }
     // When the Moon takes over, a solve for the Sun says nothing about its shadow.
     float agreed = smoothstep(0.978, 0.9976, dot(solved, GiLiveSun.xyz));
