@@ -82,6 +82,11 @@ float lanternCoarseFade = 1.0;
 // Appearance travels with the winning table, including a borrowed face or a
 // merged-cell hit inside the bounds of a still pending block-detail tile.
 float lanternCoarseAppearance = 1.0;
+int lanternCoarseArrival = 0;
+// For a newly found face, repeat the receiver search against the directory
+// just before that arrival. The previous winner can be a different face or level.
+bool lanternCoarseLookingBack = false;
+int lanternCoarseCutoff = 0;
 // The solver's visibility class and blocker bound for each endpoint.
 vec2 lanternCoarseSun = vec2(0.0), lanternCoarsePriorSun = vec2(0.0);
 // What lamps gave the face lanternCoarseCompleted last found, before the face reflects it.
@@ -193,13 +198,23 @@ vec4 lanternCoarseCompleted(int level, ivec3 cell, int face, vec3 albedo, int mo
     ivec2 at = lanternCoarseEntry(level, cell);
     ivec4 entry = texelFetch(LanternCoarseKeys, at, 0);
     if (entry.y == 0) return vec4(0.0);
+    ivec4 prior;
+    if (lanternCoarseLookingBack) {
+        prior = texelFetch(LanternCoarseKeys, at + ivec2(0, 32), 0);
+        if (entry.w > 0 && entry.z >= lanternCoarseCutoff) return vec4(0.0);
+        if (prior.y != 0 && prior.z >= lanternCoarseCutoff) {
+            entry.xy = prior.xy;
+            prior.y = 0;
+        }
+    }
     vec4 solved = lanternCoarseTable(entry.y, entry.x, cell, face, albedo, mode);
     if (solved.a <= 0.0) return solved;
+    lanternCoarseArrival = entry.z;
     lanternCoarseAppearance = entry.w > 0 ? clamp(float(CoarseOrigin.w - entry.z) / float(entry.w), 0.0, 1.0) : 1.0;
     vec2 sun = lanternCoarseSun;
     // The shadow's edge fades with the light: each table's edge at the share its light has.
     int sunMask = lanternCoarseSunMask;
-    ivec4 prior = texelFetch(LanternCoarseKeys, at + ivec2(0, 32), 0);
+    if (!lanternCoarseLookingBack) prior = texelFetch(LanternCoarseKeys, at + ivec2(0, 32), 0);
     if (prior.y == 0) return solved;
     float weight = clamp(float(CoarseOrigin.w - prior.z) / float(prior.w), 0.0, 1.0);
     if (weight >= 1.0) return solved;
@@ -210,9 +225,12 @@ vec4 lanternCoarseCompleted(int level, ivec3 cell, int face, vec3 albedo, int mo
     lanternCoarsePriorMask = lanternCoarseSunMask;
     lanternCoarseSunMask = sunMask;
     if (before.a <= 0.0) {
-        // A replacement can supply a previously missing face. Existing
-        // faces instead crossfade between two solved endpoints below.
-        lanternCoarseAppearance = min(lanternCoarseAppearance, weight);
+        // Only this table lacked the face. Check the other receivers before
+        // assigning the missing share to the mesh.
+        if (weight < lanternCoarseAppearance) {
+            lanternCoarseArrival = prior.z;
+            lanternCoarseAppearance = weight;
+        }
         lanternCoarseLamps = lamps;
         return solved;
     }
@@ -340,6 +358,7 @@ vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, 
             int sunMask = lanternCoarseSunMask, priorMask = lanternCoarsePriorMask;
             float fade = lanternCoarseFade;
             float appearance = lanternCoarseAppearance;
+            int arrival = lanternCoarseArrival;
             vec2 sun = lanternCoarseSun, priorSun = lanternCoarsePriorSun;
             float currentDelta = 0.0, priorDelta = 0.0;
             if (fade >= 1.0) priorMask = sunMask;
@@ -359,6 +378,7 @@ vec4 lanternCoarseLevel(int level, ivec3 cell, vec3 local, vec3 axis, int face, 
                     * (difference * max(0.0, cosine) * CoarsePrimary.w) * CoarseBeam.rgb);
             }
             lanternCoarseAppearance = appearance;
+            lanternCoarseArrival = arrival;
 #ifdef LANTERN_GI_TERRAIN
             lanternCoarseDirect = lanternCoarseCoverage(sun, currentDelta);
             if (fade < 1.0) {
@@ -422,38 +442,9 @@ LanternReceiver lanternCoarseMiss(ivec3 cell) {
     return LanternReceiver(pending ? LANTERN_PENDING : LANTERN_MISSING, 0.0);
 }
 
-// Normal terrain and DH both sample the same world-space completed faces. Past
-// the block-detail tiles, Distant Horizons' merged cells are found in the
-// tiles of their level.
-// Position is camera relative; integer eye coordinates are added after floor.
-vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out LanternReceiver receiver) {
-    vec3 local = position + CoarseFraction.xyz;
-    vec3 axis = abs(normal);
-    int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
-        : axis.x > 0.99 ? 4 + int(normal.x > 0.0) : -1;
-#ifdef LANTERN_GI_ENTITY
-    bool fullFace = false, crossed = false;
-#else
-    bool fullFace = face >= 0 && dot(axis, abs(local - round(local))) <= 0.025;
-    bool crossed = face < 0 && axis.y < 0.05;
-#endif
-    ivec3 cell = CoarseCamera.xyz + ivec3(floor(fullFace ? local - 0.025 * normal : local));
-    // The same receivers, in the same order, as lanternDiffuse reads around the camera.
-#ifdef LANTERN_GI_ENTITY
-    bool insetTop = false;
-#else
-    bool insetTop = !fullFace && !crossed && normal.y >= 0.99;
-#endif
-    bool shaped = !fullFace && !crossed && !insetTop;
-    if (shaped && face < 0) {
-        face = axis.y >= max(axis.x, axis.z) ? int(normal.y > 0.0)
-            : axis.z >= axis.x ? 2 + int(normal.z > 0.0) : 4 + int(normal.x > 0.0);
-    }
-    if (shaped) cell = CoarseCamera.xyz + ivec3(floor(local - 0.025 * normal));
-    if (lanternCoarseEmpty(cell)) {
-        receiver = lanternCoarseMiss(cell);
-        return vec3(0.0);
-    }
+// Resolve and shade one receiver in priority order, including any borrowed face.
+vec4 lanternCoarseLookup(ivec3 cell, vec3 local, vec3 axis, int face, bool fullFace, bool crossed,
+                         bool insetTop, vec3 albedo, vec3 normal, int mode) {
     const ivec3 down = ivec3(0, -1, 0);
     // Set where the face found is a top standing in for a face of another direction.
     bool turned = false;
@@ -504,12 +495,66 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out L
             held, lanternCoarseDirect.x, lanternCoarseDirect.y, CoarsePrimary.xyz, CoarsePrimary.w * CoarseBeam.rgb));
     }
 #endif
-    if (found.a > 0.0) {
-        receiver = LanternReceiver(LANTERN_SOLVED, lanternCoarseAppearance);
-        return found.rgb;
+    return found;
+}
+
+// Normal terrain and DH both sample the same world-space completed faces. Past
+// the block-detail tiles, Distant Horizons' merged cells are found in the
+// tiles of their level.
+// Position is camera relative; integer eye coordinates are added after floor.
+vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out LanternReceiver receiver) {
+    vec3 local = position + CoarseFraction.xyz;
+    vec3 axis = abs(normal);
+    int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
+        : axis.x > 0.99 ? 4 + int(normal.x > 0.0) : -1;
+#ifdef LANTERN_GI_ENTITY
+    bool fullFace = false, crossed = false;
+#else
+    bool fullFace = face >= 0 && dot(axis, abs(local - round(local))) <= 0.025;
+    bool crossed = face < 0 && axis.y < 0.05;
+#endif
+    ivec3 cell = CoarseCamera.xyz + ivec3(floor(fullFace ? local - 0.025 * normal : local));
+    // The same receivers, in the same order, as lanternDiffuse reads around the camera.
+#ifdef LANTERN_GI_ENTITY
+    bool insetTop = false;
+#else
+    bool insetTop = !fullFace && !crossed && normal.y >= 0.99;
+#endif
+    bool shaped = !fullFace && !crossed && !insetTop;
+    if (shaped && face < 0) {
+        face = axis.y >= max(axis.x, axis.z) ? int(normal.y > 0.0)
+            : axis.z >= axis.x ? 2 + int(normal.z > 0.0) : 4 + int(normal.x > 0.0);
     }
-    receiver = lanternCoarseMiss(cell);
-    return vec3(0.0);
+    if (shaped) cell = CoarseCamera.xyz + ivec3(floor(local - 0.025 * normal));
+    if (lanternCoarseEmpty(cell)) {
+        receiver = lanternCoarseMiss(cell);
+        return vec3(0.0);
+    }
+    // A same-face exchange has already blended its two tables. Only an
+    // appearing face needs the second search. Bypass the current marker on
+    // that pass because the previous table can contain a different face.
+    vec3 value = vec3(0.0);
+    for (int pass = 0; pass < 2; pass++) {
+        lanternCoarseLookingBack = pass != 0;
+        vec4 found = lanternCoarseLookup(cell, local, axis, face, fullFace, crossed, insetTop, albedo, normal, mode);
+        if (pass == 0) {
+            if (found.a <= 0.0) {
+                receiver = lanternCoarseMiss(cell);
+                return vec3(0.0);
+            }
+            receiver = LanternReceiver(LANTERN_SOLVED, lanternCoarseAppearance);
+            value = found.rgb;
+            if (receiver.shown >= 1.0) break;
+            lanternCoarseCutoff = lanternCoarseArrival;
+        } else if (found.a > 0.0) {
+            // Only the part neither solved endpoint covers belongs to the mesh.
+            float old = (1.0 - receiver.shown) * lanternCoarseAppearance;
+            float covered = receiver.shown + old;
+            if (covered > 0.0) value = mix(found.rgb, value, receiver.shown / covered);
+            receiver.shown = covered;
+        }
+    }
+    return value;
 }
 
 // DH alone fades out over the last blocks of reach. This does not

@@ -678,11 +678,13 @@ Terrain, entities and Distant Horizons use the same receiver contract. A
 missing face can be outside capture or absent from a completed table. An
 in-bounds tile without a published table is pending. Either can use mesh
 light. A revoked near cell holds black until replacement. Solved light has
-an independent display fraction, even at zero radiance. A new table or a
-new face in a replacement table fades in from the mesh. The face that won
-the lookup owns that fraction, even when borrowed or read from merged
-cells. DH applies its reach fade separately. A fully displayed black face
-stays black.
+an independent display fraction, even at zero radiance. A new face repeats
+the receiver search over the retained directory rows. If a merged or
+borrowed face supplied the pixel, its radiance fades into the new one in
+linear light. Only uncovered shares fade from the mesh. The directory
+retains one previous row per tile, so an interrupted exchange can start
+at the last target. DH applies its reach fade separately. A fully displayed
+black face stays black.
 
 `mesh_light.glsl` evaluates sky and primary light from the mesh while
 preserving native block light. Terrain and DH share one height query per
