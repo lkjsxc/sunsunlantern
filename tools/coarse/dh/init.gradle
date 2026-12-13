@@ -1,0 +1,18 @@
+// Opt in with -I tools/coarse/dh/init.gradle archiveChecks. Normal tests run without DH.
+rootProject { project ->
+    project.pluginManager.withPlugin('java') {
+        def main = project.sourceSets.main
+        def checks = project.sourceSets.create('archiveChecks') {
+            java.srcDir 'tools/coarse/dh'
+            compileClasspath = main.output + main.compileClasspath
+            runtimeClasspath = output + main.runtimeClasspath +
+                main.compileClasspath.filter { it.name.startsWith('distanthorizons-') }
+        }
+        project.tasks.register('archiveChecks', JavaExec) {
+            mainClass = 'io.github.lkjsxc.sunsunlantern.shadow.ArchiveChecks'
+            workingDir = project.layout.buildDirectory.get().asFile
+            classpath = checks.runtimeClasspath
+            jvmArgs '-XX:ActiveProcessorCount=2', '-Xmx512m'
+        }
+    }
+}

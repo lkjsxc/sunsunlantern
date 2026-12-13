@@ -234,19 +234,22 @@ final class CoarseScene {
         links = null; changed = true;
     }
 
-    Snapshot update(ClientLevel level, ShadowVolume near, BlockPos camera, int renderDistance) {
-        if (world != level) { clear(); world = level; }
-        // Far terrain can draw receiver faces outside normal render distance. Reuse the
-        // resident margin for them as well as for rays, with no extra chunk loads.
-        boolean readArchive = archive != null && provider.enabled();
-        if (!readArchive && archive != null && archive.clear()) discardArchivedOutside(null);
-        if (!readArchive) archiveWindow = null;
+    Bounds blockBounds(BlockPos camera, int renderDistance, int minY, int maxY, boolean readArchive) {
         int archiveMargin = readArchive ? archive.rings(renderDistance) : 0;
         // The ring ends on whole tiles: read far enough that it is never narrower than asked.
         if (archiveMargin >= TILE) archiveMargin += TILE - 1;
-        int radius = Math.max(1, renderDistance) + 1 + archiveMargin, minY = level.getMinSectionY();
-        Bounds next = new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
-            2 * radius + 1, level.getMaxSectionY() - minY + 1, 2 * radius + 1, provider == null ? 1 : 0, archiveMargin);
+        int radius = Math.max(1, renderDistance) + 1 + archiveMargin;
+        int support = provider != null && provider.residentReceivers() ? 0 : 1;
+        return new Bounds((camera.getX() >> 4) - radius, minY, (camera.getZ() >> 4) - radius,
+            2 * radius + 1, maxY - minY + 1, 2 * radius + 1, support, archiveMargin);
+    }
+
+    Snapshot update(ClientLevel level, ShadowVolume near, BlockPos camera, int renderDistance) {
+        if (world != level) { clear(); world = level; }
+        boolean readArchive = archive != null && provider.enabled();
+        if (!readArchive && archive != null && archive.clear()) discardArchivedOutside(null);
+        if (!readArchive) archiveWindow = null;
+        Bounds next = blockBounds(camera, renderDistance, level.getMinSectionY(), level.getMaxSectionY(), readArchive);
         if (!next.equals(bounds)) move(next, camera.getY() >> 4);
         near.sealTransportEdits();
         // Residency is not geometry. Keep immutable coverage across unloads and
@@ -329,11 +332,12 @@ final class CoarseScene {
             // A read started before a move may finish after its column left the window.
             if (column < 0 || level == 0 && (archiveWindow == null
                 || !archiveWindow.coversColumn(distant.x(), distant.z()))) continue;
+            if (availability == Availability.ACKNOWLEDGED) { archiveRead.set(column); continue; }
+            int first = distant.firstIn(bounds), end = distant.endIn(bounds);
+            if (first >= end) continue;
             archiveRead.set(column);
-            if (availability == Availability.ACKNOWLEDGED) continue;
             var sections = distant.sections();
-            for (int sy = distant.firstSection(); sy < distant.lastSection(); sy++) {
-                if (sy < bounds.y || sy >= bounds.y + bounds.height) continue;
+            for (int sy = first; sy < end; sy++) {
                 var prior = columns[column].images[sy - bounds.y];
                 var section = availability == Availability.WITHDRAWN ? null : sections.get(sy - distant.firstSection());
                 // Fill an uncaptured resident section. Once captured, keep even an unloaded client's
@@ -360,7 +364,7 @@ final class CoarseScene {
      */
     Snapshot updateLevel(ClientLevel client, BlockPos camera, Snapshot inner) {
         if (world != client) { clear(); world = client; }
-        int reach = levelArchive == null || !provider.enabled() ? 0 : levelArchive.reach();
+        int reach = inner == null || levelArchive == null || !provider.enabled() ? 0 : levelArchive.reach();
         if (reach <= 0) {
             if (bounds != null) { clear(); world = client; }
             return null;
@@ -368,13 +372,14 @@ final class CoarseScene {
         int shift = 4 + level, scale = 1 << level;
         // Bounds.reach() gives up the three sections a tile's alignment may cost.
         int radius = Math.ceilDiv(reach, 16 << level) + TILE - 1;
-        int minY = Math.floorDiv(client.getMinSectionY(), scale), maxY = Math.ceilDiv(client.getMaxSectionY() + 1, scale);
+        int minY = Math.floorDiv(inner.sectionY(), scale);
+        int maxY = Math.ceilDiv(inner.sectionY() + inner.sectionHeight(), scale);
         // A margin past half the width: no column is the client's, and every receiver column is read.
         Bounds next = new Bounds((camera.getX() >> shift) - radius, minY, (camera.getZ() >> shift) - radius,
             2 * radius + 1, maxY - minY, 2 * radius + 1, 0, radius + 1);
         if (!next.equals(bounds)) move(next, camera.getY() >> shift);
         Hole nextHole = levelHole(level, camera.getX(), camera.getZ(), levelArchive.nearest(),
-            inner == null ? null : new int[] {inner.sectionX(), inner.sectionZ(), inner.sectionWidth(), inner.sectionDepth()});
+            new int[] {inner.sectionX(), inner.sectionZ(), inner.sectionWidth(), inner.sectionDepth()});
         if (!java.util.Objects.equals(nextHole, hole)) { hole = nextHole; changed = true; }
         levelArchive.request(client, bounds);
         long deadline = System.nanoTime() + CAPTURE_NS;

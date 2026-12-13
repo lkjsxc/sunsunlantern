@@ -9,8 +9,12 @@ final class DhTerrainProvider implements TerrainProvider {
     private final boolean archive = Boolean.parseBoolean(System.getProperty("sunsunlantern.dhArchive", "true"));
 
     @Override public boolean enabled() { return DhCoarseArchive.renderingEnabled(); }
+    @Override public boolean residentReceivers() { return true; }
     @Override public Blocks blocks() { return archive ? new DhCoarseArchive() : null; }
-    @Override public Level cells(int level) { return archive ? new DhLevelArchive(level) : null; }
+    @Override public Level cells(int level) {
+        return archive && Boolean.parseBoolean(System.getProperty("sunsunlantern.dhLevels", "true"))
+            ? new DhLevelArchive(level) : null;
+    }
 
     @Override public Heights heights(ClientLevel client) {
         var world = DhCoarseArchive.findLevel(client);
@@ -24,7 +28,7 @@ final class DhTerrainProvider implements TerrainProvider {
         }
         @Override public HeightTile read(int shift, int tileX, int tileZ) throws Exception {
             var cells = DhCoarseArchive.readTops(world, shift, tileX, tileZ);
-            return cells == null ? null : new HeightTile(cells);
+            return cells == null ? null : new HeightTile(cells, world.getMaxHeight());
         }
     }
 }

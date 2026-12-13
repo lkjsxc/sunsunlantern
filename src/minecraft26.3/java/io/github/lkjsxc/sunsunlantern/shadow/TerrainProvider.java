@@ -10,6 +10,8 @@ import net.minecraft.client.multiplayer.ClientLevel;
  */
 interface TerrainProvider {
     boolean enabled();
+    /** May far geometry receive light in the outer resident ring that otherwise serves only rays? */
+    default boolean residentReceivers() { return false; }
     /** A missing archive disables that detail without disabling far shadows. */
     Blocks blocks();
     Level cells(int level);
@@ -36,15 +38,20 @@ interface TerrainProvider {
      * A completed read in 16-cell section coordinates. The reader drops tickets from prior worlds.
      * A zero-length range acknowledges a first attempt without replacing terrain. An empty list over
      * a nonempty range withdraws archive coverage. Known air always has an image with sky evidence.
-     * An edit time is the observation in nanoTime units, or zero for an ordinary read.
+     * An edit time is the observation in nanoTime units, or zero for an ordinary read. Transfer each
+     * image at publication. No producer may mutate its 4096 cells (or packed equivalent), 256
+     * column tops or shared arrays afterwards. Only sections inside the resident interval apply.
      */
     record Chunk(long ticket, int x, int z, int firstSection, int lastSection, long editTime,
                  List<CoarseScene.Image> sections) {
         public Chunk {
             sections = List.copyOf(sections);
-            if (lastSection < firstSection || !sections.isEmpty() && sections.size() != lastSection - firstSection)
+            long length = (long) lastSection - firstSection;
+            if (length < 0 || !sections.isEmpty() && sections.size() != length)
                 throw new IllegalArgumentException("incomplete section range");
         }
+        int firstIn(CoarseScene.Bounds bounds) { return Math.max(firstSection, bounds.y()); }
+        int endIn(CoarseScene.Bounds bounds) { return (int) Math.min(lastSection, (long) bounds.y() + bounds.height()); }
     }
 
     interface Archive {
@@ -84,8 +91,13 @@ interface TerrainProvider {
         private final float[] cells;
 
         /** Transfers ownership of the completed tile from the decoder. */
-        HeightTile(float[] cells) {
-            if (cells.length != 64 * 64) throw new IllegalArgumentException("height tile size");
+        HeightTile(float[] cells, int worldHeight) {
+            // The two-byte GPU texture stores unsigned sixteenths of a block above the floor.
+            if (cells.length != 64 * 64 || worldHeight <= 0 || worldHeight > 65535 / 16)
+                throw new IllegalArgumentException("height tile dimensions");
+            for (float top : cells)
+                if (top != FarShadowField.NONE && !(top > 0 && top <= worldHeight))
+                    throw new IllegalArgumentException("invalid standing top");
             this.cells = cells;
         }
         float top(int index) { return cells[index]; }

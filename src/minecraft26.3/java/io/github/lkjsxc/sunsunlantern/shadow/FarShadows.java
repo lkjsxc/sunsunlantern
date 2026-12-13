@@ -71,7 +71,7 @@ public final class FarShadows {
     }
     /** @param reach blocks around the square's centre in which a solve may ask for the Sun */
     private record Request(TerrainProvider.Heights source, Window window, Sun sun, float floor, int reach) {}
-    private record Result(TerrainProvider.Heights source, Window window, float band, byte[] heights, Sun sun, FarSun far) {}
+    record Result(TerrainProvider.Heights source, Window window, float band, byte[] heights, Sun sun, FarSun far) {}
     /** How long a Sun may wait for its heights before it goes on without them. */
     private static final long ATTACH_NS = TimeUnit.SECONDS.toNanos(2);
 
@@ -121,6 +121,16 @@ public final class FarShadows {
         return shift;
     }
 
+    /** Sixteenths of a block above the world's floor. Zero where nothing shades. */
+    static byte[] pack(float[] shadow) {
+        byte[] packed = new byte[shadow.length * 2];
+        for (int i = 0; i < shadow.length; i++) {
+            int height = shadow[i] <= 0 ? 0 : Math.min(65535, Math.round(shadow[i] * 16));
+            packed[2 * i] = (byte) (height >> 8); packed[2 * i + 1] = (byte) height;
+        }
+        return packed;
+    }
+
     /**
      * The Sun the solver may be given for {@code raw}: with the far terrain's heights for its direction.
      * Until those are made, a step of the worker later, it is the Sun given before, so that no solve
@@ -147,13 +157,20 @@ public final class FarShadows {
         return attached != null && now - directionSince < ATTACH_NS ? attached : raw;
     }
 
+    /** Render thread. Never upload a texture completed by an earlier session. */
+    static Result takeReady() {
+        var result = READY.getAndSet(null);
+        var current = wanted;
+        return result != null && current != null && result.source == current.source ? result : null;
+    }
+
     /** Each frame the far terrain may be drawn: writes heights that have been made since. */
     static void update(ClientLevel level) {
         if (!ENABLED || failed || world != level) return;
         long now = System.nanoTime();
         if (now - fadeStart < (long) (FADE * 1e9)) return;
-        var result = READY.getAndSet(null);
-        if (result == null || wanted == null || result.source != wanted.source) return;
+        var result = takeReady();
+        if (result == null) return;
         try {
             int target = 1 - current;
             resources();
@@ -241,12 +258,7 @@ public final class FarShadows {
                 var window = tops.window;
                 float cell = 1 << window.shift;
                 FarShadowField.shadow(tops.cells, SIZE, cell, sun.x(), sun.y(), sun.z(), shadow);
-                byte[] packed = new byte[SIZE * SIZE * 2];
-                for (int i = 0; i < shadow.length; i++) {
-                    // Sixteenths of a block above the world's floor; zero where nothing shades.
-                    int height = shadow[i] <= 0 ? 0 : Math.min(65535, Math.round(shadow[i] * 16));
-                    packed[2 * i] = (byte) (height >> 8); packed[2 * i + 1] = (byte) height;
-                }
+                byte[] packed = pack(shadow);
                 double flat = Math.hypot(sun.x(), sun.z());
                 // The height a shadow loses over one cell: its edge is that soft.
                 float drop = flat < 1e-6 ? 2 : (float) (cell * sun.y() / flat);
@@ -289,7 +301,7 @@ public final class FarShadows {
         private final boolean[] read = new boolean[SECTIONS * SECTIONS];
         private ArrayList<Section> order = new ArrayList<>();
         private boolean dirty, reported;
-        private int nextBackground;
+        private int first, nextBackground;
         private long backgroundDue, published;
 
         void step() {
@@ -303,18 +315,23 @@ public final class FarShadows {
                 }
                 applied = request;
                 long start = System.nanoTime();
-                boolean waiting = false;
-                for (var section : order) {
+                if (dirty && start - published >= PARTIAL_INTERVAL) hand(request, start);
+                while (first < order.size()) {
+                    // Advance before the read so a refusal or exception cannot starve the next tile.
+                    var section = order.get(first++);
                     if (read[section.x + SECTIONS * section.z]) continue;
-                    if (System.nanoTime() - start > STEP_NS || !readSection(request, section)) { waiting = true; break; }
+                    if (!readSection(request, section)) return;
                     if (dirty && System.nanoTime() - published >= PARTIAL_INTERVAL) hand(request, System.nanoTime());
+                    if (System.nanoTime() - start > STEP_NS) return;
                 }
-                if (!waiting && start - backgroundDue >= 0 && !order.isEmpty()) {
+                first = 0;
+                if (start - backgroundDue >= 0 && !order.isEmpty()) {
                     backgroundDue = start + BACKGROUND_INTERVAL;
-                    readSection(request, order.get(nextBackground));
+                    var section = order.get(nextBackground);
                     nextBackground = (nextBackground + 1) % order.size();
+                    if (read[section.x + SECTIONS * section.z]) readSection(request, section);
                 }
-                if (dirty && (!waiting || System.nanoTime() - published >= PARTIAL_INTERVAL)) hand(request, System.nanoTime());
+                if (dirty) hand(request, System.nanoTime());
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } catch (Throwable failure) {
@@ -351,16 +368,17 @@ public final class FarShadows {
             order = new ArrayList<>();
             for (int z = 0; z < SECTIONS; z++) for (int x = 0; x < SECTIONS; x++) order.add(new Section(x, z));
             order.sort(Comparator.comparingInt(at -> Math.max(Math.abs(2 * at.x + 1 - SECTIONS), Math.abs(2 * at.z + 1 - SECTIONS))));
-            nextBackground = 0;
+            first = nextBackground = 0;
             dirty = true;
         }
 
-        /** @return false when the provider refused: asked again at the next step */
+        /** @return false when the provider refused. Retry on the next pass. */
         private boolean readSection(Request request, Section section) throws Exception {
             var window = request.window;
             var cells = request.source.read(window.shift, (window.x >> 6) + section.x,
                 (window.z >> 6) + section.z);
-            if (cells == null) return false;
+            var current = wanted;
+            if (cells == null || current == null || current.source != request.source) return false;
             read[section.x + SECTIONS * section.z] = true;
             for (int z = 0; z < 64; z++) {
                 int at = section.x * 64 + SIZE * (section.z * 64 + z);
@@ -373,6 +391,8 @@ public final class FarShadows {
         }
 
         private void hand(Request request, long now) {
+            var current = wanted;
+            if (current == null || current.source != request.source) return;
             heights = new Tops(request.source, request.window, tops.clone());
             dirty = false; published = now;
         }

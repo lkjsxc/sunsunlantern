@@ -20,7 +20,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
  * {@link CoarseScene} in cell units. One read is a stored section of 64 by 64 cells, sixteen chunks
  * of cells (see {@link DhCoarseArchive#readLevel}); every chunk of a read is reported, empty when
  * Distant Horizons holds nothing there, so a tile can wait for the cells around it. When the window
- * moves only the sections holding columns that entered it are read. Once every section has been read
+ * moves only the sections holding columns that entered it are read. Once every section has been tried
  * one is read again each second, nearest first, for terrain Distant Horizons has generated or changed
  * since; the scene keeps a section whose cells come back the same.
  */
@@ -115,7 +115,7 @@ final class DhLevelArchive implements TerrainProvider.Level {
         CoarseScene.Bounds applied;
         List<Section> order = List.of();
         final HashSet<Section> read = new HashSet<>();
-        int nextBackground;
+        int first, nextBackground;
         long backgroundDue;
         boolean reportedFailure;
         int refused;
@@ -149,7 +149,7 @@ final class DhLevelArchive implements TerrainProvider.Level {
             read.retainAll(sections);
             order = List.copyOf(sections);
             applied = next;
-            nextBackground = 0;
+            first = nextBackground = 0;
         }
 
         void step() {
@@ -158,15 +158,19 @@ final class DhLevelArchive implements TerrainProvider.Level {
                 var next = window;
                 if (next != applied) move(next);
                 long start = System.nanoTime();
-                for (var section : order) {
+                while (first < order.size()) {
+                    // Refused and failed reads keep their place for a later pass.
+                    var section = order.get(first++);
                     if (read.contains(section)) continue;
                     if (!readSection(section)) return;
                     if (System.nanoTime() - start > STEP_NS) return;
                 }
+                first = 0;
                 if (order.isEmpty() || start - backgroundDue < 0) return;
                 backgroundDue = start + BACKGROUND_INTERVAL;
-                readSection(order.get(nextBackground));
+                var section = order.get(nextBackground);
                 nextBackground = (nextBackground + 1) % order.size();
+                if (read.contains(section)) readSection(section);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } catch (Exception failure) {
@@ -178,7 +182,7 @@ final class DhLevelArchive implements TerrainProvider.Level {
             }
         }
 
-        /** @return false when Distant Horizons refused: the section is asked for again at the next step */
+        /** @return false when Distant Horizons refused. Retry on the next pass. */
         private boolean readSection(Section section) throws Exception {
             var chunks = DhCoarseArchive.readLevel(world, level, section.x, section.z, worldMin, worldMax);
             if (active != this) return false;

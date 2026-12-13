@@ -57,8 +57,6 @@ public final class CoarseTerrain {
     private static ByteBuffer staging;
     private static final CoarseTiles.Store STORE = new CoarseTiles.Store();
     private static final CoarseTiles TILES = new CoarseTiles(0, STORE, CoarseTiles.WORKERS);
-    // Distant Horizons' merged cells past block detail: level one, two blocks on a side.
-    private static final boolean LEVELS = Boolean.parseBoolean(System.getProperty("sunsunlantern.dhLevels", "true"));
     /** Debugging: faces lit from the level tiles are tinted magenta. */
     private static final boolean LEVEL_TINT = Boolean.getBoolean("sunsunlantern.dhLevelTint");
     private static final int LEVEL = 1;
@@ -87,9 +85,7 @@ public final class CoarseTerrain {
         requestedQuality = quality; displayClock = clock;
         if (!unavailable) captured = CAPTURE.update(level, volume, block,
             Minecraft.getInstance().options.getEffectiveRenderDistance());
-        if (!unavailable && LEVELS && !levelFailed && captured != null && captured.archiveReach() > 0)
-            levelCaptured = LEVEL_CAPTURE.updateLevel(level, block, captured);
-        else levelCaptured = null;
+        levelCaptured = LEVEL_CAPTURE.updateLevel(level, block, unavailable || levelFailed ? null : captured);
         // The far terrain's heights belong to the Sun: a solve's Sun ray goes on over them.
         if (TERRAIN != null && captured != null) {
             int reach = 8 * Math.max(captured.sectionWidth(), captured.sectionDepth());
@@ -191,7 +187,7 @@ public final class CoarseTerrain {
                 || TILES.started() - blockStartedAtLevelTurn >= LEVEL_TURN;
             if (!LEVEL_TILES.update(LEVEL_CAPTURE, levelCaptured, eye, tileShown, requestedSource, RELEASES::get,
                 displayClock, requestedQuality, staging, now, turn)) {
-                LEVEL_TILES.reset(); levelFailed = true; levelCaptured = null;
+                LEVEL_TILES.reset(); LEVEL_CAPTURE.clear(); levelFailed = true; levelCaptured = null;
             }
             if (LEVEL_TILES.started() != levelBefore) blockStartedAtLevelTurn = TILES.started();
             levelShown = levelCaptured != null;

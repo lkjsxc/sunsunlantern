@@ -85,8 +85,17 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
         thread.setPriority(Thread.MIN_PRIORITY);
         return thread;
     });
-    // Worker only. Sections of one material share their cells.
+    // Block and merged-cell workers share only fully constructed arrays.
     private static final HashMap<Integer, int[]> UNIFORM = new HashMap<>();
+
+    private static int[] uniform(int[] cells) {
+        synchronized (UNIFORM) {
+            var prior = UNIFORM.get(cells[0]);
+            if (prior != null) return prior;
+            if (UNIFORM.size() < 64) UNIFORM.put(cells[0], cells);
+            return cells;
+        }
+    }
 
     private final ConcurrentLinkedQueue<Chunk> ready = new ConcurrentLinkedQueue<>();
     private volatile Read active;
@@ -438,11 +447,11 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
         var source = stored(dhLevel, position);
         var chunks = new Decoded[16];
         Arrays.fill(chunks, NONE);
-        if (source == null) return chunks;
+        if (source == null) return null;
         try {
             if (source.isEmpty) return chunks;
             int minY = apiLevel.getMinHeight();
-            var lights = levelSources(dhLevel, level, sectionX, sectionZ, minY);
+            var lights = levelSources(dhLevel, level, sectionX, sectionZ, minY, apiLevel.getMaxHeight());
             for (int chunk = 0; chunk < 16; chunk++) {
                 int baseX = (chunk & 3) * 16, baseZ = (chunk >> 2) * 16;
                 var data = new DhApiTerrainDataPoint[16][16][];
@@ -471,11 +480,13 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
      * it is in the block-detail data they were merged from, which is read here: 4^level sections. A
      * light is given in cells, at the place in its cell where the block stands.
      */
-    private static List<List<Source>> levelSources(IDhLevel dhLevel, int level, int sectionX, int sectionZ, int minY)
+    private static List<List<Source>> levelSources(IDhLevel dhLevel, int level, int sectionX, int sectionZ,
+                                                   int minY, int height)
             throws InterruptedException, ExecutionException {
         var lights = new ArrayList<List<Source>>(16);
         for (int chunk = 0; chunk < 16; chunk++) lights.add(new ArrayList<>());
         int side = 1 << level;
+        var evidence = new ArchiveColumn(height);
         for (int child = 0; child < side * side; child++) {
             int blockX = (sectionX * side + child % side) * 64, blockZ = (sectionZ * side + child / side) * 64;
             var blocks = stored(dhLevel, DhSectionPos.encode((byte) 6, blockX >> 6, blockZ >> 6));
@@ -483,20 +494,35 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
             try {
                 if (blocks.isEmpty) continue;
                 var states = new BlockState[blocks.mapping.getMaxValidId() + 1];
+                var mapped = new boolean[states.length];
                 boolean any = false;
                 for (int id = 0; id < states.length; id++) {
                     var wrapper = blocks.mapping.getBlockStateWrapper(id);
-                    if (wrapper != null && !wrapper.isAir() && wrapper.getWrappedMcObject() instanceof BlockState state
-                        && state.getLightEmission() > 0) { states[id] = state; any = true; }
+                    if (wrapper == null) continue;
+                    if (wrapper.isAir()) mapped[id] = true;
+                    else if (wrapper.getWrappedMcObject() instanceof BlockState state) {
+                        mapped[id] = true;
+                        if (state.getLightEmission() > 0) { states[id] = state; any = true; }
+                    }
                 }
                 if (!any) continue;
                 for (int x = 0; x < 64; x++) for (int z = 0; z < 64; z++) {
                     var column = blocks.tryGetColumnAtRelPos(x, z);
                     if (column == null) continue;
+                    evidence.reset();
+                    boolean emits = false;
                     for (int i = 0; i < column.size(); i++) {
                         long point = column.getLong(i);
                         int id = FullDataPointUtil.getId(point);
-                        var state = id >= 0 && id < states.length ? states[id] : null;
+                        if (!evidence.add(FullDataPointUtil.getBottomY(point), FullDataPointUtil.getHeight(point),
+                            id >= 0 && id < mapped.length && mapped[id], false)) break;
+                        emits |= states[id] != null;
+                    }
+                    if (!emits || !evidence.complete()) continue;
+                    for (int i = 0; i < column.size(); i++) {
+                        long point = column.getLong(i);
+                        int id = FullDataPointUtil.getId(point);
+                        var state = states[id];
                         if (state == null) continue;
                         int bottom = minY + FullDataPointUtil.getBottomY(point), top = bottom + FullDataPointUtil.getHeight(point);
                         int cellX = (blockX + x) >> level, cellZ = (blockZ + z) >> level;
@@ -529,35 +555,35 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
         var dhLevel = world.getLevel(wrapper);
         if (dhLevel == null) return null;
         var source = stored(dhLevel, DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ));
+        if (source == null) return null;
         float[] tops = new float[64 * 64];
         Arrays.fill(tops, io.github.lkjsxc.sunsunlantern.core.FarShadowField.NONE);
-        if (source == null) return tops;
         try {
             if (source.isEmpty) return tops;
             var blocksHeight = Heightmap.Types.MOTION_BLOCKING.isOpaque();
-            // 0 not looked at, 1 stops the Sun, 2 does not.
+            // 0 not looked at, 1 stops the Sun, 2 does not, -1 missing mapping.
             byte[] stops = new byte[source.mapping.getMaxValidId() + 1];
-            int[] spans = new int[32];
+            var evidence = new ArchiveColumn(apiLevel.getMaxHeight());
             for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {
                 var column = source.tryGetColumnAtRelPos(x, z);
                 if (column == null) continue;
-                int count = 0;
-                if (spans.length < 2 * column.size()) spans = new int[2 * column.size()];
+                evidence.reset();
                 for (int i = 0; i < column.size(); i++) {
                     long point = column.getLong(i);
                     int id = FullDataPointUtil.getId(point), height = FullDataPointUtil.getHeight(point);
-                    if (height <= 0 || id < 0 || id >= stops.length) continue;
-                    if (stops[id] == 0) {
+                    boolean inRange = id >= 0 && id < stops.length;
+                    if (inRange && stops[id] == 0) {
                         var block = source.mapping.getBlockStateWrapper(id);
-                        stops[id] = block != null && !block.isAir() && block.getWrappedMcObject() instanceof BlockState state
-                            && blocksHeight.test(state) ? (byte) 1 : 2;
+                        if (block == null) stops[id] = -1;
+                        else if (block.isAir()) stops[id] = 2;
+                        else if (block.getWrappedMcObject() instanceof BlockState state)
+                            stops[id] = blocksHeight.test(state) ? (byte) 1 : 2;
+                        else stops[id] = -1;
                     }
-                    if (stops[id] != 1) continue;
-                    spans[2 * count] = FullDataPointUtil.getBottomY(point);
-                    spans[2 * count++ + 1] = FullDataPointUtil.getBottomY(point) + height;
+                    if (!evidence.add(FullDataPointUtil.getBottomY(point), height,
+                        inRange && stops[id] > 0, inRange && stops[id] == 1)) break;
                 }
-                int top = io.github.lkjsxc.sunsunlantern.core.FarShadowField.standingTop(spans, count);
-                if (top != Integer.MIN_VALUE) tops[x + 64 * z] = top;
+                tops[x + 64 * z] = evidence.standingTop();
             }
             return tops;
         } finally {
@@ -694,11 +720,7 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
             int[] own = cells[section] == null ? new int[4096] : cells[section];
             boolean uniform = true;
             for (int i = 1; uniform && i < 4096; i++) uniform = own[i] == own[0];
-            if (uniform) {
-                int[] shared = UNIFORM.get(own[0]);
-                if (shared != null) own = shared;
-                else if (UNIFORM.size() < 64) UNIFORM.put(own[0], own);
-            }
+            if (uniform) own = uniform(own);
             images.add(new CoarseScene.Image(uniform ? new ShadowVolume.TransportSection(own, tops, list)
                 : ShadowVolume.TransportSection.pack(own, tops, list), receivers[section]));
         }

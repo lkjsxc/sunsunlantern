@@ -859,10 +859,13 @@ a tile's edge.
 `TerrainProvider` supplies block and merged-cell readers to the existing
 `CoarseScene` capture. `TerrainProviders` selects the pinned Distant Horizons
 3.3.4 adapter independently of the render passes in `FarProviderDiscovery`.
-Without it the capture still reads the client's own sections. A reader that
-has no result yet leaves the column alone. A completed first attempt allows
+Without it the capture still reads the client's own sections. Each reader
+can be offered independently. The outer resident ring normally serves rays
+only. DH also requests receivers there, even with both archives disabled.
+A pending read leaves the column alone. A completed first attempt allows
 surrounding tiles to proceed even if the column remains unknown. Withdrawing
-an archive range removes its images. Captured air carries its own sky evidence.
+an archive range removes only its images inside the current vertical window.
+Captured air carries its own sky evidence.
 Once the client captures a section, the archive can replace it only with
 terrain from an edit observed after client unload.
 
@@ -876,6 +879,12 @@ The provider opens a separate height reader per world. Its identity keeps
 late work from another world out of both the solver and the GPU textures.
 Disabling the DH archive leaves the height reader available. A refused height
 read is retried and keeps any prior data. A completed tile can have no tops.
+Each DH column must have mapped, nonoverlapping spans covering the world
+height, including explicit air, before it can provide a standing height or
+minority lights. Unknown heights cast nothing and confer no sky evidence.
+Readers advance past a failed section and retry it on a later pass.
+Run `gradle --no-daemon -I tools/coarse/dh/init.gradle archiveChecks` on
+26.3 to exercise concurrent DH decoding and the shared uniform section cache.
 
 Distant Horizons terrain that shows no tile, past the tiles' reach or before a
 tile is solved, takes the open-sky model: sky light by the mesh's own sky value
