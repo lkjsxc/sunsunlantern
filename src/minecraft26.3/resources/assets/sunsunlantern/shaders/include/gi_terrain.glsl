@@ -342,10 +342,10 @@ vec3 lanternNearLive(vec3 facing, vec3 lit, float share, bool masked, bool borro
 // (5 and up) stays as solved.
 float lanternInBeam(float visibility) { return float(visibility >= 3.0 && visibility < 5.0); }
 
-vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
-    coverage = 0.0;
+vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
+    receiver = LanternReceiver(LANTERN_MISSING, 0.0);
     vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
-    normal = normalize(cross(dFdx(lanternGiPosition), dFdy(lanternGiPosition)));
+    vec3 normal = normalize(cross(dFdx(lanternGiPosition), dFdy(lanternGiPosition)));
     if (dot(normal, lanternGiPosition) > 0.0) normal = -normal;
     vec3 axis = abs(normal);
     int face = axis.y > 0.99 ? int(normal.y > 0.0) : axis.z > 0.99 ? 2 + int(normal.z > 0.0)
@@ -385,19 +385,13 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     ivec3 cells[6];
     int faces[6];
     int count;
-    // A torch or a lantern keeps the light its own mesh carries.
-#ifdef LANTERN_GI_ENTITY
-    bool emitter = false;
-#else
-    bool emitter = lanternBlockSky.x > 13.5 / 15.0;
-#endif
     if (crossed) {
         cells[0] = cell + down; cells[1] = cell + 2 * down; faces[0] = faces[1] = 1; count = 2;
     } else if (fullFace) {
         cells[0] = cell; cells[1] = cell + outward; faces[0] = faces[1] = face;
         cells[2] = cell; cells[3] = cell + down; cells[4] = cell + 2 * down;
         faces[2] = faces[3] = faces[4] = 1;
-        count = emitter ? 2 : 5;
+        count = 5;
     } else if (insetTop) {
         cells[0] = cell; cells[1] = cell + down; faces[0] = faces[1] = 1; count = 2;
     } else {
@@ -407,13 +401,15 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         cells[3] = cell + down; faces[3] = 1;
         cells[4] = cell + 2 * down; faces[4] = 1;
         cells[5] = cell + 3 * down; faces[5] = 1;
-        count = emitter ? 1 : 6;
+        count = 6;
     }
     ivec2 texel;
     vec4 incident = vec4(0.0);
     float validity;
     int found = -1;
     for (int i = 0; i < count && found < 0; i++) {
+        // Only a miss that would borrow another receiver needs the material lookup.
+        if (((fullFace && i == 2) || (shaped && i == 1)) && lanternMeshEmitter(normal)) break;
         bool first = i == 0 || crossed;
         if (!lanternGiContains(cells[i], size)) {
             if (first) return vec3(0.0);
@@ -422,14 +418,19 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
         ivec3 slot = lanternGiSlot(cells[i], size);
         int row = slot.y * size + slot.z;
         validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
-        if (validity > 0.0 && validity < 1.5 / 255.0) {
+        if (validity == 0.0) {
+            // Keep the requested cell's state unless a borrowed face succeeds.
+            if (first) receiver = LanternReceiver(LANTERN_PENDING, 0.0);
+            continue;
+        }
+        if (validity < 1.5 / 255.0) {
             if (!first) continue;
             // An edit can leave a brightly lit mesh until its light update arrives.
-            coverage = 1.0;
+            receiver = LanternReceiver(LANTERN_REVOKED, 1.0);
             return vec3(0.0);
         }
         texel = ivec2(6 * (6 * slot.x + faces[i]), row);
-        incident = validity >= 1.5 / 255.0 ? texelFetch(LanternRadiance, texel, 0) : vec4(0.0);
+        incident = texelFetch(LanternRadiance, texel, 0);
         if (incident.a >= 1.0) found = i;
     }
     if (found < 0 || fullFace && found == 2) return vec3(0.0);
@@ -478,14 +479,14 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     }
     if (GiOptions.y == 5) return vec3(incident.a - (incident.a >= 5.0 ? 5.0 : incident.a >= 3.0 ? 3.0 : 1.0));
 
-    coverage = lanternDomainCollar(world, size);
+    receiver = LanternReceiver(LANTERN_SOLVED, lanternDomainCollar(world, size));
     // The existing camera taper is unchanged. Ordinary snapped movement retires
     // departed cells only beyond its support; overlap retains its solved light.
     vec3 distanceToEye = abs(lanternGiPosition);
     float radius = max(distanceToEye.x, max(distanceToEye.y, distanceToEye.z));
-    coverage *= 1.0 - smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius);
+    receiver.shown *= 1.0 - smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius);
     // The revocation check above still owns newly closed geometry, even outside the handoff radius.
-    if (coverage == 0.0) return vec3(0.0);
+    if (receiver.shown == 0.0) return vec3(0.0);
 #ifdef LANTERN_GI_ENTITY
     // The receiver's own glow belongs to its block, not to what stands on it.
     vec3 emitted = vec3(0.0);
@@ -536,7 +537,7 @@ vec3 lanternDiffuse(vec3 albedo, out float coverage, out vec3 normal) {
     float t = lanternProgress(validity, prior.a);
     float a = (1.0 - t) * prior.a;
     float k = a + t;
-    coverage *= k;
+    receiver.shown *= k;
     float oldVisibility = texelFetch(LanternRadiance, texel + ivec2(1, 0), 0).a;
     float oldDetailWord = a > 0.0 && oldVisibility > 0.0
         ? texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a : 0.0;

@@ -637,10 +637,27 @@ integer hash table. Full voxel positions and normals prevent coarse cells from
 joining opposite sides of thin walls or roofs. Texture allocation checks use
 each format's declared device limits. A failed tile texture is reported and
 selects native renderer routing until the world or quality state is reset;
-failed resources are not retried every frame. The mesh skylight/block-light
-fallback lights a full-cube face only while no tile supplies it: outside the
-captured sections, or in a tile that has not been solved yet. Solved faces take
-no mesh light, and a solved black face stays black. Column load/unload events
+failed resources are not retried every frame.
+
+Terrain, entities and Distant Horizons use the same receiver contract. A
+missing face can be outside capture or absent from a completed table. An
+in-bounds tile without a published table is pending. Either can use mesh
+light. A revoked near cell holds black until replacement. Solved light has
+an independent display fraction, even at zero radiance. A new table or a
+new face in a replacement table fades in from the mesh. The face that won
+the lookup owns that fraction, even when borrowed or read from merged
+cells. DH applies its reach fade separately. A fully displayed black face
+stays black.
+
+`mesh_light.glsl` evaluates sky and primary light from the mesh while
+preserving native block light. Terrain and DH share one height query per
+estimate. Terrain keeps its native sunlit colour by day. Entities bind no
+heights and use only the night estimate. DH applies its tile texture to
+linear radiance before display. Terrain checks captured emission in the
+live block atlas before borrowing a receiver and uses high baked block
+light as a proxy only where that evidence is unavailable.
+
+Column load/unload events
 change residency, not captured geometry. Immutable section images survive
 within the capture overlap; a reload or recapture with the same voxels, heights
 and sources keeps the old image, and tiles compare sections by that identity.
@@ -962,8 +979,8 @@ the maximum channel of its authored vertex RGB, captured before Sodium multiplie
 scalar baked AO and directional shade. The shader interpolates that 8-bit magnitude and
 restores it to the shared local and coarse receiver tint. This preserves biome magnitude on uniform tints.
 Baked RGB quantization still limits hue at very deep AO. A completely black baked colour
-contains no recoverable hue. Both solved routes use this same pre-AO tint; only
-the explicit unknown-section fallback consumes the original baked light. DH
+contains no recoverable hue. Both solved routes use this same pre-AO tint.
+The mesh fallback consumes the original baked light. DH
 removes its provider-authored directional shade using the same pinned provider
 values before applying the shared receiver material rule.
 
@@ -988,9 +1005,9 @@ adapter (including a future Voxy adapter) must:
   or premultiplied alpha. Certify composition order, fog ownership and fade
   separately. Decline replacement if the stage cannot guarantee these.
 - Feed the material tint, stable world-face location and normal to
-  `lanternCoarseLinear`, binding the shared coarse key/radiance tables and
-  captured-section mask. Borrow the displayed quantized Sun and the frozen per-view
-  exposure. Mesh block/sky light is reserved for explicitly uncaptured sections.
+  `lanternCoarseValue`, binding the shared coarse key and radiance tables.
+  Borrow the displayed quantized Sun and the frozen per-view exposure. Use
+  `LanternReceiver` to select and fade out mesh light as faces appear.
   `DiffuseShaderDefines` retains the near edge taper and 8-to-16-block camera
   taper. Native LOD geometry, material detail and seam fade remain provider-owned.
 - Expose only the supported manual-display SDR path (RGBA8_UNORM, one color
