@@ -204,6 +204,16 @@ final class ContinuousGiReference {
             / Math.nextDown(1 - (q + 64 * Math.ulp(q))));
     }
 
+    // The 780M color export can truncate positive half inputs. Keep O4 as the independent
+    // nearest-even replay. Exact normal and subnormal inputs still have only one valid encoding.
+    static boolean primaryMatches(double observed, double input, int bits) {
+        double nearest = round(input, bits);
+        if (observed == nearest) return true;
+        if (bits != 16 || nearest <= input) return false;
+        short down = (short) (Float.floatToFloat16((float) input) - 1);
+        return observed == Float.float16ToFloat(down);
+    }
+
     private double[] read(Path dir, int index, int step, ContinuousGiProbe.Job job, double[] reference, long generation)
         throws IOException {
         String base = index + "-" + step;
@@ -218,7 +228,7 @@ final class ContinuousGiReference {
         for (int i = 0; i < result.length; i++) {
             double x = result[i] = job.bits() == 16 ? Float.float16ToFloat(buffer.getShort()) : buffer.getFloat();
             boolean alpha = i % 4 == 3;
-            if (!alpha && step != 1 && job.k() == 0 && x != round(reference[i], job.bits()))
+            if (!alpha && step != 1 && job.k() == 0 && !primaryMatches(x, reference[i], job.bits()))
                 throw new AssertionError("primary bank conversion " + i + " got " + x + " ref " + reference[i]);
             if (!Double.isFinite(x) || x < 0 || (alpha ? x != reference[i]
                 : (step == 1 || reference[i] == 0) && x != 0 || x > limit + allowance(limit)))

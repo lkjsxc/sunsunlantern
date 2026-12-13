@@ -5,6 +5,19 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 final class ContinuousGiProbeTest {
+    @Test void halfColorExportPreservesExactlyRepresentableValues() {
+        assertTrue(ContinuousGiReference.primaryMatches(0x1p-24, 0x1p-24, 16));
+        assertFalse(ContinuousGiReference.primaryMatches(0, 0x1p-24, 16));
+        assertFalse(ContinuousGiReference.primaryMatches(1 - 0x1p-11, 1, 16));
+        assertFalse(ContinuousGiReference.primaryMatches(0, 1, 32));
+        double inexact = 0.00125f;
+        for (int word = 5405; word <= 5408; word++) {
+            double observed = Float.float16ToFloat((short) word);
+            assertEquals(word == 5406 || word == 5407, ContinuousGiReference.primaryMatches(observed, inexact, 16));
+            assertFalse(ContinuousGiReference.primaryMatches(observed, inexact, 32));
+        }
+    }
+
     @Test void parityAndLimits() {
         assertEquals(ContinuousGi.P, ContinuousGi.bank(0));
         for (int k = 1; k <= 8; k++) {

@@ -5,15 +5,20 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
+import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.renderpearl.backend.opengl.GlSampler;
 import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.SurfaceGraph.FrameId;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import org.joml.Vector4f;
+import org.lwjgl.opengl.GL33C;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -26,6 +31,7 @@ final class ContinuousGi implements AutoCloseable {
     final ContinuousGiCodec.Data data;
     final long generation;
     private final int alignment;
+    private final GpuSampler integerSampler;
     private GpuBuffer readback;
     private Submission pending;
     private volatile Submission completed;
@@ -46,7 +52,13 @@ final class ContinuousGi implements AutoCloseable {
             || RenderSystem.getCompiledPipelineNullable(pipelines.transfer()) == null)
             throw new IllegalStateException("continuous GI pipeline unavailable");
         var layout = data.layout();
+        integerSampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE,
+            FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.of(0));
         try {
+            // 26.3 GlSampler maps NEAREST minification to NEAREST_MIPMAP_LINEAR. Integer textures
+            // require nearest at both levels, even for texelFetch. Never mutate the shared cache.
+            if (integerSampler instanceof GlSampler gl)
+                GL33C.glSamplerParameteri(gl.getId(), GL33C.GL_TEXTURE_MIN_FILTER, GL33C.GL_NEAREST);
             var encoder = device.createCommandEncoder();
             create(encoder, PATCHES, GpuFormat.RGBA32_SINT, layout.patchWidth(), layout.height(), data.patches());
             create(encoder, EDGES, GpuFormat.RGBA32_SINT, layout.edgeWidth(), layout.edgeHeight(), data.edges());
@@ -110,11 +122,11 @@ final class ContinuousGi implements AutoCloseable {
                     views[bank(step)], Optional.empty())) {
                     pass.setPipeline(RenderSystem.getCompiledPipeline(primary ? pipelines.primary() : pipelines.transfer()));
                     pass.setUniform("GiFrame", uniform);
-                    pass.setUniform("GiPatches", views[PATCHES], sampler);
+                    pass.setUniform("GiPatches", views[PATCHES], integerSampler);
                     if (primary) {
                         pass.setUniform("GiFrozenPrimary", views[FROZEN], sampler);
                     } else {
-                        pass.setUniform("GiEdges", views[EDGES], sampler);
+                        pass.setUniform("GiEdges", views[EDGES], integerSampler);
                         pass.setUniform("GiPrimary", views[P], sampler);
                         pass.setUniform("GiPrevious", views[bank(step - 1)], sampler);
                     }
@@ -144,6 +156,7 @@ final class ContinuousGi implements AutoCloseable {
     }
 
     @Override public void close() {
+        integerSampler.close();
         if (readback != null) readback.close();
         for (var view : views) if (view != null) view.close();
         for (var texture : textures) if (texture != null) texture.close();
