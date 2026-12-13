@@ -129,6 +129,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
      * bits first in a byte. The near field's sections are never packed: it reads and edits {@code cells} in place.
      */
     record TransportSection(int[] cells, int[] tops, List<Source> sources, byte[] index, int[] palette, int bits) {
+        TransportSection { sources = List.copyOf(sources); }
         TransportSection(int[] cells, int[] tops, List<Source> sources) { this(cells, tops, sources, null, null, 0); }
 
         /** Packed when the section holds at most 256 materials; else the cells as they are. */

@@ -34,7 +34,7 @@ public final class CoarseTerrain {
         .withUniform("LanternCoarseKeys", UniformType.COMBINED_IMAGE_SAMPLER)
         .withUniform("LanternCoarseLight", UniformType.COMBINED_IMAGE_SAMPLER).build();
     private static final CoarseScene CAPTURE = new CoarseScene();
-    private static final boolean DISTANT = io.github.lkjsxc.sunsunlantern.far.DistantHorizonsSupport.available();
+    private static final TerrainProvider TERRAIN = TerrainProviders.ACTIVE;
     private static final boolean TIMING = Boolean.getBoolean("sunsunlantern.giTiming");
     private static final int UPLOAD_ROWS = 8;
     /** Blocks over which Distant Horizons terrain gives up the tiles' light for its own before the tiles end. */
@@ -91,11 +91,11 @@ public final class CoarseTerrain {
             levelCaptured = LEVEL_CAPTURE.updateLevel(level, block, captured);
         else levelCaptured = null;
         // The far terrain's heights belong to the Sun: a solve's Sun ray goes on over them.
-        if (DISTANT && captured != null) {
+        if (TERRAIN != null && captured != null) {
             int reach = 8 * Math.max(captured.sectionWidth(), captured.sectionDepth());
             if (levelCaptured != null)
                 reach = Math.max(reach, 8 * Math.max(levelCaptured.sectionWidth(), levelCaptured.sectionDepth()) << LEVEL);
-            desired = FarShadows.attach(level, block, desired, reach);
+            desired = FarShadows.attach(TERRAIN, level, block, desired, reach);
         }
         Source before = SOURCES.admitted();
         var release = before == null ? null : RELEASES.get(before.generation());
@@ -161,7 +161,7 @@ public final class CoarseTerrain {
         requestedSource = SOURCES.proposal() == null ? SOURCES.admitted() : SOURCES.proposal();
         displayClock = clock;
         if (unavailable) { end(); return; }
-        if (DISTANT) FarShadows.update(level);
+        if (TERRAIN != null) FarShadows.update(level);
         if (staging == null) staging = MemoryUtil.memAlloc(UPLOAD_ROWS * CoarseAtlas.WIDTH * CoarseAtlas.LAYERS * 8);
         Source admitted = SOURCES.admitted();
         if (tileShown == null || RELEASES.containsKey(admitted.generation())) tileShown = admitted;
@@ -253,11 +253,11 @@ public final class CoarseTerrain {
         world = null; requestedQuality = null; eye = null;
         captured = null; unavailable = false; requestedSource = null; tileShown = null;
         admittedInput = proposalInput = null; SOURCES.clear(); RELEASES.clear(); CAPTURE.clear();
-        if (DISTANT) FarShadows.clear();
+        if (TERRAIN != null) FarShadows.clear();
     }
     static void close() {
         clear();
-        if (DISTANT) FarShadows.close();
+        if (TERRAIN != null) FarShadows.close();
         STORE.close();
         if (staging != null) { MemoryUtil.memFree(staging); staging = null; }
     }

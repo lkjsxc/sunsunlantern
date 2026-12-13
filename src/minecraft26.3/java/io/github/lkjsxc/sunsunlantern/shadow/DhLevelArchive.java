@@ -3,6 +3,7 @@ package io.github.lkjsxc.sunsunlantern.shadow;
 import com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper;
 import com.seibel.distanthorizons.core.config.Config;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
+import io.github.lkjsxc.sunsunlantern.shadow.TerrainProvider.Chunk;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -23,7 +24,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
  * one is read again each second, nearest first, for terrain Distant Horizons has generated or changed
  * since; the scene keeps a section whose cells come back the same.
  */
-final class DhLevelArchive {
+final class DhLevelArchive implements TerrainProvider.Level {
     private record Section(int x, int z) {}
     private static final long STEP_NS = TimeUnit.MILLISECONDS.toNanos(8);
     private static final long BACKGROUND_INTERVAL = TimeUnit.SECONDS.toNanos(1);
@@ -35,7 +36,7 @@ final class DhLevelArchive {
     });
 
     private final int level;
-    private final ConcurrentLinkedQueue<DhCoarseArchive.Chunk> ready = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Chunk> ready = new ConcurrentLinkedQueue<>();
     private volatile Read active;
     private Future<?> pending;
     private long ticket;
@@ -50,7 +51,7 @@ final class DhLevelArchive {
      * diagonal nearer than that distance, and one that begins inside Distant Horizons' render
      * distance is drawn whole, up to a section past it.
      */
-    static int reach(int level) {
+    @Override public int reach() {
         var quality = Config.Client.Advanced.Graphics.Quality.horizontalQuality.get();
         if (Config.Client.Advanced.Graphics.Quality.maxHorizontalResolution.get().detailLevel != 0) return 0;
         return reach(level, 16.0 * quality.distanceUnitInBlocks, quality.quadraticBase,
@@ -68,12 +69,12 @@ final class DhLevelArchive {
         return (int) Math.floor(unit * Math.pow(base, level) / Math.sqrt(2)) - (32 << level);
     }
 
-    static int nearest(int level) {
+    @Override public int nearest() {
         var quality = Config.Client.Advanced.Graphics.Quality.horizontalQuality.get();
         return nearest(level, 16.0 * quality.distanceUnitInBlocks, quality.quadraticBase);
     }
 
-    void clear() {
+    @Override public void clear() {
         if (active == null) return;
         active = null;
         ticket++;
@@ -83,7 +84,7 @@ final class DhLevelArchive {
     }
 
     /** Reads the cells of {@code bounds}, in cell sections, from here on. */
-    void request(ClientLevel client, CoarseScene.Bounds bounds) {
+    @Override public void request(ClientLevel client, CoarseScene.Bounds bounds) {
         var before = active;
         if (before != null && before.client == client && before.worldMin == bounds.y()
             && before.worldMax == bounds.y() + bounds.height()) {
@@ -98,8 +99,8 @@ final class DhLevelArchive {
         pending = WORKER.scheduleWithFixedDelay(read::step, 0, 40, TimeUnit.MILLISECONDS);
     }
 
-    DhCoarseArchive.Chunk poll() {
-        DhCoarseArchive.Chunk chunk;
+    @Override public Chunk poll() {
+        Chunk chunk;
         while ((chunk = ready.poll()) != null && chunk.ticket() != ticket) { }
         return chunk;
     }
@@ -191,7 +192,7 @@ final class DhLevelArchive {
                 // An empty read clears what the column held.
                 int first = decoded.sections().isEmpty() ? worldMin : decoded.first();
                 int last = decoded.sections().isEmpty() ? worldMax : first + decoded.sections().size();
-                ready.add(new DhCoarseArchive.Chunk(ticket, x, z, first, last, 0, decoded.sections()));
+                ready.add(new Chunk(ticket, x, z, first, last, 0, decoded.sections()));
             }
             return true;
         }

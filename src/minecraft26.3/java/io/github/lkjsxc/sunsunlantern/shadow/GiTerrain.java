@@ -113,7 +113,6 @@ public final class GiTerrain extends RenderPipeline {
     private static ByteBuffer mask;
     private static GpuBufferSlice frame;
     private static GpuBufferSlice farShadows;
-    private static final boolean DISTANT = io.github.lkjsxc.sunsunlantern.far.DistantHorizonsSupport.available();
     private static final BindGroupLayout FAR_LAYOUT = BindGroupLayout.builder()
         .withUniform("LanternDistantMaterial", UniformType.UNIFORM_BUFFER)
         .withUniform("LanternFarShadow0", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -193,23 +192,22 @@ public final class GiTerrain extends RenderPipeline {
         return layouts;
     }
 
-    /** The far terrain's Sun shadows for a chunk face whose tile has no table yet: the heights Distant
-     * Horizons terrain without a tile is shaded by. Without Distant Horizons the windows are empty and the
-     * shader reads neither texture. */
+    /** Far shadows for a chunk face whose tile has no table yet. Without a terrain provider
+     * both windows are empty and the shader reads neither texture. */
     private static void bindFarShadows(RenderPass pass) {
         if (farShadows == null) {
             var device = RenderSystem.getDevice();
             try (var stack = org.lwjgl.system.MemoryStack.stackPush()) {
-                var bytes = stack.calloc(32 + 48);
+                var bytes = stack.calloc(32 + FarShadows.UNIFORM_BYTES);
                 bytes.position(32);
-                if (DISTANT) FarShadows.uniforms(bytes);
-                bytes.position(0).limit(80);
+                if (TerrainProviders.ACTIVE != null) FarShadows.uniforms(bytes);
+                bytes.position(0);
                 farShadows = device.createCommandEncoder().transientMemory().uploadGpu(bytes,
                     device.getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM);
             }
         }
         pass.setUniform("LanternDistantMaterial", farShadows);
-        if (DISTANT) FarShadows.bind(pass);
+        if (TerrainProviders.ACTIVE != null) FarShadows.bind(pass);
         else {
             var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             pass.setUniform("LanternFarShadow0", fieldView, nearest);

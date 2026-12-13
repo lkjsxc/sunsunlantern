@@ -595,7 +595,7 @@ class CoarseSceneTest {
         assertTrue(wide.receiverColumn(-16, 4));
         assertFalse(wide.receiverColumn(-17, 4));
         assertFalse(wide.receiverColumn(16, 4));
-        var window = new DhCoarseArchive.Window(wide);
+        var window = new TerrainProvider.Window(wide);
         assertTrue(window.coversColumn(15, 35));
         assertFalse(window.coversColumn(16, 35));
         // Inside the resident square too: the server sends a circle of chunks, so a corner such as (-6, 26) beside
@@ -627,10 +627,10 @@ class CoarseSceneTest {
         var scene = scene(archived);
         var before = scene.snapshot();
         // The camera came closer and the columns are now the client's: they keep what was read until captured.
-        scene.discardArchivedOutside(new DhCoarseArchive.Window(new CoarseScene.Bounds(-5, 0, -5, 20, 4, 11, 0, 1)));
+        scene.discardArchivedOutside(new TerrainProvider.Window(new CoarseScene.Bounds(-5, 0, -5, 20, 4, 11, 0, 1)));
         assertSame(before, scene.publish());
         // A ring one column wide that no longer holds column 0.
-        scene.discardArchivedOutside(new DhCoarseArchive.Window(new CoarseScene.Bounds(1, 0, 0, 10, 4, 1, 0, 1)));
+        scene.discardArchivedOutside(new TerrainProvider.Window(new CoarseScene.Bounds(1, 0, 0, 10, 4, 1, 0, 1)));
         var away = scene.publish();
         assertEquals(VoxelTransport.UNKNOWN, away.cell(0, 0, 0));
         assertEquals(WHITE, away.cell(128, 0, 0));
