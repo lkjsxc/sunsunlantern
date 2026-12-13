@@ -1,6 +1,5 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
-import com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper;
 import com.seibel.distanthorizons.core.config.Config;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.shadow.TerrainProvider.Chunk;
@@ -25,6 +24,11 @@ import net.minecraft.client.multiplayer.ClientLevel;
  * since; the scene keeps a section whose cells come back the same.
  */
 final class DhLevelArchive implements TerrainProvider.Level {
+    @FunctionalInterface
+    interface Sections {
+        DhCoarseArchive.Decoded[] read(int x, int z, int min, int max) throws Exception;
+    }
+
     private record Section(int x, int z) {}
     private static final long STEP_NS = TimeUnit.MILLISECONDS.toNanos(8);
     private static final long BACKGROUND_INTERVAL = TimeUnit.SECONDS.toNanos(1);
@@ -78,7 +82,7 @@ final class DhLevelArchive implements TerrainProvider.Level {
         if (active == null) return;
         active = null;
         ticket++;
-        pending.cancel(false);
+        if (pending != null) pending.cancel(false);
         pending = null;
         ready.clear();
     }
@@ -93,10 +97,15 @@ final class DhLevelArchive implements TerrainProvider.Level {
         }
         var world = DhCoarseArchive.findLevel(client);
         if (world == null) { clear(); return; }
-        clear();
-        var read = new Read(ticket, client, world, bounds);
-        active = read;
+        var read = begin(client, bounds, (x, z, min, max) -> DhCoarseArchive.readLevel(world, level, x, z, min, max));
         pending = WORKER.scheduleWithFixedDelay(read::step, 0, 40, TimeUnit.MILLISECONDS);
+    }
+
+    Read begin(ClientLevel client, CoarseScene.Bounds bounds, Sections sections) {
+        clear();
+        var read = new Read(ticket, client, sections, bounds);
+        active = read;
+        return read;
     }
 
     @Override public Chunk poll() {
@@ -105,10 +114,10 @@ final class DhLevelArchive implements TerrainProvider.Level {
         return chunk;
     }
 
-    private final class Read {
+    final class Read {
         final long ticket;
         final ClientLevel client;
-        final IDhApiLevelWrapper world;
+        final Sections sections;
         final int worldMin, worldMax;
         volatile CoarseScene.Bounds window;
         // Worker only: the window the order was made for, sections still to read nearest first, and read ones.
@@ -120,8 +129,8 @@ final class DhLevelArchive implements TerrainProvider.Level {
         boolean reportedFailure;
         int refused;
 
-        Read(long ticket, ClientLevel client, IDhApiLevelWrapper world, CoarseScene.Bounds window) {
-            this.ticket = ticket; this.client = client; this.world = world; this.window = window;
+        private Read(long ticket, ClientLevel client, Sections sections, CoarseScene.Bounds window) {
+            this.ticket = ticket; this.client = client; this.sections = sections; this.window = window;
             worldMin = window.y(); worldMax = window.y() + window.height();
         }
 
@@ -184,7 +193,7 @@ final class DhLevelArchive implements TerrainProvider.Level {
 
         /** @return false when Distant Horizons refused. Retry on the next pass. */
         private boolean readSection(Section section) throws Exception {
-            var chunks = DhCoarseArchive.readLevel(world, level, section.x, section.z, worldMin, worldMax);
+            var chunks = sections.read(section.x, section.z, worldMin, worldMax);
             if (active != this) return false;
             if (chunks == null) { refused++; return false; }
             read.add(section);

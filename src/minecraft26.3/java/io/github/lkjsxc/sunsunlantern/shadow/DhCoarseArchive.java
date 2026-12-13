@@ -38,6 +38,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongFunction;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.level.block.state.BlockState;
@@ -380,7 +381,8 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
     }
 
     /**
-     * A stored section of Distant Horizons' terrain, read on the calling thread; null once its level is closed.
+     * A stored section on the calling thread. A closed level or failed read returns null.
+     * A successfully read absent section has isEmpty set.
      * Its own asynchronous read, which the public terrain calls wait on too, is queued behind the loading of
      * the terrain it draws: of its thread allowance that work takes every thread that comes free for as long
      * as any is queued. After a teleport on a software renderer with an allowance of two, every read asked
@@ -432,8 +434,8 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
     /**
      * The merged columns Distant Horizons draws at a detail level past block detail, one stored section of
      * 64 by 64 cells at a time: the public terrain calls only return blocks. The 16 chunks of cells come
-     * back row by row (index x + 4 z), each NONE when the section holds nothing; null when Distant Horizons
-     * has no level open yet.
+     * back row by row (index x + 4 z), each NONE when the section holds nothing. Null if the
+     * geometry or any of its block-detail source sections could not be read.
      *
      * @param sectionX section index in 64-cell units, @param worldMin and worldMax in sections of cells
      */
@@ -443,15 +445,21 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
         if (world == null || !(apiLevel instanceof ILevelWrapper wrapper)) return null;
         var dhLevel = world.getLevel(wrapper);
         if (dhLevel == null) return null;
+        return readLevel(position -> stored(dhLevel, position), apiLevel.getMinHeight(), apiLevel.getMaxHeight(),
+            level, sectionX, sectionZ, worldMin, worldMax);
+    }
+
+    static Decoded[] readLevel(LongFunction<FullDataSourceV2> stored, int minY, int height, int level,
+                               int sectionX, int sectionZ, int worldMin, int worldMax) {
         long position = DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ);
-        var source = stored(dhLevel, position);
+        var source = stored.apply(position);
         var chunks = new Decoded[16];
         Arrays.fill(chunks, NONE);
         if (source == null) return null;
         try {
             if (source.isEmpty) return chunks;
-            int minY = apiLevel.getMinHeight();
-            var lights = levelSources(dhLevel, level, sectionX, sectionZ, minY, apiLevel.getMaxHeight());
+            var lights = levelSources(stored, level, sectionX, sectionZ, minY, height);
+            if (lights == null) return null;
             for (int chunk = 0; chunk < 16; chunk++) {
                 int baseX = (chunk & 3) * 16, baseZ = (chunk >> 2) * 16;
                 var data = new DhApiTerrainDataPoint[16][16][];
@@ -480,17 +488,18 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
      * it is in the block-detail data they were merged from, which is read here: 4^level sections. A
      * light is given in cells, at the place in its cell where the block stands.
      */
-    private static List<List<Source>> levelSources(IDhLevel dhLevel, int level, int sectionX, int sectionZ,
-                                                   int minY, int height)
-            throws InterruptedException, ExecutionException {
+    private static List<List<Source>> levelSources(LongFunction<FullDataSourceV2> stored, int level,
+                                                   int sectionX, int sectionZ, int minY, int height) {
         var lights = new ArrayList<List<Source>>(16);
         for (int chunk = 0; chunk < 16; chunk++) lights.add(new ArrayList<>());
         int side = 1 << level;
         var evidence = new ArchiveColumn(height);
         for (int child = 0; child < side * side; child++) {
             int blockX = (sectionX * side + child % side) * 64, blockZ = (sectionZ * side + child / side) * 64;
-            var blocks = stored(dhLevel, DhSectionPos.encode((byte) 6, blockX >> 6, blockZ >> 6));
-            if (blocks == null) continue;
+            var blocks = stored.apply(DhSectionPos.encode((byte) 6, blockX >> 6, blockZ >> 6));
+            // The merged material cannot tell us that a minority light disappeared.
+            // Discard the entire attempt if even one required child refused.
+            if (blocks == null) return null;
             try {
                 if (blocks.isEmpty) continue;
                 var states = new BlockState[blocks.mapping.getMaxValidId() + 1];
@@ -554,7 +563,11 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
         if (world == null || !(apiLevel instanceof ILevelWrapper wrapper)) return null;
         var dhLevel = world.getLevel(wrapper);
         if (dhLevel == null) return null;
-        var source = stored(dhLevel, DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ));
+        int height = apiLevel.getMaxHeight();
+        return tops(stored(dhLevel, DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ)), height);
+    }
+
+    static float[] tops(FullDataSourceV2 source, int worldHeight) {
         if (source == null) return null;
         float[] tops = new float[64 * 64];
         Arrays.fill(tops, io.github.lkjsxc.sunsunlantern.core.FarShadowField.NONE);
@@ -563,7 +576,7 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
             var blocksHeight = Heightmap.Types.MOTION_BLOCKING.isOpaque();
             // 0 not looked at, 1 stops the Sun, 2 does not, -1 missing mapping.
             byte[] stops = new byte[source.mapping.getMaxValidId() + 1];
-            var evidence = new ArchiveColumn(apiLevel.getMaxHeight());
+            var evidence = new ArchiveColumn(worldHeight);
             for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {
                 var column = source.tryGetColumnAtRelPos(x, z);
                 if (column == null) continue;

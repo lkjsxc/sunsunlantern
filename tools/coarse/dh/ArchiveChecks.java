@@ -56,6 +56,8 @@ public final class ArchiveChecks {
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        StoredChecks.run();
+        Bootstrap.realStdoutPrintln("storedChecks initial-refusal unrelated torch retained empty moved malformed heights passed");
         System.setProperty("sunsunlantern.dhArchive", "false");
         var disabled = new DhTerrainProvider();
         if (disabled.blocks() != null || disabled.cells(1) != null || !disabled.residentReceivers())
