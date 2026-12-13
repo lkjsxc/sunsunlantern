@@ -1,5 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
+import static io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.LIVE;
+
 import com.seibel.distanthorizons.api.DhApi;
 import com.seibel.distanthorizons.api.enums.config.EDhApiRenderingEngine;
 import com.seibel.distanthorizons.api.enums.rendering.EDhApiRendererMode;
@@ -24,6 +26,7 @@ import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.shadow.TerrainProvider.Chunk;
 import io.github.lkjsxc.sunsunlantern.shadow.TerrainProvider.Window;
+import io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.Kind;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -333,6 +336,7 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
                 var data = readChunk(level, pos.x, pos.z, cache);
                 if (active != this) return false;
                 if (data == null) {
+                    if (LIVE != null) LIVE.mark(Kind.REFUSED, 0, pos.x, window.bounds().y(), pos.z);
                     refused++;
                     if (first && !answered && System.nanoTime() - began < READY_NS) { attempted.remove(pos); held = true; }
                     return false;
@@ -675,6 +679,7 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
         int first = lowest == Integer.MAX_VALUE ? worldMin : Math.clamp((lowest >> 4) - DEPTH, worldMin, worldMax - 1);
         int sections = worldMax - first, minY = (first * 16) << level;
         int[][] cells = new int[sections][];
+        byte[][] evidence = LIVE == null ? null : new byte[sections][];
         boolean[] receivers = new boolean[sections];
         var sources = new ArrayList<ArrayList<Source>>(sections);
         for (int sy = 0; sy < sections; sy++) sources.add(new ArrayList<>());
@@ -709,6 +714,14 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
                 }
                 int material = materials.computeIfAbsent(state, key -> ShadowVolume.archivedTransportMaterial(key, insets));
                 int emission = level == 0 ? state.getLightEmission() : 0;
+                if (LIVE != null) {
+                    byte flag = TerrainTrace.flag(state);
+                    for (int y = bottom >> level; flag != 0 && y <= (top - 1) >> level; y++) {
+                        int sy = (y >> 4) - first;
+                        if (evidence[sy] == null) evidence[sy] = new byte[4096];
+                        evidence[sy][column + (y & 15) * 256] = flag;
+                    }
+                }
                 if (material == VoxelTransport.AIR && emission == 0) continue;
                 for (int y = bottom >> level; y <= (top - 1) >> level; y++) {
                     int section = (y >> 4) - first;
@@ -737,6 +750,7 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
             var list = sources.get(section);
             if (cells[section] == null && list.isEmpty()) {
                 images.add(CoarseScene.airSection(first + section, tops));
+                if (LIVE != null) LIVE.remember(images.getLast().data(), evidence[section]);
                 continue;
             }
             list.sort(Comparator.comparingInt(source -> (source.z() & 15) * 256 + (source.x() & 15) * 16 + (source.y() & 15)));
@@ -746,6 +760,7 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
             if (uniform) own = uniform(own);
             images.add(new CoarseScene.Image(uniform ? new ShadowVolume.TransportSection(own, tops, list)
                 : ShadowVolume.TransportSection.pack(own, tops, list), receivers[section]));
+            if (LIVE != null) LIVE.remember(images.getLast().data(), evidence[section]);
         }
         return new Decoded(first, List.copyOf(images));
     }

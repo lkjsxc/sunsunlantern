@@ -1,5 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
+import static io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.LIVE;
+
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.CoarseField;
 import io.github.lkjsxc.sunsunlantern.core.CoarseLinkCache;
@@ -7,6 +9,7 @@ import io.github.lkjsxc.sunsunlantern.core.OpenAirSections;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import io.github.lkjsxc.sunsunlantern.shadow.TerrainProvider.Availability;
+import io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.Kind;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -221,6 +224,7 @@ final class CoarseScene {
     }
 
     void clear() {
+        if (LIVE != null) LIVE.mark(level == 0 ? Kind.RESET : Kind.CLEAR, level, 0, 0, 0);
         if (archive != null) archive.clear();
         if (levelArchive != null) levelArchive.clear();
         hole = null;
@@ -265,6 +269,7 @@ final class CoarseScene {
         // Mandatory metadata checks cannot starve capture progress, and block
         // copying yields every 64 voxels.
         long deadline = System.nanoTime() + CAPTURE_NS;
+        if (LIVE != null) LIVE.frame(this.level, camera.getX(), camera.getY(), camera.getZ(), deadline);
         if (readArchive) readArchive(level, deadline);
         while (System.nanoTime() < deadline) {
             if (capture != null) {
@@ -327,12 +332,19 @@ final class CoarseScene {
         while (System.nanoTime() < deadline) {
             var distant = reader.poll();
             var availability = Availability.of(distant);
-            if (availability == Availability.PENDING) break;
+            if (availability == Availability.PENDING) {
+                if (LIVE != null) LIVE.mark(Kind.PENDING, level, 0, 0, 0);
+                break;
+            }
             int column = column(distant.x(), distant.z());
             // A read started before a move may finish after its column left the window.
             if (column < 0 || level == 0 && (archiveWindow == null
                 || !archiveWindow.coversColumn(distant.x(), distant.z()))) continue;
-            if (availability == Availability.ACKNOWLEDGED) { archiveRead.set(column); continue; }
+            if (availability == Availability.ACKNOWLEDGED) {
+                if (LIVE != null) LIVE.mark(Kind.ACKNOWLEDGED, level, distant.x(), distant.firstSection(), distant.z());
+                archiveRead.set(column);
+                continue;
+            }
             int first = distant.firstIn(bounds), end = distant.endIn(bounds);
             if (first >= end) continue;
             archiveRead.set(column);
@@ -350,7 +362,7 @@ final class CoarseScene {
                     continue;
                 }
                 archiveSet++;
-                set(column, sy, section == null ? null : section.asArchived());
+                set(column, sy, section == null ? null : section.asArchived(), distant.editTime());
             }
         }
     }
@@ -383,6 +395,7 @@ final class CoarseScene {
         if (!java.util.Objects.equals(nextHole, hole)) { hole = nextHole; changed = true; }
         levelArchive.request(client, bounds);
         long deadline = System.nanoTime() + CAPTURE_NS;
+        if (LIVE != null) LIVE.frame(this.level, camera.getX(), camera.getY(), camera.getZ(), deadline);
         drain(deadline);
         if (TIMING && deadline - loggedNs > 1_000_000_000L) {
             int read = archiveRead.cardinality();
@@ -418,6 +431,10 @@ final class CoarseScene {
     // Both detail levels of a world share one budget. Freeze the cache with the capture:
     // an old worker may prepare its tile even after clear() has switched worlds.
     Snapshot publish(Snapshot inner) {
+        if (LIVE != null) {
+            if (hole == null) LIVE.mark(Kind.PUBLISH, level, 0, 0, 0);
+            else LIVE.mark(Kind.PUBLISH, level, 0, 0, 0, hole.minX, hole.minZ, hole.maxX, hole.maxZ);
+        }
         if (inner != null) links = inner.links;
         if (links == null) links = new CoarseLinkCache(LINK_BYTES);
         if (snapshot == null || changed || snapshot.links != links) {
@@ -470,6 +487,8 @@ final class CoarseScene {
     }
 
     private void refreshColumn(int column, boolean unloaded) {
+        if (LIVE != null) LIVE.mark(unloaded ? Kind.UNLOAD : Kind.LOAD, level,
+            bounds.x + column % bounds.width, bounds.y, bounds.z + column / bounds.width);
         if (capture != null && capture.column == column) capture = null;
         for (int y = bounds.y; y < bounds.y + bounds.height; y++)
             dirty.set(index(column, y), !unloaded);
@@ -500,6 +519,7 @@ final class CoarseScene {
         int column = column(pos.getX() >> 4, pos.getZ() >> 4);
         if (column < 0) return;
         int editedY = pos.getY() >> 4;
+        long observed = LIVE == null ? 0 : System.nanoTime();
         noteEdit(pos.getX() >> 4, editedY, pos.getZ() >> 4);
         if (capture != null && capture.column == column && (edit.height() || capture.sy == editedY)) {
             dirty.set(index(column, capture.sy)); capture = null; scan = 0;
@@ -522,7 +542,7 @@ final class CoarseScene {
             if (sy == editedY) {
                 int cell = previous.cell(cellIndex);
                 if (cell != edit.before() && cell != edit.after()) {
-                    set(column, sy, REVOKED_IMAGE); dirty.set(index(column, sy)); scan = 0; continue;
+                    set(column, sy, REVOKED_IMAGE, observed); dirty.set(index(column, sy)); scan = 0; continue;
                 }
                 cellChanged = cell != edit.after();
                 if (edit.source() != null || !sources.isEmpty()) {
@@ -541,8 +561,10 @@ final class CoarseScene {
                 tops[at] = top;
             }
             if (cellChanged || tops != previous.tops() || sources != previous.sources()) {
-                set(column, sy, new Image(cellChanged ? previous.withCell(cellIndex, edit.after(), tops, sources)
-                    : previous.with(tops, sources), image.receivers || receiver(edit.after())));
+                var data = cellChanged ? previous.withCell(cellIndex, edit.after(), tops, sources)
+                    : previous.with(tops, sources);
+                if (LIVE != null) LIVE.patch(previous, data, sy == editedY ? cellIndex : -1, LIVE.edited);
+                set(column, sy, new Image(data, image.receivers || receiver(edit.after())), observed);
             }
         }
     }
@@ -563,6 +585,8 @@ final class CoarseScene {
     }
 
     void move(Bounds next, int cameraY) {
+        if (LIVE != null) LIVE.mark(Kind.MOVE, level, next.x, next.y, next.z, next.width, next.height,
+            next.depth, next.support, next.archiveMargin, cameraY);
         Column[] old = columns;
         ChunkAccess[] oldChunks = chunks;
         long[] oldUnloadedAt = unloadedAt;
@@ -656,7 +680,9 @@ final class CoarseScene {
         if (columns[column].tops != null) { columns[column] = new Column(columns[column].images, null); changed = true; }
         scan = 0;
     }
-    void set(int column, int sy, Image next) {
+    void set(int column, int sy, Image next) { set(column, sy, next, 0); }
+
+    private void set(int column, int sy, Image next, long observed) {
         int y = sy - bounds.y;
         Image before = columns[column].images[y];
         if (before == next) return;
@@ -665,13 +691,18 @@ final class CoarseScene {
             var data = reuseGeometry(sy, next, before);
             if (data == before.data && next.receivers == before.receivers && before.archived == next.archived) return;
             // Sources are read afresh. A change to them alone keeps the gather identity.
-            if (sameTransportGeometry(data, before.data))
+            if (sameTransportGeometry(data, before.data)) {
+                if (LIVE != null && data != next.data) LIVE.patch(next.data, data, -1, (byte) 0);
                 next = new Image(data, next.receivers, next.archived, before.identity);
+            }
         }
         if (receiverColumn(column)) {
             if (before != null && before.receivers) receivers--;
             if (next != null && next.receivers) receivers++;
         }
+        if (LIVE != null) LIVE.write(next == null ? Kind.WITHDRAWN
+            : next == REVOKED_IMAGE ? Kind.REVOKED : Kind.CAPTURED, level,
+            bounds.x + column % bounds.width, sy, bounds.z + column / bounds.width, observed, next, null);
         var images = columns[column].images.clone(); images[y] = next;
         columns[column] = new Column(images, columns[column].tops);
         changed = true; noteChange(column, sy);
@@ -735,6 +766,7 @@ final class CoarseScene {
                 }
                 int cell = lastCell;
                 cells[x + 16 * (z + 16 * y)] = cell;
+                if (LIVE != null) LIVE.scratch[x + 16 * (z + 16 * y)] = TerrainTrace.flag(state);
                 if (cursor == 0) first = cell; else if (cell != first) uniform = false;
                 receivers |= receiver(cell);
                 int emission = state.getLightEmission();
@@ -755,6 +787,7 @@ final class CoarseScene {
             // A new uniform material (even past the cache limit) or a failed pack
             // transfers the array to the immutable section. Never write it again.
             if (transport.cells() == cells) captureScratch = null;
+            if (LIVE != null) LIVE.remember(transport, LIVE.scratch.clone());
             return new Image(transport, receivers);
         }
     }

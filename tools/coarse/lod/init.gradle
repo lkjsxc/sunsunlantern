@@ -1,0 +1,29 @@
+// Explicitly opt in with -I tools/coarse/lod/init.gradle -DlodReplay=DIR lodReplay on MC 26.3.
+rootProject { project ->
+    project.pluginManager.withPlugin('java') {
+        def main = project.sourceSets.main
+        def probe = project.sourceSets.create('lodReplay') {
+            java.srcDir 'tools/coarse/lod'
+            compileClasspath = main.output + main.compileClasspath
+            runtimeClasspath = output + main.runtimeClasspath
+        }
+        def entry = 'io.github.lkjsxc.sunsunlantern.shadow.LodReplay'
+        def agent = project.tasks.register('lodSizeAgent', Jar) {
+            from probe.output
+            destinationDirectory = project.layout.buildDirectory.dir('lodReplay')
+            archiveFileName = 'sizes.jar'
+            manifest.attributes('Premain-Class': entry)
+        }
+        project.tasks.register('lodReplay', JavaExec) {
+            dependsOn agent
+            mainClass = entry
+            classpath = probe.runtimeClasspath
+            workingDir = agent.get().destinationDirectory.get().asFile
+            jvmArgs "-javaagent:${agent.get().archiveFile.get().asFile}", '--add-opens=java.base/java.util=ALL-UNNAMED',
+                '-XX:ActiveProcessorCount=2', '-Xms1536m', '-Xmx1536m', '-XX:+UseSerialGC'
+            systemProperty 'lodReplay', System.getProperty('lodReplay', '')
+            systemProperty 'lodLive', System.getProperty('lodLive', '')
+            systemProperty 'lodOnlyLive', System.getProperty('lodOnlyLive', 'false')
+        }
+    }
+}

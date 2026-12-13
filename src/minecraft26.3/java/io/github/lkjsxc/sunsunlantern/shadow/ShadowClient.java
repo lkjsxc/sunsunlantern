@@ -1,5 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
+import static io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.LIVE;
+
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.InspectionLayer;
 import io.github.lkjsxc.sunsunlantern.far.FarTerrain;
@@ -134,6 +136,7 @@ public final class ShadowClient implements ClientModInitializer {
                     : TorchSources.from(after, pos.getX(), pos.getY(), pos.getZ(), after.getLightEmission());
                 var edit = new GiScene.Edit(oldMaterial, material, blocksHorizon.test(before), blocksHorizon.test(after),
                     previous, current);
+                if (LIVE != null) LIVE.edited = TerrainTrace.flag(after);
                 instance.volume.blockEdited(level, pos, edit);
                 GiTerrain.blockEdited(level, pos, edit);
             } else {

@@ -1,8 +1,11 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
+import static io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.LIVE;
+
 import com.seibel.distanthorizons.core.config.Config;
 import io.github.lkjsxc.sunsunlantern.LanternClient;
 import io.github.lkjsxc.sunsunlantern.shadow.TerrainProvider.Chunk;
+import io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.Kind;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -195,7 +198,11 @@ final class DhLevelArchive implements TerrainProvider.Level {
         private boolean readSection(Section section) throws Exception {
             var chunks = sections.read(section.x, section.z, worldMin, worldMax);
             if (active != this) return false;
-            if (chunks == null) { refused++; return false; }
+            if (chunks == null) {
+                if (LIVE != null) LIVE.mark(Kind.REFUSED, level, section.x * 4, worldMin, section.z * 4, 4);
+                refused++;
+                return false;
+            }
             read.add(section);
             var bounds = applied;
             for (int c = 0; c < 16; c++) {

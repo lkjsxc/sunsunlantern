@@ -1,5 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
+import static io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.LIVE;
+
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Source;
 import io.github.lkjsxc.sunsunlantern.core.BlockLightGrid.Spill;
 import io.github.lkjsxc.sunsunlantern.core.LightEnclosure;
@@ -333,6 +335,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
             }
             if (old.cells() != cells || old.tops() != tops || old.sources() != sources) {
                 var patched = new TransportSection(cells, tops, sources);
+                if (LIVE != null) LIVE.patch(old, patched, sy == editedY ? cell : -1, LIVE.edited);
                 // The shadow grid owns its source list and consumes it when capture() runs.
                 sections[slot] = new Section(section.blocks(), section.columnMasks(), section.shapes(), section.sources(), section.hasLantern(), patched);
             }
@@ -555,6 +558,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
         var columnMasks = new byte[16 * 16 * 2];
         byte[] shapes = null;
         boolean empty = section.hasOnlyAir();
+        byte[] evidence = LIVE != null && trackTransport && !empty ? new byte[4096] : null;
         int[] cells = !trackTransport ? null : empty ? OPEN_AIR.cells() : new int[4096];
         int[] tops = cells == null ? null : new int[256];
         boolean hasLights = (trackLights || cells != null) && !empty
@@ -590,6 +594,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
                         cursor.set((x << 4) + ox, (y << 4) + oy, (z << 4) + oz);
                         int material = transportMaterial(type, state, level, cursor);
                         cells[ox + 16 * (oz + 16 * oy)] = material;
+                        if (LIVE != null) evidence[ox + 16 * (oz + 16 * oy)] = TerrainTrace.flag(state);
                         int number = solid || type == LEAVES || material == VoxelTransport.AIR ? -1 : liveShape(state, material);
                         if (number >= 0) {
                             if (shapes == null) shapes = new byte[4096 * 2];
@@ -620,6 +625,7 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
             transport = new TransportSection(cells, tops, immutableSources);
             var previous = sections[slot(x, y, z)];
             if (previous != null) transport = transport.reuseGeometry(previous.transport());
+            if (LIVE != null) LIVE.remember(transport, evidence);
         }
         return new Section(bytes, columnMasks, shapes, immutableSources,
             sources.stream().anyMatch(source -> source.spill() == Spill.VERTICAL), transport);

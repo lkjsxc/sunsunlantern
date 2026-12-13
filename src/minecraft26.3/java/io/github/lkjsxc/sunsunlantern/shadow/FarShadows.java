@@ -1,5 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.shadow;
 
+import static io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.LIVE;
+
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.commands.RenderPass;
@@ -11,6 +13,7 @@ import io.github.lkjsxc.sunsunlantern.TextureUpload;
 import io.github.lkjsxc.sunsunlantern.core.FarShadowField;
 import io.github.lkjsxc.sunsunlantern.core.FarSun;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import io.github.lkjsxc.sunsunlantern.shadow.TerrainTrace.Kind;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -320,7 +323,7 @@ public final class FarShadows {
                     // Advance before the read so a refusal or exception cannot starve the next tile.
                     var section = order.get(first++);
                     if (read[section.x + SECTIONS * section.z]) continue;
-                    if (!readSection(request, section)) return;
+                    if (!readSection(request, section, start + STEP_NS)) return;
                     if (dirty && System.nanoTime() - published >= PARTIAL_INTERVAL) hand(request, System.nanoTime());
                     if (System.nanoTime() - start > STEP_NS) return;
                 }
@@ -329,7 +332,7 @@ public final class FarShadows {
                     backgroundDue = start + BACKGROUND_INTERVAL;
                     var section = order.get(nextBackground);
                     nextBackground = (nextBackground + 1) % order.size();
-                    if (read[section.x + SECTIONS * section.z]) readSection(request, section);
+                    if (read[section.x + SECTIONS * section.z]) readSection(request, section, start + STEP_NS);
                 }
                 if (dirty) hand(request, System.nanoTime());
             } catch (InterruptedException interrupted) {
@@ -346,6 +349,11 @@ public final class FarShadows {
         /** Keeps the cells both squares hold and has the sections that entered read. */
         private void move(Request request) {
             var next = request.window;
+            if (LIVE != null) synchronized (LIVE) {
+                var active = wanted;
+                if (active != null && active.source == request.source) LIVE.mark(Kind.HEIGHT_WINDOW, next.shift,
+                    next.x >> 6, (int) request.floor, next.z >> 6, SECTIONS);
+            }
             var before = applied == null || applied.source != request.source ? null : applied.window;
             float[] kept = before != null && before.shift == next.shift ? tops.clone() : null;
             boolean[] keptRead = kept != null ? read.clone() : null;
@@ -373,11 +381,16 @@ public final class FarShadows {
         }
 
         /** @return false when the provider refused. Retry on the next pass. */
-        private boolean readSection(Request request, Section section) throws Exception {
+        private boolean readSection(Request request, Section section, long deadline) throws Exception {
             var window = request.window;
             var cells = request.source.read(window.shift, (window.x >> 6) + section.x,
                 (window.z >> 6) + section.z);
             var current = wanted;
+            if (LIVE != null) synchronized (LIVE) {
+                var active = wanted;
+                if (active != null && active.source == request.source) LIVE.height(window.shift,
+                    (window.x >> 6) + section.x, (int) request.floor, (window.z >> 6) + section.z, cells, deadline);
+            }
             if (cells == null || current == null || current.source != request.source) return false;
             read[section.x + SECTIONS * section.z] = true;
             for (int z = 0; z < 64; z++) {
