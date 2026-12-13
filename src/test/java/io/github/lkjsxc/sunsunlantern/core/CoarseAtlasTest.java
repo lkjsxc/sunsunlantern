@@ -13,6 +13,21 @@ class CoarseAtlasTest {
             new float[]{.125f, .25f, .5f}, new float[]{.0625f, .03125f, 0}, .25f, primary > 0, 0, false);
     }
 
+    @Test void sourceDirectionIsResidentEvenOnAZeroMaskAndOnGroupedTables() {
+        var east = new VoxelTransport.Sun(.8, .6, 0, 1);
+        var west = new VoxelTransport.Sun(-.8, .6, 0, 1);
+        var faces = List.of(new CoarseAtlas.Face(0, 0, 0, 1, new float[3], new float[3],
+            new float[3], 0, false, 0, false));
+        var old = new CoarseAtlas(faces, east);
+        var current = CoarseAtlas.grouped(faces, 1, west);
+        int oldSlot = old.slot(0, 0, 0, 1), nextSlot = current.slot(0, 0, 0, 1, true);
+        assertEquals(0, old.sunDetail(oldSlot));
+        assertEquals(.5f, old.component(oldSlot, 1, 3));
+        assertEquals(0, old.component(oldSlot, 2, 3));
+        assertEquals(-.5f, current.component(nextSlot, 1, 3));
+        assertEquals(0, current.component(nextSlot, 2, 3));
+    }
+
     @Test void aFaceKeepsItsSunMaskBesideItsNormalAndGlow() {
         var plain = face(1, 2, 3, 1, 1);
         var edge = new CoarseAtlas.Face(2, 2, 3, 5, plain.primary(), plain.first(), plain.higher(), .25f, true, 14,

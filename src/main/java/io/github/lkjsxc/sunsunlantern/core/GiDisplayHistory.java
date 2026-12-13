@@ -10,7 +10,7 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
 
 /** Render-thread endpoints for a linear transition of accepted incident light in world-wrapped slots. */
 public final class GiDisplayHistory {
-    public static final int LAYERS = DiffuseField.LAYERS + 1;
+    public static final int LAYERS = DiffuseField.LAYERS + 2;
     private static final int FACES = 6, WORDS = DiffuseField.LAYERS * 4, STEPS = 252;
     private final short[] target, previous, previousVisibility, targetDetail, previousDetail;
     // Bound on the local shadow caster distance, attached to each binary mask.
@@ -29,6 +29,8 @@ public final class GiDisplayHistory {
     // The Sun whose strength each slot's target light is stored at, and the Sun of the ticket being packed.
     private final Sun[] storedSuns;
     private Sun issued;
+    private int issuedDirection;
+    private final int[] targetDirection, previousDirection;
     private GiPublication.Ticket warm;
     // A long release is at least one ordinary fade after the preceding release and lasts
     // at most a key interval of six seconds. Four releases therefore cover every possible overlap.
@@ -95,6 +97,8 @@ public final class GiDisplayHistory {
         progress = new byte[slots];
         previousSources = new GiPublication.Source[slots];
         storedSuns = new Sun[slots];
+        targetDirection = new int[slots];
+        previousDirection = new int[slots * FACES];
         previous = new short[slots * FACES * 4];
         target = new short[previous.length];
         previousVisibility = new short[slots * FACES];
@@ -304,7 +308,10 @@ public final class GiDisplayHistory {
      * face showed before is taken to the new strength as it is retargeted: the fade then moves shadows
      * only, and the brightness follows the frame's own Sun as everywhere else.
      */
-    public void issue(Sun sun) { issued = sun; }
+    public void issue(Sun sun) {
+        issued = sun;
+        issuedDirection = GiSunDirection.encode(sun);
+    }
 
     private static boolean sameStrength(Sun a, Sun b) {
         return a.power() == b.power() && a.red() == b.red() && a.green() == b.green() && a.blue() == b.blue()
@@ -438,7 +445,7 @@ public final class GiDisplayHistory {
             int state = publication.validity(slot);
             boolean fromBlack = publication.reopeningPass(band.sweep());
             boolean synchronize = warm != null && !fromBlack && !publication.hasEarlyLight(slot);
-            if (state != 255 || changed(data, input, base)) {
+            if (state != 255 || changed(slot, data, input, base)) {
                 boolean useSun = synchronize && sunTicket && state == 255
                     && (!fading.get(slot) || solar.get(slot) && !ordinary.get(slot) && !held.get(slot));
                 retarget(slot, data, input, base, state, publication.sourceAt(slot), fromBlack, useSun);
@@ -450,6 +457,7 @@ public final class GiDisplayHistory {
             } else {
                 confirm(slot, synchronize);
                 storedSuns[slot] = issued;
+                targetDirection[slot] = issuedDirection;
             }
             boolean hasDetail = false;
             for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
@@ -472,6 +480,9 @@ public final class GiDisplayHistory {
                     layers[7] = previousDetail[faceIndex];
                 } else detailTexels.remove(faceIndex);
                 out.put(previous, base, 4);
+                int prior = previousDirection[faceIndex];
+                out.put((short) issuedDirection).put((short) (issuedDirection >>> 16));
+                out.put((short) prior).put((short) (prior >>> 16));
                 // A sun-only pair has identical receivers and complete prior coverage.
                 // Encode its release in that coverage word; all five target layers stay intact.
                 if (solar.get(slot) && previous[base + 3] == Float.floatToFloat16(1)) {
@@ -482,9 +493,10 @@ public final class GiDisplayHistory {
         }
     }
 
-    private boolean changed(short[] data, int input, int base) {
+    private boolean changed(int slot, short[] data, int input, int base) {
         for (int f = 0; f < FACES; f++, input += WORDS, base += 4) {
             for (int c = 0; c < 4; c++) if (target[base + c] != data[input + c]) return true;
+            if (targetReach[base / 4] != 0 && targetDirection[slot] != issuedDirection) return true;
             if (targetDetail[base / 4] != data[input + 11] || targetReach[base / 4] != reach(data[input + 19])) return true;
         }
         return false;
@@ -510,6 +522,8 @@ public final class GiDisplayHistory {
         Sun old = useSun || issued == null || storedSuns[slot] == null || sameStrength(storedSuns[slot], issued)
             ? null : storedSuns[slot];
         storedSuns[slot] = issued;
+        int oldDirection = targetDirection[slot];
+        targetDirection[slot] = issuedDirection;
         for (int face = 0; face < FACES; face++, input += WORDS, base += 4) {
             boolean known = state == 255 && target[base + 3] != 0;
             // A revoked cell's previous display is certified black. A hole used coarse geometry.
@@ -526,27 +540,25 @@ public final class GiDisplayHistory {
                 if (data[input+3] != 0 && previous[base+c] != data[input+c]) transition = true;
                 target[base+c] = data[input+c];
             }
-            // A certified black endpoint still owns coverage but has no radiance class to
-            // interpolate. A later retarget must attribute the first positive contribution
-            // to its actual face, even if less than half the relighting fade has elapsed.
-            if (!known || fromBlack) previousVisibility[base/4] = 0;
-            else if (!wasFading || w >= 0.5f || (w > 0 && previousVisibility[base/4] == 0)) {
-                previousVisibility[base/4] = target[base+3];
-            }
-            // A binary spatial endpoint cannot encode an unfinished per-subcell blend.
-            // Keep the nearer mask, independently of the blended center RGB.
+            // Keep the class, mask, blocker distance and source direction of one
+            // endpoint. On a fade from black the first positive contribution owns
+            // the only real mask, even before the halfway point.
             int index = base / 4;
             if (!known || fromBlack) {
-                previousDetail[index] = 0;
+                previousVisibility[index] = previousDetail[index] = 0;
                 previousReach[index] = 0;
-            } else if (!wasFading || w >= 0.5f) {
+                previousDirection[index] = 0;
+            } else if (!wasFading || w >= 0.5f || (w > 0 && previousVisibility[index] == 0)) {
+                previousVisibility[index] = target[base + 3];
                 previousDetail[index] = targetDetail[index];
                 previousReach[index] = targetReach[index];
+                previousDirection[index] = oldDirection;
             }
             targetDetail[index] = data[input + 3] == 0 ? 0 : data[input + 11];
             targetReach[index] = data[input + 3] == 0 ? 0 : reach(data[input + 19]);
             if (data[input + 3] != 0 && (previousDetail[index] != targetDetail[index]
-                || previousReach[index] != targetReach[index])) transition = true;
+                || previousReach[index] != targetReach[index]
+                || targetReach[index] != 0 && previousDirection[index] != issuedDirection)) transition = true;
             previous[base+3] = Float.floatToFloat16(coverage);
             // A matching black receiver still contributes geometric support to its neighbors.
             if (data[input+3] != 0 && (coverage < 1 || previousVisibility[base/4] != data[input+3])) transition = true;

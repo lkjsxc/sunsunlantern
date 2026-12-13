@@ -85,14 +85,14 @@ final class GiSparseTransfersTest {
         while (!tx.complete()) {
             a.writes.clear();
             var sent = tx.drain(a.pub, 0, a::upload, completed::add);
-            if (draws++ == 0) assertEquals(213, sent.cells());
+            if (draws++ == 0) assertEquals(GiSparseTransfers.MAX_CELLS, sent.cells());
             assertEquals(a.writes.size(), sent.writes());
             assertTrue(sent.cells() * GiSparseTransfers.BYTES_PER_CELL <= 60 * 1024);
             assertTrue(sent.writes() <= 16);
             cells += sent.cells();
         }
         assertEquals(384, cells);
-        assertEquals(2, draws);
+        assertEquals(Math.ceilDiv(cells, GiSparseTransfers.MAX_CELLS), draws);
         assertEquals(rows, completed);
     }
 

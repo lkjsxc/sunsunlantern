@@ -236,7 +236,7 @@ float lanternLiveSeen = -1.0;
 
 // The near field has no white beam in its RGB. The tiles still hold their solved share.
 // Blend the endpoint coverages before tracing, so a frozen face keeps its prior shadow.
-vec3 lanternLiveBeam(vec3 facing, vec3 lit, vec3 held, float share, float coverage, vec3 solved, vec3 beam) {
+vec3 lanternLiveBeam(vec3 facing, vec3 lit, float held, float coverage, vec3 beam) {
     if (GiLiveCamera.w <= 0.0 || max(beam.r, max(beam.g, beam.b)) <= 0.0) return vec3(0.0);
     float weight = GiLiveCamera.w * (1.0 - smoothstep(38.0, LIVE_RANGE, length(lanternGiPosition)));
     if (weight <= 0.0) return vec3(0.0);
@@ -246,7 +246,6 @@ vec3 lanternLiveBeam(vec3 facing, vec3 lit, vec3 held, float share, float covera
     weight *= smoothstep(1.0, 9.0, min(edges.x, min(edges.y, edges.z)));
     if (weight <= 0.0) return vec3(0.0);
     float cosLive = max(0.0, dot(lit, GiLiveSun.xyz));
-    float cosHeld = max(0.0, dot(held, solved));
     float seen = 0.0;
     if (cosLive > 0.0 && coverage > 0.0) {
         if (lanternLiveSeen < 0.0) {
@@ -256,6 +255,6 @@ vec3 lanternLiveBeam(vec3 facing, vec3 lit, vec3 held, float share, float covera
         }
         seen = lanternLiveSeen * coverage;
     }
-    return weight * beam * (seen * cosLive - share * cosHeld);
+    return weight * beam * (seen * cosLive - held);
 }
 #endif

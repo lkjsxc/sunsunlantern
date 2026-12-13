@@ -448,8 +448,8 @@ follow the current frame. This prevents valid faces timing out into coarse recta
 on slow solves. A subsequent incompatible change retires that whole family together.
 The render thread scans the atlas for expired sources only when a supersession reaches its deadline.
 
-The toroidal atlas grows from 7.5 to 9 MiB. Each displayed cell takes 288 bytes.
-A draw can submit 213 radiance cells (61,344 bytes) in at most 16 texture writes
+The toroidal atlas takes 10.5 MiB. Each displayed cell takes 336 bytes.
+A draw can submit 182 radiance cells (61,152 bytes) in at most 16 texture writes
 plus one 32 KiB validity mask. The renderer trims empty row ends and skips the
 largest interior gap of at least four cells. Toroidal wrap and primary admission
 can split those spans further. A partial row resumes on a later draw only while
@@ -535,8 +535,7 @@ They do not attach the shorter 12/18-block donor dependency recorder. Neither
 mask bits nor their Sun index affect primary RGB, visibility class, donor links,
 first bounce, or higher bounce. The first-bounce texel's unused alpha holds nine
 bits and a two-bit Sun index; only mixed masks are stored, and zero means no detail.
-All words are integers below 2048, exactly representable in RGBA16F. The atlas
-keeps its six texels per face and its existing dimensions.
+All mask words are integers below 2048, exactly representable in RGBA16F.
 
 ### Live direct visibility
 
@@ -558,10 +557,14 @@ solved direction to find the old caster.
 
 For the near field, bits 1–5 and 6–10 of the emitted-light alpha hold target
 and previous reach, respectively. Bit 0 keeps its inset meaning. A retarget
-retains the reach of the binary mask it freezes. Coarse faces use bits 15–19
-of their key flags, separate from normal, glow, mask, group and mixed flags.
-These bounds require no new lookup or texture storage. The near display history
-adds two bytes per face. Only the white beam is omitted from live near RGB.
+retains the mask, class, reach and direction of the same endpoint. A seventh
+RGBA16F texel per face holds both directions, two stereographic coordinates
+each. These survive issue without publication, a zero mask, mask key reuse
+and an interrupted release. The CPU retains one packed direction per target
+slot and one per previous face. Coarse faces use bits 15–19 of their key
+flags and keep each table's direction in the beam and sky alpha channels.
+Compute the held beam and replacement coverage for each source before mixing.
+Only the white beam is omitted from live near RGB.
 The coarse route subtracts the white share it actually holds. Both blend the
 right to replace shade between display endpoints, leaving glass transmission
 with its original solve and masking revoked light. A zero source denominator
@@ -985,10 +988,10 @@ celestial proposal is pinned while the tiles within one tile of the camera
 solve for it and upload their tables beside the ones shown; ordinary near
 geometry and source edits continue with the admitted Sun. Only a proposal those
 tiles hold whole on the GPU is admitted to near publication, after the prior
-celestial release has settled. During staging, both fields keep the displayed
-Sun direction for checking whether a nearby caster explains a solved shadow.
-A staged near row reads its previous visibility class and 3 × 3 mask for that
-check. Adjacent rows select their own endpoints independently. The live rays,
+celestial release has settled. During staging, each face keeps the source
+direction of each displayed endpoint for checking whether a nearby caster
+explains its shadow. A staged near row reads its previous visibility class,
+direction, reach and 3 × 3 mask for that check. Adjacent rows select their own endpoints independently. The live rays,
 beam strength and sky colour still follow the current frame. The accepted
 near ticket releases the new direction, near field and those tiles from the
 same clock and phase zero. During that fade the near shader tests the

@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 final class GiTracePlaneTest {
     // These scripts step time for an ordinary fade of 1/0.54 s; the released fade is shorter.
     private static final double SCRIPT_FADE = 1 / .54;
-    private static final int SIZE = 4, WORDS = (DiffuseField.LAYERS + 1) * 4;
+    private static final int SIZE = 4, WORDS = GiDisplayHistory.LAYERS * 4;
     private static final float PHASE = 0.375f;
     private final GiTracePlane plane = new GiTracePlane(SIZE, -1);
     private final byte[] mask = new byte[SIZE * SIZE];

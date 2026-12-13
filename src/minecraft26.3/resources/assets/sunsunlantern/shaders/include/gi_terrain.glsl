@@ -10,6 +10,7 @@ layout(location = 7) in vec3 lanternMaterialTint;
 layout(location = 8) in float lanternAuthoredPeak;
 #endif
 
+const int LANTERN_FACE_LAYERS = 7; // GiDisplayHistory.LAYERS
 struct LanternDetailSun { vec4 direction; vec4 beam; vec4 region; };
 
 layout(std140) uniform LanternGi {
@@ -31,7 +32,6 @@ layout(std140) uniform LanternGi {
     ivec4 GiLiveAtlas; // that volume's offset in its atlas
     ivec4 GiLiveOrigin; // its origin in the world
     vec4 GiLiveSun; // this frame's Sun direction, and whether a new solved Sun is still staging
-    vec4 GiPreviousSun; // solved direction before the shared release, and the new direction's weight
 };
 uniform sampler2D LanternRadiance;
 uniform sampler2D LanternRadianceValid;
@@ -114,7 +114,7 @@ int lanternGiMask(ivec3 cell, int face, int size, bool old) {
     int row = slot.y * size + slot.z;
     float validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
     if (validity < 1.5 / 255.0) return -1;
-    ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
+    ivec2 texel = ivec2(LANTERN_FACE_LAYERS * (6 * slot.x + face), row);
     // A face that is not fading holds one Sun, which is both endpoints.
     bool before = (old && validity != 1.0) || lanternHeldBeam(validity);
     float visibility = texelFetch(LanternRadiance, texel + ivec2(before ? 1 : 0, 0), 0).a;
@@ -187,7 +187,7 @@ vec4 lanternGiNeighbor(ivec3 cell, int face, int size, float visibility, bool ma
     int row = slot.y * size + slot.z;
     float validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
     if (validity < 1.5 / 255.0) return vec4(0.0);
-    ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
+    ivec2 texel = ivec2(LANTERN_FACE_LAYERS * (6 * slot.x + face), row);
     vec4 target = texelFetch(LanternRadiance, texel, 0);
     float eligible = lanternGiMatches(target.a, visibility, matchBeamOnly);
     // Inspection layers describe the accepted target's component decomposition.
@@ -214,7 +214,7 @@ vec4 lanternLampNeighbor(ivec3 cell, int face, int size, float visibility, bool 
     ivec3 slot = lanternGiSlot(cell, size);
     int row = slot.y * size + slot.z;
     if (texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r < 1.5 / 255.0) return vec4(0.0, 0.0, 0.0, -1.0);
-    ivec2 texel = ivec2(6 * (6 * slot.x + face), row);
+    ivec2 texel = ivec2(LANTERN_FACE_LAYERS * (6 * slot.x + face), row);
     float target = texelFetch(LanternRadiance, texel, 0).a;
     if (target < 1.0) return vec4(0.0, 0.0, 0.0, -1.0);
     return vec4(texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).rgb, lanternGiMatches(target, visibility, matchBeamOnly));
@@ -226,7 +226,7 @@ vec4 lanternLampNeighbor(ivec3 cell, int face, int size, float visibility, bool 
 // brightness. This is what the lamps' part gains when every face of the direction shares it.
 vec3 lanternLampShare(float visibility, bool beam, vec2 w, ivec3 u, ivec3 v, ivec3 cell, int face, int size) {
     ivec3 slot = lanternGiSlot(cell, size);
-    vec3 own = texelFetch(LanternRadiance, ivec2(6 * (6 * slot.x + face) + 3, slot.y * size + slot.z), 0).rgb;
+    vec3 own = texelFetch(LanternRadiance, ivec2(LANTERN_FACE_LAYERS * (6 * slot.x + face) + 3, slot.y * size + slot.z), 0).rgb;
     vec4 sideU = lanternLampNeighbor(cell + u, face, size, visibility, beam);
     vec4 sideV = lanternLampNeighbor(cell + v, face, size, visibility, beam);
     vec2 held = vec2(max(sideU.a, 0.0), max(sideV.a, 0.0));
@@ -426,7 +426,7 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
             receiver = LanternReceiver(LANTERN_REVOKED, 1.0);
             return vec3(0.0);
         }
-        texel = ivec2(6 * (6 * slot.x + faces[i]), row);
+        texel = ivec2(LANTERN_FACE_LAYERS * (6 * slot.x + faces[i]), row);
         incident = texelFetch(LanternRadiance, texel, 0);
         if (incident.a >= 1.0) found = i;
     }
@@ -495,7 +495,11 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     emitted = lanternGlow(emitted, reflectance);
     float detailWord = texelFetch(LanternRadiance, texel + ivec2(2, 0), 0).a;
     vec3 detail = lanternSunDetail(detailWord, world, face, cell, size, false);
-    float targetLive = live ? lanternNearCoverage(incident.a, lanternDetailShare, (flags >> 1) & 31, GiPrimary.xyz) : 0.0;
+    // A zero detail word still has a source. Ticket issue, release, and adjacent
+    // slots can all be ahead of this receiver, even on the settled route.
+    vec4 directions = live ? texelFetch(LanternRadiance, texel + ivec2(6, 0), 0) : vec4(0.0);
+    float targetLive = live ? lanternNearCoverage(incident.a, lanternDetailShare, (flags >> 1) & 31,
+        lanternSolvedDirection(directions.xy)) : 0.0;
     if (live) detail = vec3(0.0);
     vec3 beamNow = GiPrimary.w * GiBeam.rgb, skyNow = GiSkyLight.w * GiSkyLight.rgb;
     vec3 ratio = lanternSourceRatio(texel, incident.rgb, beamNow, skyNow);
@@ -505,7 +509,7 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
         vec3 surface = ratio * lanternGiSurface(incident, world, axis, cell, face, size, lowerWeight);
         surface = max(vec3(0.0), surface + max(detail, -surface));
         vec3 beamLive = targetLive > 0.0
-            ? lanternLiveBeam(facing, liveLit, vec3(0.0), 0.0, targetLive, GiPrimary.xyz, beamNow) : vec3(0.0);
+            ? lanternLiveBeam(facing, liveLit, 0.0, targetLive, beamNow) : vec3(0.0);
         return reflectance * max(vec3(0.0), surface + float(incident.a >= solvedBeam) * turned + beamLive) + emitted;
 #ifndef LANTERN_GI_SETTLED
     }
@@ -525,8 +529,8 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     float oldDetailWord = a > 0.0 && oldVisibility > 0.0
         ? texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a : 0.0;
     vec3 oldDetail = lanternSunDetail(oldDetailWord, world, face, cell, size, true);
-    vec3 priorDirection = GiPreviousSun.w < 1.0 ? GiPreviousSun.xyz : GiPrimary.xyz;
-    float priorLive = live ? lanternNearCoverage(oldVisibility, lanternDetailShare, flags >> 6, priorDirection) : 0.0;
+    float priorLive = live ? lanternNearCoverage(oldVisibility, lanternDetailShare, flags >> 6,
+        lanternSolvedDirection(directions.zw)) : 0.0;
     if (live) oldDetail = vec3(0.0);
     vec3 result;
     if (oldVisibility == incident.a) {
@@ -560,7 +564,7 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     // A release changes the right to replace shade, never the direction traced.
     float coverage = (a * priorLive + t * targetLive) / max(k, 0.000001);
     if (coverage > 0.0) {
-        result += lanternLiveBeam(facing, liveLit, vec3(0.0), 0.0, coverage, GiPrimary.xyz, beamNow);
+        result += lanternLiveBeam(facing, liveLit, 0.0, coverage, beamNow);
     }
     return reflectance * max(vec3(0.0), result) + emitted;
 #endif

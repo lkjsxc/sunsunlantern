@@ -112,6 +112,39 @@ final class GiDisplayHistoryTest {
         assertEquals(shown, value(20), .0005f);
     }
 
+    @Test void zeroMaskDirectionsFollowTheAcceptedEndpointThroughIssueRetargetAndRevocation() {
+        var east = new VoxelTransport.Sun(.8, .6, 0, 1);
+        var west = new VoxelTransport.Sun(-.8, .6, 0, 1);
+        history.issue(east);
+        publish(publications.solve(true), 0, 0, 20);
+        for (int i = 0; i < 14; i++) frame(200_000_000);
+        history.issue(west);
+        assertEquals(.5f, value(24), "issuing a ticket does not replace the resident direction");
+        assertEquals(0, value(11));
+        assertEquals(0, value(15));
+        publish(publications.solve(true), 0, 0, 20);
+        assertTrue(history.fading(0), "only the direction changed");
+        assertEquals(-.5f, value(24));
+        assertEquals(.5f, value(26));
+        assertEquals(20 | 10 << 6, (int) value(19));
+        frame(100_000_000);
+        history.issue(new VoxelTransport.Sun(0, .6, .8, 1));
+        publish(publications.solve(true), 0, 0, 62);
+        assertEquals(.5f, value(25));
+        assertEquals(.5f, value(26), "the nearer frozen mask still belongs to the east");
+        assertEquals(62 | 10 << 6, (int) value(19));
+        publications.sourceRemoved(time);
+        publish(publications.solve(true), 0, 0, 20);
+        assertEquals(0, value(26));
+        assertEquals(0, value(27));
+        assertEquals(20, (int) value(19));
+        frame(100_000_000);
+        history.issue(east);
+        publish(publications.solve(true), 0, 0, 62);
+        assertEquals(.5f, value(27), "the first real endpoint survives an early retarget from black");
+        assertEquals(62 | 10 << 6, (int) value(19));
+    }
+
     @Test void aReachOnlyChangeFadesFromTheDisplayedMaskAndRevocationClearsIt() {
         publish(publications.solve(true), 0, 1, 63); // far shade and inset
         for (int i = 0; i < 14; i++) frame(200_000_000);

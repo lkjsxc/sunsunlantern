@@ -67,7 +67,7 @@ final class CoarseFieldBuffersTest {
                 m.sunlit() && VoxelTransport.colouredBeam(m.solarPrimary().r(), m.solarPrimary().g(), m.solarPrimary().b(), sun),
                 0, m.shadowReach()));
         }
-        return grouped ? CoarseAtlas.grouped(faces, 1) : new CoarseAtlas(faces);
+        return grouped ? CoarseAtlas.grouped(faces, 1, sun) : new CoarseAtlas(faces, sun);
     }
 
     private static float[] rgb(VoxelTransport.Spectrum c) { return new float[]{c.r(), c.g(), c.b()}; }

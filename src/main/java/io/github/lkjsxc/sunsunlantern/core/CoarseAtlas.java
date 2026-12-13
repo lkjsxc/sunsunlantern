@@ -78,7 +78,8 @@ public final class CoarseAtlas {
     private final float celestialPeak;
     private final boolean grouped;
 
-    public CoarseAtlas(List<Face> entries) { this(finish(new Builder(entries))); }
+    public CoarseAtlas(List<Face> entries) { this(entries, null); }
+    CoarseAtlas(List<Face> entries, VoxelTransport.Sun sun) { this(finish(new Builder(entries, sun))); }
     private CoarseAtlas(CoarseAtlas source) {
         keys = source.keys; light = source.light; mask = source.mask;
         faces = source.faces; probes = source.probes; celestialPeak = source.celestialPeak;
@@ -92,7 +93,10 @@ public final class CoarseAtlas {
     /** The faces at lower detail, as {@link Builder#Builder(CoarseField, VoxelTransport.Scene,
      * CoarseField.Bounds, int)} makes them. */
     public static CoarseAtlas grouped(List<Face> entries, int shift) {
-        return finish(new Builder(Builder.group(Builder.listed(entries), shift)));
+        return grouped(entries, shift, null);
+    }
+    static CoarseAtlas grouped(List<Face> entries, int shift, VoxelTransport.Sun sun) {
+        return finish(new Builder(Builder.group(Builder.listed(entries), shift), sun));
     }
     private static CoarseAtlas finish(Builder builder) {
         while (!builder.complete()) builder.advance(Long.MAX_VALUE);
@@ -142,8 +146,11 @@ public final class CoarseAtlas {
         private int[] cubeLayers = new int[64];
         private int cubeCount, marker;
         private CoarseAtlas result;
-        public Builder(List<Face> entries) { this(entries.size(), () -> listed(entries)); }
-        private Builder(int faces, Supplier<Source> source) {
+        private final int direction;
+        public Builder(List<Face> entries) { this(entries, null); }
+        private Builder(List<Face> entries, VoxelTransport.Sun sun) { this(entries.size(), () -> listed(entries), sun); }
+        private Builder(int faces, Supplier<Source> source, VoxelTransport.Sun sun) {
+            direction = GiSunDirection.encode(sun);
             this.source = source; this.faces = faces;
             int capacity = WIDTH;
             while (capacity < (long) faces * 2) capacity = Math.multiplyExact(capacity, 2);
@@ -151,11 +158,11 @@ public final class CoarseAtlas {
         }
         /** Every face of a field whose snapshot is prepared; it must stay so until the table is complete. */
         public Builder(CoarseField field, VoxelTransport.Scene scene) {
-            this(field.faceCount(), () -> faces(field, scene, null));
+            this(field.faceCount(), () -> faces(field, scene, null), field.sun());
         }
         /** Only the faces inside {@code only}: a tile solves a collar that it does not publish. */
         public Builder(CoarseField field, VoxelTransport.Scene scene, CoarseField.Bounds only) {
-            this(count(field, only), () -> faces(field, scene, only));
+            this(count(field, only), () -> faces(field, scene, only), field.sun());
         }
         /**
          * The same faces at lower detail, for a tile far from the camera that neither the beam nor the sky
@@ -165,10 +172,10 @@ public final class CoarseAtlas {
          * single faces.
          */
         public Builder(CoarseField field, VoxelTransport.Scene scene, CoarseField.Bounds only, int shift) {
-            this(group(faces(field, scene, only), shift));
+            this(group(faces(field, scene, only), shift), field.sun());
         }
-        private Builder(Grouped grouped) {
-            this(grouped.faces);
+        private Builder(Grouped grouped, VoxelTransport.Sun sun) {
+            this(grouped.faces, sun);
             basePeak = celestialPeak = grouped.peak; this.grouped = true; shift = grouped.shift;
         }
         private record Grouped(List<Face> faces, float peak, int shift) {}
@@ -365,8 +372,10 @@ public final class CoarseAtlas {
             }
             // As in DiffuseField.encodeFace: [5, 6] for a face the beam reached through coloured glass.
             values[to + 3] = Float.floatToFloat16((face.sunlit ? face.colouredSun ? 5 : 3 : 1) + face.sky);
-            // The three diagnostic alpha channels hold the source-independent sum.
-            for (int c = 0; c < 3; c++) values[to + 7 + 4 * c] = Float.floatToFloat16(face.celestial[c]);
+            // Beam and sky RGB are sampled together. Their spare channels pin
+            // the table's direction even on shaded faces with no mixed mask.
+            values[to + 7] = (short) direction;
+            values[to + 11] = (short) (direction >>> 16);
             if (face.inset) values[to + 19] = Float.floatToFloat16(1);
         }
         public boolean complete() { return result != null; }
