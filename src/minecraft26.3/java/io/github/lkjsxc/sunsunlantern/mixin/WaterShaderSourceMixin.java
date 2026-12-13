@@ -56,12 +56,9 @@ abstract class WaterShaderSourceMixin {
                 String replace = sodium ? "vec4 lanternAlbedo = color;\n    color *= v_Color;"
                     : ";\n    vec4 lanternAlbedo = color;\n    color *= vertexColor;";
                 callback.setReturnValue(source.replace(shaded, replace)
-                    .replace("void main() {", "#include <sunsunlantern:gi_terrain.glsl>\n#include <sunsunlantern:far_shadow.glsl>\n\nvoid main() {")
+                    .replace("void main() {", "#include <sunsunlantern:gi_terrain.glsl>\n#include <sunsunlantern:mesh_light.glsl>\n\nvoid main() {")
                     .replace(finalColor, """
-                        float coverage;
-                        vec3 normal;
-                        // Preserve the mesh orientation: lanternDiffuse returns the
-                        // ground normal for a crossed plant after finding its support.
+                        LanternReceiver nearField;
                         vec3 coarseNormal = normalize(cross(dFdx(lanternGiPosition), dFdy(lanternGiPosition)));
                         if (dot(coarseNormal, lanternGiPosition) > 0.0) coarseNormal = -coarseNormal;
                         // Mesh RGB includes baked AO/directional shade (Sodium packs
@@ -72,33 +69,11 @@ abstract class WaterShaderSourceMixin {
                         vec3 localTint = tintPeak > 0.0 ? (lanternMaterialTint / tintPeak) * lanternAuthoredPeak : vec3(0.0);
                         // A face inside its cell keeps the occlusion its own model bakes.
                         localTint *= lanternMeshShade(coarseNormal);
-                        vec3 gi = lanternDiffuse(lanternAlbedo.rgb * localTint, coverage, normal);
+                        vec3 albedo = lanternAlbedo.rgb * localTint;
+                        vec3 gi = lanternDiffuse(albedo, nearField);
                         if (GiOptions.y == 0) {
-                            vec3 radiance = gi;
-                            bool useMesh = false;
-                            if (coverage < 1.0) {
-                                vec3 coarse = lanternCoarseValue(lanternAlbedo.rgb * localTint,
-                                    coarseNormal, lanternGiPosition, 0, useMesh);
-                                if (!useMesh) radiance = mix(coarse, gi, coverage);
-                            }
-                            vec3 displayed = lanternDisplay(radiance, GiBeam.w);
-                            if (useMesh) {
-                                bool meshLit = any(greaterThan(lanternBlockSky, vec2(0.0)));
-                                vec3 mesh = meshLit ? color.rgb : vec3(0.0);
-                                // Until its tile has a table, a face the Sun does not reach takes the light
-                                // Distant Horizons terrain has without one: the open sky. The Sun is cut by
-                                // the face's own direction and by the far terrain's heights. Where the Sun
-                                // reaches by day the mesh keeps the light it brought.
-                                float nightWeight = lanternMeshFarWeight(lanternBlockSky);
-                                if (nightWeight > 0.0) {
-                                    vec3 local = lanternGiPosition + CoarseFraction.xyz;
-                                    vec3 night = lanternMeshFarShadowed(lanternAlbedo.rgb * localTint,
-                                        coarseNormal, lanternBlockSky.y, local);
-                                    float sunlit = CoarseMesh.w * lanternMeshFarSunShare(coarseNormal, lanternBlockSky.y, local);
-                                    mesh = mix(mesh, mix(lanternDisplay(night, GiBeam.w), mesh, sunlit), nightWeight);
-                                }
-                                displayed = mix(mesh, displayed, coverage);
-                            }
+                            float coverage = nearField.shown;
+                            vec3 displayed = lanternReceiverDisplay(albedo, coarseNormal, color.rgb, gi, nearField);
                             vec4 mapped = vec4(displayed, color.a);
                             // A completely unlit surface in a sky-occluded room must not
                             // acquire native fog radiance at the near/coarse transition.

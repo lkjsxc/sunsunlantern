@@ -7,8 +7,8 @@
 // Here the beam's share of a fragment is traced through the same blocks the solver reads, toward the
 // Sun this frame has, and takes the place of the solved share. Stairs, slabs, fences and the like stop the
 // ray at the boxes the solver knows them by. Light of the sky, bounced light and
-// lamps stay as solved. The trace sees blocks up to LIVE_RANGE away: a shadow the solver found and
-// no block within that range explains is a far caster's, and is kept.
+// lamps stay as solved. The solver publishes the reach of the blockers it met. Keep a shadow
+// that the live trace cannot fully account for, including one cast by the far heights.
 #include <sunsunlantern:world_blocks.glsl>
 
 const int LIVE_HAS_CASTERS = 128;
@@ -104,7 +104,7 @@ float lanternLiveCanopy(vec3 start, vec3 sun) {
 float lanternLivePhase(vec3 surface, vec3 axis) {
     ivec3 cell = ivec3(floor(fract(surface) * 8.0));
     ivec2 face = axis.x > 0.5 ? cell.zy : axis.y > 0.5 ? cell.xz : cell.xy;
-    return (float(LIVE_BLUE_NOISE[face.x + 8 * face.y]) / 63.0 - 0.5) * 0.65;
+    return (float(LIVE_BLUE_NOISE[face.x + 8 * face.y]) / 64.0 - 0.5) * 3.14159265;
 }
 
 // A ray represents part of the Sun's disc. Smooth grazing hits across the exposed faces of a
@@ -197,49 +197,96 @@ vec2 lanternLiveTrace(vec3 start, vec3 direction) {
     return vec2(solid, (1.0 - solid) * canopy);
 }
 
-// The share of the Sun's disc a place sees: three rays across the disc, turned by a fixed pattern over
-// the face so the shadow's edge is soft.
-float lanternLiveVisibility(vec3 start, vec3 sun, vec3 surface, vec3 axis) {
-    vec3 across = normalize(cross(sun, abs(sun.y) < 0.95 ? vec3(0, 1, 0) : vec3(1, 0, 0)));
-    vec3 up = cross(across, sun);
+vec3 lanternLiveStart(vec3 at, vec3 facing) {
+    return at + 0.025 * facing;
+}
+
+vec3 lanternLiveAxis(vec3 facing) {
+    vec3 axis = abs(facing);
+    return axis.x > max(axis.y, axis.z) ? vec3(1, 0, 0) : axis.y >= axis.z ? vec3(0, 1, 0) : vec3(0, 0, 1);
+}
+
+// Opposite points give an unbiased centre for every fragment. The diameter turns over the
+// face. Rotate from zenith continuously, including through the old basis switch at y=0.95.
+vec3 lanternLiveOffset(vec3 surface, vec3 sun, vec3 axis) {
+    vec3 across = vec3(1.0, 0.0, 0.0) - (sun.x / (1.0 + sun.y)) * (sun + vec3(0, 1, 0));
     float phase = lanternLivePhase(surface, axis);
-    vec3 rimX = cos(phase) * across + sin(phase) * up;
-    vec3 rimY = cross(rimX, sun);
-    // One call in a loop: three calls written out drew bright lines along block seams on a software renderer.
+    return 0.025 * (cos(phase) * across + sin(phase) * cross(across, sun));
+}
+
+vec3 lanternLiveDirection(vec3 sun, vec3 offset, int ray) {
+    return normalize(sun + (ray == 0 ? offset : -offset));
+}
+
+float lanternLiveVisibility(vec3 start, vec3 sun, vec3 surface, vec3 axis) {
+    vec3 offset = lanternLiveOffset(surface, sun, axis);
+    // Keep a single call site. Separate traces caused bright seams on software renderers.
     vec2 occlusion = vec2(0.0);
-    for (int ray = 0; ray < 3; ray++) {
-        float turn = 2.0944 * float(ray);
-        occlusion += lanternLiveTrace(start, normalize(sun + 0.025 * (cos(turn) * rimX + sin(turn) * rimY)));
+    for (int ray = 0; ray < 2; ray++) {
+        occlusion += lanternLiveTrace(start, lanternLiveDirection(sun, offset, ray));
     }
-    occlusion /= 3.0;
+    occlusion *= 0.5;
     float transmission = occlusion.y > 0.0 ? lanternLiveCanopy(start, sun) : 0.0;
     return max(0.0, 1.0 - occlusion.x - occlusion.y * (1.0 - transmission));
 }
 
-// How far the blocks within the trace's range explain a shadow the solver found at a place for its own
-// Sun. The solved Sun may be the one before the last, so the rays open a few degrees around it.
-float lanternLiveExplained(vec3 start, vec3 sun) {
-    vec3 across = normalize(cross(sun, abs(sun.y) < 0.95 ? vec3(0, 1, 0) : vec3(1, 0, 0)));
-    vec3 up = cross(across, sun);
-    vec2 hit = lanternLiveTrace(start, sun);
-    float explained = hit.x + hit.y;
-    for (int i = 0; i < 3 && explained < 0.97; i++) {
-        float turn = 2.0944 * float(i);
-        hit = lanternLiveTrace(start, normalize(sun + 0.06 * (cos(turn) * across + sin(turn) * up)));
-        explained = max(explained, hit.x + hit.y);
+// A teleport clears entering sections before capture. Walk only the sections up to
+// the retained blocker. A cleared slot cannot justify lifting the solved shadow.
+bool lanternLiveCaptured(vec3 start, vec3 direction, float reach) {
+    vec3 end = start + reach * direction;
+    if (!inVolume(ivec3(floor(start))) || !inVolume(ivec3(floor(end)))) return false;
+    ivec3 section = ivec3(start) >> 4;
+    ivec3 last = ivec3(end) >> 4;
+    for (;;) {
+        if ((worldVoxel(section << 4, GiLiveAtlas.xyz).g & 128) == 0) return false;
+        if (all(equal(section, last))) return true;
+        ivec3 step = sign(last - section);
+        vec3 next = vec3((section + max(step, 0)) << 4);
+        vec3 distance = abs(next - start) / max(abs(direction), vec3(0.000001));
+        distance = mix(distance, vec3(1e9), equal(section, last));
+        section += step * ivec3(lessThanEqual(distance, vec3(min(distance.x, min(distance.y, distance.z)))));
     }
-    return explained;
 }
 
-// This fragment's view of the Sun, traced once for the near field and the tiles.
+// Coverage on which this frame's trace can replace the solved white beam. The solver
+// already followed the centre and its thirds. Reach in pairs of blocks is the furthest
+// blocker on those rays. 31 includes far heights, unsupported media and unknown exits.
+// Only override local shade if the volume can see that far from this fragment.
+float lanternLiveCoverage(float visibility, float share, int reach, vec3 solved, vec3 facing) {
+    if (visibility < 1.0 || visibility >= 5.0) return 0.0;
+    if (share >= 1.0 || reach == 0) return 1.0;
+    // When the Moon takes over, a solve for the Sun says nothing about its shadow.
+    float agreed = smoothstep(0.978, 0.9976, dot(solved, GiLiveSun.xyz));
+    float local = 0.0;
+    if (reach < 31 && agreed > 0.0) {
+        vec3 at = GiLiveCamera.xyz + lanternGiPosition;
+        float distance = 2.0 * float(reach);
+        vec3 end = at + distance * solved;
+        vec3 edge = min(end, vec3(16 * SECTION_COUNTS) - end);
+        local = smoothstep(1.0, 3.0, min(edge.x, min(edge.y, edge.z)));
+        if (local > 0.0) {
+            // Either live ray can enter a section that the solved centre missed.
+            // Use the same face bias, disc phase and directions as the trace.
+            vec3 offset = lanternLiveOffset(at, GiLiveSun.xyz, lanternLiveAxis(facing));
+            for (int ray = -1; ray < 2; ++ray) {
+                vec3 start = ray < 0 ? at : lanternLiveStart(at, facing);
+                vec3 direction = ray < 0 ? solved : lanternLiveDirection(GiLiveSun.xyz, offset, ray);
+                if (!lanternLiveCaptured(start, direction, distance)) {
+                    local = 0.0;
+                    break;
+                }
+            }
+        }
+    }
+    return 1.0 - agreed * (1.0 - local) * (1.0 - share);
+}
+
+// One current-disc trace serves both endpoints, the near field and the tiles.
 float lanternLiveSeen = -1.0;
 
-// What the live beam adds to a fragment's solved light, which may be less than nothing.
-// facing is the fragment's own normal; lit is the direction that takes the live beam and held the one the
-// solved beam was counted on. share is the part of the solved beam the fragment holds, zero to one. probe
-// is the place on the receiver where the solver looked for the Sun, relative to the camera. solved is the
-// solved Sun's direction and beam the beam's strength in this frame.
-vec3 lanternLiveBeam(vec3 facing, vec3 lit, vec3 held, float share, vec3 probe, vec3 solved, vec3 beam) {
+// The near field has no white beam in its RGB. The tiles still hold their solved share.
+// Blend the endpoint coverages before tracing, so a frozen face keeps its prior shadow.
+vec3 lanternLiveBeam(vec3 facing, vec3 lit, float held, float coverage, vec3 beam) {
     if (GiLiveCamera.w <= 0.0 || max(beam.r, max(beam.g, beam.b)) <= 0.0) return vec3(0.0);
     float weight = GiLiveCamera.w * (1.0 - smoothstep(38.0, LIVE_RANGE, length(lanternGiPosition)));
     if (weight <= 0.0) return vec3(0.0);
@@ -249,25 +296,14 @@ vec3 lanternLiveBeam(vec3 facing, vec3 lit, vec3 held, float share, vec3 probe, 
     weight *= smoothstep(1.0, 9.0, min(edges.x, min(edges.y, edges.z)));
     if (weight <= 0.0) return vec3(0.0);
     float cosLive = max(0.0, dot(lit, GiLiveSun.xyz));
-    float cosHeld = max(0.0, dot(held, solved));
     float seen = 0.0;
-    if (cosLive > 0.0) {
+    if (cosLive > 0.0 && coverage > 0.0) {
         if (lanternLiveSeen < 0.0) {
-            vec3 axis = abs(facing);
-            axis = axis.x > max(axis.y, axis.z) ? vec3(1, 0, 0) : axis.y >= axis.z ? vec3(0, 1, 0) : vec3(0, 0, 1);
-            lanternLiveSeen = lanternLiveVisibility(at + 0.025 * facing, GiLiveSun.xyz, at, axis);
+            lanternLiveSeen = lanternLiveVisibility(lanternLiveStart(at, facing), GiLiveSun.xyz, at,
+                lanternLiveAxis(facing));
         }
-        seen = lanternLiveSeen;
-        // A solved Sun far from this frame's (the first solve after the Moon takes over, a solver that
-        // has fallen behind) says nothing of this frame's shadows: then the trace stands alone.
-        float agreed = smoothstep(0.978, 0.9976, dot(solved, GiLiveSun.xyz));
-        if (seen > 0.0 && share < 1.0 && agreed > 0.0) {
-            float explained = lanternLiveExplained(GiLiveCamera.xyz + probe, solved);
-            // Only blocks the trace sees whole may overrule the solved shadow: toward the end of its range a
-            // block counts in part, and a part of a shadow is no shadow moved away.
-            seen *= mix(1.0, mix(smoothstep(0.85, 0.97, explained), 1.0, share), agreed);
-        }
+        seen = lanternLiveSeen * coverage;
     }
-    return weight * beam * (seen * cosLive - share * cosHeld);
+    return weight * beam * (seen * cosLive - held);
 }
 #endif

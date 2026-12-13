@@ -14,6 +14,28 @@ final class GiPublicationTest {
     private static final GiPublication.Upload NO_UPLOAD = (offset, x, y, width) -> {};
 
     @Test
+    void liveSunKeepsDisplayedReceiversUntilTheNextIncompatibleSourceDeadline() {
+        var publication = new GiPublication(SIZE);
+        publication.domain(new Domain(0, 0, 0, SIZE));
+        var initial = publication.solve(false);
+        publication.publish(initial, 0, 0, 1, 1L, NO_UPLOAD);
+        publication.compatibleSourceChanged();
+        publication.expire(21_000_000_000L);
+        assertEquals(SIZE, publication.coverage());
+        assertTrue(publication.fresh(initial, 21_000_000_000L));
+        var next = publication.solve(true);
+        assertEquals(initial.source() + 1, next.source());
+        publication.publish(next, 0, 1, 1, 22_000_000_000L, NO_UPLOAD);
+        publication.sourceChanged(30_000_000_000L);
+        publication.compatibleSourceChanged();
+        publication.expire(49_999_999_999L);
+        assertEquals(2 * SIZE, publication.coverage());
+        publication.expire(50_000_000_000L);
+        assertEquals(0, publication.coverage(), "a later Sun cannot renew incompatible light");
+        assertFalse(publication.fresh(next, 50_000_000_000L));
+    }
+
+    @Test
     void coalescesSunAndEmitterRevisionsWithoutRestartingTheInFlightBounce() {
         var publication = new GiPublication(SIZE);
         publication.domain(new Domain(0, 0, 0, SIZE));

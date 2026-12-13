@@ -317,6 +317,17 @@ public final class VoxelTransport {
     /** The ray may leave the capture only through air verified open to the sky. Unknown
      * geometry, partial blocks and media are absorbing. Edge/corner contacts are blocked. */
     static final class Ray {
+        // The live trace sees whole shadows out to 35 blocks. A distance in pairs of blocks
+        // rounded up covers the blocker. Zero means no blocker, 31 means keep solved shade
+        // (far terrain, unknown, unsupported material or outside that range).
+        static final int KEEP_SHADE = 31;
+        private double blockerAt;
+
+        int shadowReach() {
+            if (blockerAt > 34 || coloured()) return KEEP_SHADE;
+            return Math.max(1, (int) Math.ceil(blockerAt * 0.5));
+        }
+
         int x, y, z, normal;
         long casts;
         // Classification only: the transport return values and DDA hit order stay unchanged.
@@ -350,6 +361,7 @@ public final class VoxelTransport {
          * @param cellBlocks blocks to a side of one of the scene's cells
          */
         int castSun(Scene scene, Sun sun, double ox, double oy, double oz, double end, double cellBlocks) {
+            blockerAt = Double.POSITIVE_INFINITY;
             rod = cellBlocks == 1 ? ROD_WIDTH : 0;
             int hit;
             try {
@@ -392,6 +404,7 @@ public final class VoxelTransport {
             if (shaped(material)) {
                 if (hitsShape(material, cx, cy, cz, ox, oy, oz, dx, dy, dz, 0, Math.min(end, Math.min(tx, Math.min(ty, tz))), rod)) {
                     fullCubeHit = true;
+                    blockerAt = 0;
                     return OCCLUDED;
                 }
             } else if (material != AIR) {
@@ -413,6 +426,7 @@ public final class VoxelTransport {
                     if (partial(contact)) crossedPartial = true;
                     else if (contact != AIR && !shaped(contact)) {
                         fullCubeHit = diffuse(contact);
+                        if (fullCubeHit) blockerAt = t;
                         return OCCLUDED;
                     }
                 }
@@ -429,6 +443,7 @@ public final class VoxelTransport {
                     y = cy;
                     z = cz;
                     normal = crossX ? (sx > 0 ? 4 : 5) : crossY ? (sy > 0 ? 0 : 1) : (sz > 0 ? 2 : 3);
+                    blockerAt = t;
                     // Stopped by a box: the ray's own answer stands, not its face centre's.
                     fullCubeHit = true;
                     return OCCLUDED;
@@ -451,6 +466,7 @@ public final class VoxelTransport {
                     y = cy;
                     z = cz;
                     normal = crossX ? (sx > 0 ? 4 : 5) : crossY ? (sy > 0 ? 0 : 1) : (sz > 0 ? 2 : 3);
+                    if (material == LEAVES) blockerAt = t;
                     // Stopped by a whole cube: the ray's own answer stands, not its face centre's.
                     fullCubeHit = true;
                     return OCCLUDED;
@@ -466,7 +482,8 @@ public final class VoxelTransport {
                 z = cz;
                 normal = crossX ? (sx > 0 ? 4 : 5) : crossY ? (sy > 0 ? 0 : 1) : (sz > 0 ? 2 : 3);
                 fullCubeHit = diffuse(material);
-                return diffuse(material) ? material : OCCLUDED;
+                if (fullCubeHit) blockerAt = t;
+                return fullCubeHit ? material : OCCLUDED;
             }
         }
     }
@@ -529,6 +546,7 @@ public final class VoxelTransport {
         // The beam's and the sky's share of the sum above; the rest came from lamps.
         private float solarRed, solarGreen, solarBlue, skyRed, skyGreen, skyBlue;
         private boolean sunlit, colouredSun;
+        private int shadowReach;
         private List<Emitter> lights;
         private List<HeldLight> held;
         private int emitter, heldEmitter;
@@ -558,6 +576,8 @@ public final class VoxelTransport {
             sunlit = sun.power > 0 && cosine > 0
                 && ray.castSun(scene, sun, px, py, pz, sunReach, cellBlocks) == SKY;
             colouredSun = sunlit && ray.coloured();
+            shadowReach = sunlit || sun.power <= 0 || cosine <= 0 ? 0
+                : cellBlocks == 1 ? ray.shadowReach() : Ray.KEEP_SHADE;
             float solar = sunlit ? (float) cosine * sun.power : 0;
             if (cosine <= 0 && sun.power > 0) solar = leafGlow(scene, sun, ray, sunReach, cellBlocks);
             float sky = sun.skyPower * skyVisibility;
@@ -593,6 +613,7 @@ public final class VoxelTransport {
         boolean complete() { return emitter == lights.size() && heldEmitter == held.size(); }
 
         boolean sunlit() { return sunlit; }
+        int shadowReach() { return shadowReach; }
 
         /** The beam reached the face through coloured glass, see {@link #laneLit}. */
         boolean colouredSun() { return colouredSun; }

@@ -119,3 +119,13 @@ excluded. Its source is an isolated copy, not a production change. The compariso
 reports actual receiver errors, group/face counts, accounted memory and cold/warm
 CPU work; it does not turn relative error on a nearly black receiver into a visual
 acceptance criterion.
+
+## Receiver handoff probe
+
+Run `python3 -B tools/coarse/receiver/probe.py` from the checkout with a C
+compiler, EGL and OpenGL development headers and headless Mesa supporting
+OpenGL 4.5. The optional probe compiles the shader lookup and display code
+against synthetic direct, merged and borrowed faces. It substitutes table
+storage, markers and live rays to isolate handoff arithmetic. It checks
+black exchanges, genuine mesh fades and near receiver guards. A Minecraft
+run is still needed for uploads, timing and appearance.

@@ -37,7 +37,14 @@ public final class CoarseAtlas {
     public record Face(int x, int y, int z, int normal, float[] primary,
                        float[] first, float[] higher, float sky, boolean sunlit,
                        int emission, boolean inset, float[] celestial, int sunDetail,
-                       float[] beamLight, float[] skyLight, boolean colouredSun, int group) {
+                       float[] beamLight, float[] skyLight, boolean colouredSun, int group, int shadowReach) {
+        public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
+                    float sky, boolean sunlit, int emission, boolean inset, float[] celestial, int sunDetail,
+                    float[] beamLight, float[] skyLight, boolean colouredSun, int group) {
+            // A grouped entry has no per-face trace to justify lifting its shade.
+            this(x, y, z, normal, primary, first, higher, sky, sunlit, emission, inset, celestial, sunDetail,
+                beamLight, skyLight, colouredSun, group, group == 0 ? 0 : VoxelTransport.Ray.KEEP_SHADE);
+        }
         public Face(int x, int y, int z, int normal, float[] primary, float[] first, float[] higher,
                     float sky, boolean sunlit, int emission, boolean inset, float[] celestial, int sunDetail,
                     float[] beamLight, float[] skyLight, boolean colouredSun) {
@@ -71,7 +78,8 @@ public final class CoarseAtlas {
     private final float celestialPeak;
     private final boolean grouped;
 
-    public CoarseAtlas(List<Face> entries) { this(finish(new Builder(entries))); }
+    public CoarseAtlas(List<Face> entries) { this(entries, null); }
+    CoarseAtlas(List<Face> entries, VoxelTransport.Sun sun) { this(finish(new Builder(entries, sun))); }
     private CoarseAtlas(CoarseAtlas source) {
         keys = source.keys; light = source.light; mask = source.mask;
         faces = source.faces; probes = source.probes; celestialPeak = source.celestialPeak;
@@ -85,7 +93,10 @@ public final class CoarseAtlas {
     /** The faces at lower detail, as {@link Builder#Builder(CoarseField, VoxelTransport.Scene,
      * CoarseField.Bounds, int)} makes them. */
     public static CoarseAtlas grouped(List<Face> entries, int shift) {
-        return finish(new Builder(Builder.group(Builder.listed(entries), shift)));
+        return grouped(entries, shift, null);
+    }
+    static CoarseAtlas grouped(List<Face> entries, int shift, VoxelTransport.Sun sun) {
+        return finish(new Builder(Builder.group(Builder.listed(entries), shift), sun));
     }
     private static CoarseAtlas finish(Builder builder) {
         while (!builder.complete()) builder.advance(Long.MAX_VALUE);
@@ -97,20 +108,21 @@ public final class CoarseAtlas {
     public static final class Builder {
         /** One entry's values while it is placed and encoded. A source fills the same one for every face. */
         private static final class Entry {
-            int x, y, z, normal, emission, sunDetail, group;
+            int x, y, z, normal, emission, sunDetail, group, shadowReach;
             float sky;
             boolean sunlit, inset, colouredSun;
             float[] primary, first, higher, celestial, beamLight, skyLight;
             void set(Face face) {
                 x = face.x; y = face.y; z = face.z; normal = face.normal; emission = face.emission;
                 sunDetail = face.sunDetail; group = face.group; sky = face.sky; sunlit = face.sunlit;
+                shadowReach = face.shadowReach;
                 inset = face.inset; colouredSun = face.colouredSun; primary = face.primary; first = face.first;
                 higher = face.higher; celestial = face.celestial; beamLight = face.beamLight; skyLight = face.skyLight;
             }
             /** A face of its own: the source writes the next entry over these arrays. */
             Face face() {
                 return new Face(x, y, z, normal, primary.clone(), first.clone(), higher.clone(), sky, sunlit, emission,
-                    inset, celestial.clone(), sunDetail, beamLight.clone(), skyLight.clone(), colouredSun, group);
+                    inset, celestial.clone(), sunDetail, beamLight.clone(), skyLight.clone(), colouredSun, group, shadowReach);
             }
         }
         /** Faces in turn: fills the entry and answers true, or answers false when there is none left. */
@@ -134,8 +146,11 @@ public final class CoarseAtlas {
         private int[] cubeLayers = new int[64];
         private int cubeCount, marker;
         private CoarseAtlas result;
-        public Builder(List<Face> entries) { this(entries.size(), () -> listed(entries)); }
-        private Builder(int faces, Supplier<Source> source) {
+        private final int direction;
+        public Builder(List<Face> entries) { this(entries, null); }
+        private Builder(List<Face> entries, VoxelTransport.Sun sun) { this(entries.size(), () -> listed(entries), sun); }
+        private Builder(int faces, Supplier<Source> source, VoxelTransport.Sun sun) {
+            direction = GiSunDirection.encode(sun);
             this.source = source; this.faces = faces;
             int capacity = WIDTH;
             while (capacity < (long) faces * 2) capacity = Math.multiplyExact(capacity, 2);
@@ -143,11 +158,11 @@ public final class CoarseAtlas {
         }
         /** Every face of a field whose snapshot is prepared; it must stay so until the table is complete. */
         public Builder(CoarseField field, VoxelTransport.Scene scene) {
-            this(field.faceCount(), () -> faces(field, scene, null));
+            this(field.faceCount(), () -> faces(field, scene, null), field.sun());
         }
         /** Only the faces inside {@code only}: a tile solves a collar that it does not publish. */
         public Builder(CoarseField field, VoxelTransport.Scene scene, CoarseField.Bounds only) {
-            this(count(field, only), () -> faces(field, scene, only));
+            this(count(field, only), () -> faces(field, scene, only), field.sun());
         }
         /**
          * The same faces at lower detail, for a tile far from the camera that neither the beam nor the sky
@@ -157,10 +172,10 @@ public final class CoarseAtlas {
          * single faces.
          */
         public Builder(CoarseField field, VoxelTransport.Scene scene, CoarseField.Bounds only, int shift) {
-            this(group(faces(field, scene, only), shift));
+            this(group(faces(field, scene, only), shift), field.sun());
         }
-        private Builder(Grouped grouped) {
-            this(grouped.faces);
+        private Builder(Grouped grouped, VoxelTransport.Sun sun) {
+            this(grouped.faces, sun);
             basePeak = celestialPeak = grouped.peak; this.grouped = true; shift = grouped.shift;
         }
         private record Grouped(List<Face> faces, float peak, int shift) {}
@@ -253,6 +268,7 @@ public final class CoarseAtlas {
                 entry.colouredSun = entry.sunlit
                     && VoxelTransport.colouredBeam(faces.beam(0), faces.beam(1), faces.beam(2), sun);
                 entry.group = 0;
+                entry.shadowReach = faces.shadowReach();
                 return true;
             };
         }
@@ -338,7 +354,9 @@ public final class CoarseAtlas {
             if ((face.emission & 15) != 0) key[at + 3] |= EMISSIVE;
             if ((face.sunDetail & ~SunDetail.MASK) != 0) throw new IllegalArgumentException("sun detail");
             if ((face.group & ~(GROUP | MIXED)) != 0) throw new IllegalArgumentException("face group");
-            key[at + 3] |= face.sunDetail << DETAIL_SHIFT | face.group;
+            if ((face.shadowReach & ~31) != 0) throw new IllegalArgumentException("shadow reach");
+            // Bits 15..19 on faces. Layer markers have their own direction and layout.
+            key[at + 3] |= face.sunDetail << DETAIL_SHIFT | face.group | face.shadowReach << 15;
             short[] values = light[slot / WIDTH]; int to = slot % WIDTH * LAYERS * 4;
             for (int c = 0; c < 3; c++) {
                 float direct = face.primary[c], first = face.first[c], higher = face.higher[c];
@@ -354,8 +372,10 @@ public final class CoarseAtlas {
             }
             // As in DiffuseField.encodeFace: [5, 6] for a face the beam reached through coloured glass.
             values[to + 3] = Float.floatToFloat16((face.sunlit ? face.colouredSun ? 5 : 3 : 1) + face.sky);
-            // The three diagnostic alpha channels hold the source-independent sum.
-            for (int c = 0; c < 3; c++) values[to + 7 + 4 * c] = Float.floatToFloat16(face.celestial[c]);
+            // Beam and sky RGB are sampled together. Their spare channels pin
+            // the table's direction even on shaded faces with no mixed mask.
+            values[to + 7] = (short) direction;
+            values[to + 11] = (short) (direction >>> 16);
             if (face.inset) values[to + 19] = Float.floatToFloat16(1);
         }
         public boolean complete() { return result != null; }

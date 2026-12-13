@@ -28,6 +28,7 @@ public final class EntityShaderSource {
         if (!source.contains(SHADED) || !source.contains(FINAL)) return null;
         return source.replace(MAIN, """
             #include <sunsunlantern:gi_terrain.glsl>
+            #include <sunsunlantern:mesh_light.glsl>
 
             // The stock glint and fog, without the lightmap.
             vec4 lanternEntityFinal(vec4 color, bool fog) {
@@ -56,30 +57,14 @@ public final class EntityShaderSource {
                     #endif
                     vec3 lanternFacing = normalize(cross(dFdx(lanternGiPosition), dFdy(lanternGiPosition)));
                     if (dot(lanternFacing, lanternGiPosition) > 0.0) lanternFacing = -lanternFacing;
-                    float coverage;
-                    vec3 normal;
-                    vec3 gi = lanternDiffuse(lanternBase, coverage, normal);
-                    vec3 radiance = gi;
-                    bool useMesh = false;
-                    if (coverage < 1.0) {
-                        vec3 coarse = lanternCoarseValue(lanternBase, lanternFacing, lanternGiPosition, 0, useMesh);
-                        if (!useMesh) radiance = mix(coarse, gi, coverage);
-                    }
-                    vec3 displayed = lanternDisplay(radiance, GiBeam.w);
-                    if (useMesh) {
-                        // No receiver near: the stock light stays, as on terrain the mesh's own does.
-                        vec3 stock = color.rgb;
-                        #ifndef NO_OVERLAY
-                        stock = mix(overlayColor.rgb, stock, overlayColor.a);
-                        #endif
-                        stock *= lightMapColor.rgb;
-                        float nightWeight = lanternMeshNightWeight(lanternBlockSky);
-                        if (nightWeight > 0.0) {
-                            vec3 night = lanternMeshNight(lanternBase, lanternFacing, lanternBlockSky.y);
-                            stock = mix(stock, lanternDisplay(night, GiBeam.w), nightWeight);
-                        }
-                        displayed = mix(stock, displayed, coverage);
-                    }
+                    LanternReceiver nearField;
+                    vec3 gi = lanternDiffuse(lanternBase, nearField);
+                    float coverage = nearField.shown;
+                    vec3 stock = color.rgb;
+                    #ifndef NO_OVERLAY
+                    stock = mix(overlayColor.rgb, stock, overlayColor.a);
+                    #endif
+                    vec3 displayed = lanternReceiverDisplay(lanternBase, lanternFacing, stock * lightMapColor.rgb, gi, nearField);
                     vec4 mapped = vec4(displayed, color.a);
                     bool nativeFog = GiOptions.w != 0 || any(greaterThan(displayed, vec3(0.0)));
                     fragColor = coverage < 1.0 && nativeFog

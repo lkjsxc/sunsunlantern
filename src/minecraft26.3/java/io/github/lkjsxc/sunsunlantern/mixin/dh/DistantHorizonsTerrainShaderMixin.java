@@ -31,40 +31,34 @@ abstract class DistantHorizonsTerrainShaderMixin {
                     layout(location = 7) in vec3 lanternCoarseAlbedo;
                     layout(location = 8) in vec2 lanternCoarseBlockSky;
                     layout(location = 9) in vec3 lanternCoarsePosition;
-                    #include <sunsunlantern:far_shadow.glsl>
+                    #include <sunsunlantern:mesh_light.glsl>
                     #include <sunsunlantern:dh_normal.glsl>
                     void main()""")
                     // Sampling a large LOD quad at its vertices can interpolate light
                     // through a roof. Resolve the same world-space field per fragment.
                     .replace("fragColor = vertexColor;", """
                         fragColor = vertexColor;
-                        bool lanternUseMesh = false;
+                        LanternReceiver lanternTile = LanternReceiver(LANTERN_MISSING, 0.0);
                         vec3 lanternSolved = CoarseGrid.w == 6 ? vec3(0.0) : lanternCoarseValue(
                             lanternCoarseAlbedo, dhNormal(vNormalIndex),
-                            lanternCoarsePosition, CoarseGrid.w, lanternUseMesh);
-                        // fragColor carries Distant Horizons' own light through its texturing below, and
-                        // lanternSolved the tiles'. A tile fades in over the first and out at the end of its reach.
-                        float lanternShown = lanternUseMesh ? 0.0 : CoarseGrid.w != 0 ? 1.0
-                            : lanternCoarseShown(dhNormal(vNormalIndex), lanternCoarsePosition);
+                            lanternCoarsePosition, CoarseGrid.w, lanternTile);
+                        float lanternShown = CoarseGrid.w == 0 ? lanternCoarseShown(lanternTile, lanternCoarsePosition) : 1.0;
                         if (!any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) fragColor.rgb = vec3(0.0);
-                        float lanternNightWeight = lanternShown < 1.0 ? lanternMeshFarWeight(lanternCoarseBlockSky) : 0.0;
-                        vec3 lanternNightMesh = vec3(0.0);
-                        if (lanternNightWeight > 0.0) {
-                            lanternNightMesh = lanternMeshFarShadowed(lanternCoarseAlbedo, dhNormal(vNormalIndex),
-                                lanternCoarseBlockSky.y, lanternCoarsePosition + CoarseFraction.xyz);
+                        LanternMeshLight lanternMesh = LanternMeshLight(vec3(0.0), 0.0);
+                        if (lanternShown < 1.0) {
+                            lanternMesh = lanternMeshLight(lanternCoarseAlbedo, dhNormal(vNormalIndex),
+                                lanternCoarseBlockSky, lanternCoarsePosition, false);
                         }""")
                     .replace("if (vTextureTileId != 0u)", "if (CoarseGrid.w <= 1 && vTextureTileId != 0u)")
                     .replace(tiled, tiled + """
 
-                                lanternNightMesh *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);
+                                lanternMesh.radiance *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);
                                 lanternSolved *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);""")
                     .replace(noise, """
                         if (CoarseGrid.w != 0) {
                             fragColor.rgb = CoarseGrid.w <= 4 ? giToDisplay(lanternSolved) : lanternSolved;
                         } else {
-                            if (lanternNightWeight > 0.0) {
-                                fragColor.rgb = mix(fragColor.rgb, lanternDisplay(lanternNightMesh, CoarseBeam.w), lanternNightWeight);
-                            }
+                            fragColor.rgb = lanternMeshDisplay(fragColor.rgb, lanternMesh, CoarseBeam.w);
                             if (lanternShown > 0.0) {
                                 fragColor.rgb = mix(fragColor.rgb, lanternDisplay(lanternSolved, CoarseBeam.w), lanternShown);
                             }

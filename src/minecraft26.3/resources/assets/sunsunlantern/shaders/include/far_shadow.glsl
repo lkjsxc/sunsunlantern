@@ -44,21 +44,4 @@ float lanternFarSunlit(vec3 local, vec3 normal) {
     if (FarShadowState.x >= 1.0) return now;
     return mix(lanternFarSunlitIn(LanternFarShadow1, FarShadowWindow1, FarShadowState.z, local, normal), now, FarShadowState.x);
 }
-
-// The share of the day's beam that reaches a mesh face: none on a face turned from the Sun or closed to the sky.
-float lanternMeshFarSunShare(vec3 normal, float meshSky, vec3 local) {
-    if (dot(normal, CoarsePrimary.xyz) <= 0.0) return 0.0;
-    return smoothstep(13.0 / 15.0, 1.0, clamp(meshSky, 0.0, 1.0)) * lanternFarSunlit(local, normal);
-}
-
-// lanternMeshFar with the beam only where the Sun reaches.
-vec3 lanternMeshFarShadowed(vec3 albedo, vec3 normal, float meshSky, vec3 local) {
-    float sky = clamp(meshSky, 0.0, 1.0);
-    float moon = max(0.0, CoarsePrimary.y) * smoothstep(0.5, 0.8, CoarsePrimary.y) * max(0.0, normal.y);
-    float sun = max(0.0, dot(normal, CoarsePrimary.xyz));
-    float beam = CoarsePrimary.w * mix(moon, sun, CoarseMesh.w) * smoothstep(13.0 / 15.0, 1.0, sky);
-    if (beam > 0.0) beam *= lanternFarSunlit(local, normal);
-    vec3 reflectance = giToLinear(albedo);
-    return lanternMeshSky(reflectance, normal, sky) + reflectance * CoarseBeam.rgb * beam;
-}
 #endif

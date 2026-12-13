@@ -64,9 +64,10 @@ final class CoarseFieldBuffersTest {
             faces.add(new CoarseAtlas.Face(m.x(), m.y(), m.z(), m.normal(), rgb(m.primary()), rgb(sample.firstBounce()),
                 rgb(sample.higherBounce()), m.skyClass(), m.sunlit(), side ? 0 : m.emission(),
                 m.normal() == 1 && material == VoxelTransport.INSET_TOP, celestial, m.sunDetail(), beam, sky,
-                m.sunlit() && VoxelTransport.colouredBeam(m.solarPrimary().r(), m.solarPrimary().g(), m.solarPrimary().b(), sun)));
+                m.sunlit() && VoxelTransport.colouredBeam(m.solarPrimary().r(), m.solarPrimary().g(), m.solarPrimary().b(), sun),
+                0, m.shadowReach()));
         }
-        return grouped ? CoarseAtlas.grouped(faces, 1) : new CoarseAtlas(faces);
+        return grouped ? CoarseAtlas.grouped(faces, 1, sun) : new CoarseAtlas(faces, sun);
     }
 
     private static float[] rgb(VoxelTransport.Spectrum c) { return new float[]{c.r(), c.g(), c.b()}; }

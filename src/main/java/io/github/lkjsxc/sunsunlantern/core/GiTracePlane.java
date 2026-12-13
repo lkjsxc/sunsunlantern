@@ -30,7 +30,7 @@ public final class GiTracePlane {
     }
 
     private static final int HISTORY = 4 * DiffuseField.LAYERS;
-    private static final int FACE_WORDS = HISTORY + 4;
+    private static final int FACE_WORDS = GiDisplayHistory.LAYERS * 4;
     private final float[] sunTags = new float[GiDisplayHistory.SUN_GROUPS], sunWeights = sunTags.clone();
     private final int size, worldY;
     private FarOptics.CollarFrame collar;

@@ -59,13 +59,13 @@ class FarOpticsTest {
 
     @Test void cacheEdgeConvergesToSharedTransportRadiance() throws Exception {
         String diffuse = shader("include/gi_terrain.glsl");
-        assertTrue(diffuse.contains("coverage = lanternDomainCollar(world, size);"));
+        assertTrue(diffuse.contains("LanternReceiver(LANTERN_SOLVED, lanternDomainCollar(world, size))"));
         assertTrue(diffuse.contains("world - GiCollarBefore.xyz"));
         assertTrue(diffuse.contains("world - GiCollarAfter.xyz"));
         assertTrue(diffuse.contains("smoothstep(0.0, LANTERN_EDGE_BLOCKS, min(edge.x, min(edge.y, edge.z)))"));
         String terrain = source("java/io/github/lkjsxc/sunsunlantern/mixin/WaterShaderSourceMixin.java");
-        assertTrue(terrain.contains("lanternDiffuse(lanternAlbedo.rgb * localTint, coverage, normal)"));
-        assertTrue(terrain.contains("lanternCoarseValue(lanternAlbedo.rgb * localTint,"));
+        assertTrue(terrain.contains("lanternDiffuse(albedo, nearField)"));
+        assertTrue(terrain.contains("lanternReceiverDisplay(albedo, coarseNormal, color.rgb, gi, nearField)"));
         assertTrue(diffuse.contains("smoothstep(float(size) * LANTERN_FULL_RADIUS, float(size) * LANTERN_FAR_RADIUS, radius)"));
         double last = 0.25;
         for (int i = -64; i <= 256; i++) {
@@ -86,13 +86,19 @@ class FarOpticsTest {
         assertEquals(DiffuseTier.FULL, tier(true, true));
         String near = source("java/io/github/lkjsxc/sunsunlantern/mixin/WaterShaderSourceMixin.java");
         String far = source("java/io/github/lkjsxc/sunsunlantern/mixin/dh/DistantHorizonsTerrainShaderMixin.java");
-        assertTrue(near.contains("radiance = mix(coarse, gi, coverage)"));
-        assertTrue(near.contains("lanternDisplay(radiance, GiBeam.w)"));
-        assertTrue(far.contains("vec3 lanternSolved = CoarseGrid.w == 6 ? vec3(0.0) : lanternCoarseValue("));
-        assertTrue(far.contains("lanternCoarsePosition, CoarseGrid.w, lanternUseMesh)"));
-        assertTrue(near.contains("displayed = mix(mesh, displayed, coverage)"));
-        assertTrue(near.contains("if (useMesh) {") && near.contains("lanternMeshFarWeight(lanternBlockSky)"));
-        assertTrue(far.contains("lanternShown < 1.0 ? lanternMeshFarWeight(lanternCoarseBlockSky) : 0.0"));
+        String entity = source("java/io/github/lkjsxc/sunsunlantern/shadow/EntityShaderSource.java");
+        String mesh = shader("include/mesh_light.glsl");
+        for (String adapter : new String[]{near, entity, far}) {
+            assertTrue(adapter.contains("#include <sunsunlantern:mesh_light.glsl>"));
+        }
+        assertTrue(entity.contains("lanternReceiverDisplay(lanternBase, lanternFacing,"));
+        assertTrue(mesh.contains("radiance = mix(coarse, gi, nearField.shown)"));
+        assertTrue(mesh.contains("lanternDisplay(radiance, GiBeam.w)"));
+        assertTrue(mesh.contains("if (nearField.state == LANTERN_REVOKED) return vec3(0.0);"));
+        assertTrue(mesh.contains("if (tile.state != LANTERN_SOLVED) return before;"));
+        assertTrue(far.contains("lanternCoarsePosition, CoarseGrid.w, lanternTile)"));
+        assertTrue(far.contains("lanternMesh = lanternMeshLight("));
+        assertTrue(far.contains("lanternMesh.radiance *= mix("));
         assertTrue(far.contains("mix(fragColor.rgb, lanternDisplay(lanternSolved, CoarseBeam.w), lanternShown)"));
         String defines = source("java/io/github/lkjsxc/sunsunlantern/shadow/DiffuseShaderDefines.java");
         assertTrue(defines.contains("FarOptics.EDGE_BLOCKS"));
@@ -115,6 +121,37 @@ class FarOpticsTest {
                     if (radius >= 16) assertArrayEquals(coarse, blended);
                 }
             }
+        }
+    }
+
+    @Test void aNewReceiverReplacesOnlyTheUncoveredMeshAndCanSettleAtBlack() throws Exception {
+        String coarse = shader("include/coarse_diffuse.glsl");
+        String nearShader = shader("include/gi_terrain.glsl");
+        assertTrue(nearShader.contains("receiver = LanternReceiver(LANTERN_PENDING, 0.0);"));
+        assertTrue(coarse.contains("pending ? LANTERN_PENDING : LANTERN_MISSING"));
+        assertTrue(coarse.contains("LanternReceiver(LANTERN_SOLVED, lanternCoarseAppearance)"));
+        assertTrue(coarse.contains("lanternCoarseAppearance = appearance;"));
+        assertTrue(coarse.contains("if ((flags & 128) != 0) return (flags & 15) != 0;"));
+        String mesh = shader("include/mesh_light.glsl");
+        assertTrue(mesh.contains("mix(before, lanternDisplay(radiance, GiBeam.w), tile.shown)"));
+        // Both ends include the same near contribution. A zero-valued
+        // completed table must still displace the mesh at full appearance.
+        float[] rgb = new float[3];
+        float nativeColor = 0.85f;
+        for (float near : new float[]{0, 0.25f, 1}) {
+            ToneMapping.toDisplay(0.36f, 0.36f, 0.36f, 1, rgb, 0);
+            float before = nativeColor * (1 - near) + near * rgb[0];
+            ToneMapping.toDisplay(near * 0.36f, near * 0.36f, near * 0.36f, 1, rgb, 0);
+            float after = rgb[0];
+            float last = before;
+            for (int i = 0; i <= 100; i++) {
+                float w = i / 100f;
+                float value = before * (1 - w) + after * w;
+                assertTrue(Math.abs(value - last) <= 0.010001);
+                if (i == 0 || near == 1) assertEquals(before, value, 1e-6);
+                last = value;
+            }
+            if (near == 0) assertEquals(0, last);
         }
     }
 }

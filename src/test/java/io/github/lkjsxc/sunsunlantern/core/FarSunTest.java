@@ -10,6 +10,7 @@ import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Domain;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Emitter;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Scene;
 import io.github.lkjsxc.sunsunlantern.core.VoxelTransport.Sun;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -53,6 +54,7 @@ class FarSunTest {
         assertEquals(VoxelTransport.SKY, ray.castSun(GROUND, LOW, 0.5, 1, 0.5, 56, 1));
         assertEquals(VoxelTransport.OCCLUDED, ray.castSun(GROUND, shaded, 0.5, 1, 0.5, 56, 1));
         assertTrue(ray.fullCubeHit);
+        assertEquals(VoxelTransport.Ray.KEEP_SHADE, ray.shadowReach());
         // From x = 40.5 it ends past the wall.
         assertEquals(VoxelTransport.SKY, ray.castSun(GROUND, shaded, 40.5, 1, 0.5, 56, 1));
         // In cells of two blocks the same ray is 28 cells long and asks at the same blocks.
@@ -66,6 +68,9 @@ class FarSunTest {
         };
         assertNotEquals(VoxelTransport.SKY, ray.castSun(roofed, LOW, 40.5, 1, 0.5, 56, 1));
         assertNotEquals(VoxelTransport.SKY, ray.castSun(roofed, shaded, 40.5, 1, 0.5, 56, 1));
+        assertEquals(4, ray.shadowReach(), "the roof is 6.71 blocks along the ray");
+        assertEquals(VoxelTransport.OCCLUDED, ray.castSun(GROUND, shaded, 0.5, 1, 0.5, 56, 1));
+        assertEquals(VoxelTransport.Ray.KEEP_SHADE, ray.shadowReach(), "a local hit cannot outlive its ray");
     }
 
     @Test
@@ -88,6 +93,70 @@ class FarSunTest {
             assertEquals(0, (int) Float.float16ToFloat(image[domain.face(26, 0, 0, 1) * DiffuseField.LAYERS * 4 + 11]));
             assertEquals(0, field.sunDetailRays(), "open ground needs no rays through the cells for it");
         }
+    }
+
+    @Test
+    void nearPublicationKeepsTheFarEdgeEvenWithTheLiveBeam() {
+        boolean save = DiffuseField.liveBeam;
+        try {
+            DiffuseField.liveBeam = true;
+            Sun shaded = LOW.withFar(wall(-32, 0, 80, 36.5f, LOW));
+            var domain = new Domain(20, -4, -8, 16);
+            var field = new DiffuseField(GROUND, domain, shaded, Quality.FULL);
+            field.sunDetail(29, 0, 0, 0);
+            int stride = 6 * DiffuseField.LAYERS * 4;
+            short[] image = new short[16 * 16 * 16 * stride];
+            while (!field.complete()) for (var band : field.advance(10_000_000))
+                System.arraycopy(band.texels(), 0, image, (band.y() * 16 + band.z()) * 16 * stride, band.texels().length);
+            int edge = domain.face(29, 0, 0, 1) * DiffuseField.LAYERS * 4;
+            assertNotEquals(0, image[edge + 11]);
+            assertEquals(31 << 1, (int) Float.float16ToFloat(image[edge + 19]));
+            int clear = domain.face(31, 0, 0, 1) * DiffuseField.LAYERS * 4;
+            assertEquals(0, image[clear + 19]);
+            assertEquals(0, image[clear], "live replaces exactly the white beam");
+            assertEquals(0, field.sunDetailRays());
+        } finally {
+            DiffuseField.liveBeam = save;
+        }
+    }
+
+    @Test
+    void coarseKeysCarryBlockerReachBesideTheUnchangedMask() {
+        Sun overhead = new Sun(0, 1, 0, 1);
+        int slab = VoxelTransport.shape(new float[]{0, 0, 0, 1, 0.5f, 1});
+        Scene scene = new Scene() {
+            public int cell(int x, int y, int z) {
+                if (y == 0 || x == 0 && y == 5 || x == 2 && y == 38) return VoxelTransport.DIFFUSE | 0xffffff;
+                if (x == 1 && y == 5) return slab;
+                return x == 3 && y >= 5 ? VoxelTransport.UNKNOWN : VoxelTransport.AIR;
+            }
+            public boolean openSky(int x, int y, int z) { return x < 3 && y > 0; }
+            public List<Emitter> emitters(int x, int y, int z) { return List.of(); }
+        };
+        var bounds = new CoarseField.Bounds(0, 0, 0, 4, 4, 4);
+        var field = new CoarseField(scene, bounds, overhead, Quality.FULL);
+        while (!field.complete()) field.advance(10_000_000);
+        assertTrue(field.prepareSnapshot(Long.MAX_VALUE));
+        var builder = new CoarseAtlas.Builder(field, scene);
+        while (!builder.complete()) builder.advance(Long.MAX_VALUE);
+        var atlas = builder.result();
+        var keys = ByteBuffer.allocate(atlas.height() * CoarseAtlas.WIDTH * 16);
+        atlas.keys(keys, 0, atlas.height());
+        for (int x = 0; x < 4; x++) {
+            int slot = atlas.slot(x, 0, 0, 1);
+            assertTrue(slot >= 0);
+            int flags = keys.getInt(16 * slot + 12);
+            assertEquals(x < 2 ? 2 : 31, flags >> 15 & 31, "block, slab, distant, unknown at x=" + x);
+            assertEquals(0, atlas.sunDetail(slot));
+        }
+        // A resident distant group can come into range before its replacement arrives.
+        var groups = new CoarseAtlas.Builder(field, scene, bounds, 1);
+        while (!groups.complete()) groups.advance(Long.MAX_VALUE);
+        atlas = groups.result();
+        atlas.keys(keys, 0, atlas.height());
+        int group = atlas.slot(0, 0, 0, 1, true);
+        assertTrue(group >= 0);
+        assertEquals(31, keys.getInt(group * 16 + 12) >> 15 & 31);
     }
 
     @Test

@@ -201,13 +201,8 @@ public final class CoarseTerrain {
             && generation != requestedSource.generation() && generation != tileShown.generation());
     }
 
-    /** The same direction must explain the visibility held by both fields until their shared release. */
+    /** Both fields share the display clock for staged Sun changes. */
     static Source displayedSource() { return tileShown; }
-
-    static float displayedWeight() {
-        var release = RELEASES.get(tileShown.generation());
-        return release == null ? 1 : release.weight(displayClock);
-    }
 
     static boolean unavailable() { return unavailable; }
     public static boolean ready() { return prepared && !unavailable && TILES.ready(); }

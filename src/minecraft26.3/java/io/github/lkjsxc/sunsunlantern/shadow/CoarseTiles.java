@@ -54,7 +54,8 @@ import net.minecraft.world.phys.Vec3;
  * links did not fit in memory takes turns; see {@link #period}.
  *
  * <p>The worker takes the tiles a coming Sun waits for, then a tile that holds a
- * block edit, then the others in a walk outward from the camera; see
+ * block edit, then the others in a walk outward from the camera. Between repeated
+ * edits to one shown tile, a nearby first table gets a turn. See
  * {@link #schedule}. Away from the camera a tile that shows nothing yet or can now complete a
  * provisional table goes before one that is only solved again. A block edited around the camera stops
  * another tile's solve and has the tables that follow it uploaded in a frame;
@@ -1243,6 +1244,19 @@ final class CoarseTiles {
         return false;
     }
 
+    /** A stream of edits to one tile can spend the entire near edit budget while a neighbour
+     * still shows mesh light. Give one ready neighbour its first table between repeats. The edit
+     * stays queued, so another change there cannot interrupt the neighbour or lose the edit's turn. */
+    private boolean startNeighbour(CoarseScene capture, CoarseScene.Snapshot captured, Source leading, long now) {
+        for (Key key : order) {
+            if (!leads(key) || edited.contains(key)) continue;
+            Tile tile = tiles.get(key);
+            if (tile != null && (tile.row >= 0 || tile.stagedRow >= 0)) continue;
+            if (consider(key, capture, captured, leading, now, true) == Step.STARTED) return true;
+        }
+        return false;
+    }
+
     /** Starts the tile whose edit has waited longest and may lead. One whose capture is not
      * read yet goes back to the walk outward. */
     private boolean startEdited(CoarseScene capture, CoarseScene.Snapshot captured, Source leading, long now) {
@@ -1262,6 +1276,9 @@ final class CoarseTiles {
                 Tile held = tiles.get(key);
                 if (held != null && (runningFor(key) != null || uploading != null && uploading.tile == held
                     || again && (held.row >= 0 || held.stagedRow >= 0))) continue;
+                if (level == 0 && near && held != null && held.row >= 0 && lastStarted != null
+                    && lastStarted.edit && lastStarted.tile == held && startNeighbour(capture, captured, leading, now))
+                    return true;
                 Step step = consider(key, capture, captured, leading, now, false);
                 // Its blocks are still changing: it keeps its turn, as above.
                 if (step == Step.STIRRING) continue;

@@ -87,7 +87,8 @@ public final class CoarseField {
 
     /** Primary combines the member's sky sample with exact sun and emitter visibility. */
     public record Member(int x, int y, int z, int normal, int lane, Spectrum primary, Spectrum celestialPrimary,
-                         Spectrum solarPrimary, float skyVisibility, float skyClass, boolean sunlit, int emission, int sunDetail) {
+                         Spectrum solarPrimary, float skyVisibility, float skyClass, boolean sunlit, int emission,
+                         int sunDetail, int shadowReach) {
         public Spectrum emitted() { return CoarseField.emitted(emission); }
     }
 
@@ -149,7 +150,7 @@ public final class CoarseField {
     // Nine values a face: all light, then the Sun's and the sky's without lamps, then the Sun's beam alone.
     private float[] primary;
     private float[] skyVisibility, skyClass;
-    // The Sun on a 3 by 3 grid across a face the shadow's edge crosses (SunDetail's mask), or zero.
+    // Low nine bits hold the original thirds mask. Bits 9..13 bound the reach of its shaded samples.
     private short[] sunDetail;
     // Open addressing from a face's cell and normal to its index plus one.
     private int[] table;
@@ -666,6 +667,7 @@ public final class CoarseField {
             double cosine = VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y()
                 + VoxelTransport.DZ[normal] * sun.z();
             flag(member, THROUGH_LEAVES, sun.power() > 0 && cosine > 0 && ray.crossedPartial);
+            sunDetail[member] = (short) (ray.primary.shadowReach() << 9);
             ray.primary.write(primary, at + 3);
             ray.primary.writeSources(sources, 0);
             System.arraycopy(sources, 0, primary, at + 6, 3);
@@ -681,10 +683,7 @@ public final class CoarseField {
         primaryStarted = false;
         if (++primaryCursor == memberCount) {
             if (edgeDetail) phase = Phase.DETAIL;
-            else {
-                Arrays.fill(sunDetail, 0, memberCount, (short) 0);
-                startBounce();
-            }
+            else startBounce();
         }
     }
 
@@ -696,7 +695,6 @@ public final class CoarseField {
      */
     private void detailStep() {
         int member = detailCursor, normal = memberNormal(member);
-        sunDetail[member] = 0;
         double cosine = VoxelTransport.DX[normal] * sun.x() + VoxelTransport.DY[normal] * sun.y()
             + VoxelTransport.DZ[normal] * sun.z();
         boolean sunlit = flag(member, SUNLIT);
@@ -717,8 +715,12 @@ public final class CoarseField {
                 visibilityRays++;
                 // As in the near field: past a blocker that is not a cube, or coloured glass, the centre's answer stands.
                 if (VoxelTransport.laneLit(ray, hit, sunlit, flag(member, COLOURED_SUN))) mask |= 1 << sample;
+                else {
+                    int reach = cellBlocks == 1 ? ray.shadowReach() : VoxelTransport.Ray.KEEP_SHADE;
+                    sunDetail[member] = (short) Math.max(sunDetail[member], reach << 9);
+                }
             }
-            if (mask != 0 && mask != SunDetail.MASK) sunDetail[member] = (short) mask;
+            if (mask != 0 && mask != SunDetail.MASK) sunDetail[member] |= (short) mask;
         }
         if (++detailCursor == memberCount) startBounce();
     }
@@ -954,7 +956,8 @@ public final class CoarseField {
         float skyClass() { return skyClass[member]; }
         boolean sunlit() { return flag(member, SUNLIT); }
         int emission() { return memberEmission[member]; }
-        int sunDetail() { return sunDetail[member]; }
+        int sunDetail() { return sunDetail[member] & SunDetail.MASK; }
+        int shadowReach() { return sunDetail[member] >> 9; }
         /** The Sun's beam on the face itself, one channel. */
         float beam(int channel) { return primary[9 * member + 6 + channel]; }
         /** All the light on the face itself. */
@@ -1059,7 +1062,7 @@ public final class CoarseField {
                 values.add(new Member(memberX(member), memberY(member), memberZ(member), normal, lane,
                     spectrum(primary, 9 * member), spectrum(primary, 9 * member + 3), spectrum(primary, 9 * member + 6),
                     skyVisibility[member], skyClass[member],
-                    flag(member, SUNLIT), memberEmission[member], sunDetail[member]));
+                    flag(member, SUNLIT), memberEmission[member], sunDetail[member] & SunDetail.MASK, sunDetail[member] >> 9));
             }
             Spectrum first = spectrum(smooth, at), higher = higher(smooth, at);
             Spectrum celestialFirst = hasEmitterLight ? spectrum(smooth, at + 6) : first;

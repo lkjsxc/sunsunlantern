@@ -440,12 +440,16 @@ revoked receiver returns black before filtering, and the diagonal requires both
 intervening faces. Direct-beam faces keep their unfiltered local value. An unseen receiver can fade from coarse lighting. A revoked receiver
 starts from confirmed black. Closing off a source-less room or removing an emitter
 immediately masks both endpoints of its affected receivers. A displayed blend retains the original supersession
-time of its oldest contributing source. At 20 seconds a released replacement takes
+time of its oldest incompatible source. At 20 seconds a released replacement takes
 over immediately, while a still-staged receiver returns to pending until refreshed.
+With a live block atlas, a Sun-only change in an unchanged scene, domain and weather
+issues a revision on the same lifetime. The direct trace and sky and bounce strengths
+follow the current frame. This prevents valid faces timing out into coarse rectangles
+on slow solves. A subsequent incompatible change retires that whole family together.
 The render thread scans the atlas for expired sources only when a supersession reaches its deadline.
 
-The toroidal atlas grows from 7.5 to 9 MiB. Each displayed cell takes 288 bytes.
-A draw can submit 213 radiance cells (61,344 bytes) in at most 16 texture writes
+The toroidal atlas takes 10.5 MiB. Each displayed cell takes 336 bytes.
+A draw can submit 182 radiance cells (61,152 bytes) in at most 16 texture writes
 plus one 32 KiB validity mask. The renderer trims empty row ends and skips the
 largest interior gap of at least four cells. Toroidal wrap and primary admission
 can split those spans further. A partial row resumes on a later draw only while
@@ -531,8 +535,42 @@ They do not attach the shorter 12/18-block donor dependency recorder. Neither
 mask bits nor their Sun index affect primary RGB, visibility class, donor links,
 first bounce, or higher bounce. The first-bounce texel's unused alpha holds nine
 bits and a two-bit Sun index; only mixed masks are stored, and zero means no detail.
-All words are integers below 2048, exactly representable in RGBA16F. The atlas
-keeps its six texels per face and its existing dimensions.
+All mask words are integers below 2048, exactly representable in RGBA16F.
+
+### Live direct visibility
+
+The live beam uses two opposite samples of the current disc per lit fragment.
+One result serves near and coarse coverage and both display endpoints. Face-local
+blue noise rotates the diameter in a basis continuous across zenith. The existing
+block atlas supplies cubes, shape boxes, section skips and leaf paths. The trace
+fades over the last 17 of its 52 blocks. Receiver distance and atlas edges also
+limit its contribution.
+
+The primary and thirds rays already tested the solved direction. Save the
+farthest local obstruction among the shaded samples in two-block units, rounded
+up to 17 (34 blocks). Zero indicates no obstruction. Code 31 preserves shade
+from unknown exits, longer rays, coloured media, far heights or cells without
+block detail. A far lane protects a mixed face conservatively. A local obstruction
+can be replaced where the atlas reaches it. When the solved and live directions
+diverge substantially, the old shade loses authority. No fragment retraces a
+solved direction to find the old caster.
+
+For the near field, bits 1–5 and 6–10 of the emitted-light alpha hold target
+and previous reach, respectively. Bit 0 keeps its inset meaning. A retarget
+retains the mask, class, reach and direction of the same endpoint. A seventh
+RGBA16F texel per face holds both directions, two stereographic coordinates
+each. These survive issue without publication, a zero mask, mask key reuse
+and an interrupted release. The CPU retains one packed direction per target
+slot and one per previous face. Coarse faces use bits 15–19 of their key
+flags and keep each table's direction in the beam and sky alpha channels.
+Compute the held beam and replacement coverage for each source before mixing.
+Only the white beam is omitted from live near RGB.
+The coarse route subtracts the white share it actually holds. Both blend the
+right to replace shade between display endpoints, leaving glass transmission
+with its original solve and masking revoked light. A zero source denominator
+has no strength ratio to apply to the prior endpoint and leaves it unchanged.
+
+### Retained Sun detail
 
 The renderer retains four immutable transport Suns and their ticket camera/radius
 Regions in 192 uniform bytes, separate from the four release-clock groups. Each
@@ -637,10 +675,29 @@ integer hash table. Full voxel positions and normals prevent coarse cells from
 joining opposite sides of thin walls or roofs. Texture allocation checks use
 each format's declared device limits. A failed tile texture is reported and
 selects native renderer routing until the world or quality state is reset;
-failed resources are not retried every frame. The mesh skylight/block-light
-fallback lights a full-cube face only while no tile supplies it: outside the
-captured sections, or in a tile that has not been solved yet. Solved faces take
-no mesh light, and a solved black face stays black. Column load/unload events
+failed resources are not retried every frame.
+
+Terrain, entities and Distant Horizons use the same receiver contract. A
+missing face can be outside capture or absent from a completed table. An
+in-bounds tile without a published table is pending. Either can use mesh
+light. A revoked near cell holds black until replacement. Solved light has
+an independent display fraction, even at zero radiance. A new face repeats
+the receiver search over the retained directory rows. If a merged or
+borrowed face supplied the pixel, its radiance fades into the new one in
+linear light. Only uncovered shares fade from the mesh. The directory
+retains one previous row per tile, so an interrupted exchange can start
+at the last target. DH applies its reach fade separately. A fully displayed
+black face stays black.
+
+`mesh_light.glsl` evaluates sky and primary light from the mesh while
+preserving native block light. Terrain and DH share one height query per
+estimate. Terrain keeps its native sunlit colour by day. Entities bind no
+heights and use only the night estimate. DH applies its tile texture to
+linear radiance before display. Terrain checks captured emission in the
+live block atlas before borrowing a receiver and uses high baked block
+light as a proxy only where that evidence is unavailable.
+
+Column load/unload events
 change residency, not captured geometry. Immutable section images survive
 within the capture overlap; a reload or recapture with the same voxels, heights
 and sources keeps the old image, and tiles compare sections by that identity.
@@ -931,10 +988,10 @@ celestial proposal is pinned while the tiles within one tile of the camera
 solve for it and upload their tables beside the ones shown; ordinary near
 geometry and source edits continue with the admitted Sun. Only a proposal those
 tiles hold whole on the GPU is admitted to near publication, after the prior
-celestial release has settled. During staging, both fields keep the displayed
-Sun direction for checking whether a nearby caster explains a solved shadow.
-A staged near row reads its previous visibility class and 3 × 3 mask for that
-check. Adjacent rows select their own endpoints independently. The live rays,
+celestial release has settled. During staging, each face keeps the source
+direction of each displayed endpoint for checking whether a nearby caster
+explains its shadow. A staged near row reads its previous visibility class,
+direction, reach and 3 × 3 mask for that check. Adjacent rows select their own endpoints independently. The live rays,
 beam strength and sky colour still follow the current frame. The accepted
 near ticket releases the new direction, near field and those tiles from the
 same clock and phase zero. During that fade the near shader tests the
@@ -962,8 +1019,8 @@ the maximum channel of its authored vertex RGB, captured before Sodium multiplie
 scalar baked AO and directional shade. The shader interpolates that 8-bit magnitude and
 restores it to the shared local and coarse receiver tint. This preserves biome magnitude on uniform tints.
 Baked RGB quantization still limits hue at very deep AO. A completely black baked colour
-contains no recoverable hue. Both solved routes use this same pre-AO tint; only
-the explicit unknown-section fallback consumes the original baked light. DH
+contains no recoverable hue. Both solved routes use this same pre-AO tint.
+The mesh fallback consumes the original baked light. DH
 removes its provider-authored directional shade using the same pinned provider
 values before applying the shared receiver material rule.
 
@@ -988,9 +1045,9 @@ adapter (including a future Voxy adapter) must:
   or premultiplied alpha. Certify composition order, fog ownership and fade
   separately. Decline replacement if the stage cannot guarantee these.
 - Feed the material tint, stable world-face location and normal to
-  `lanternCoarseLinear`, binding the shared coarse key/radiance tables and
-  captured-section mask. Borrow the displayed quantized Sun and the frozen per-view
-  exposure. Mesh block/sky light is reserved for explicitly uncaptured sections.
+  `lanternCoarseValue`, binding the shared coarse key and radiance tables.
+  Borrow the displayed quantized Sun and the frozen per-view exposure. Use
+  `LanternReceiver` to select and fade out mesh light as faces appear.
   `DiffuseShaderDefines` retains the near edge taper and 8-to-16-block camera
   taper. Native LOD geometry, material detail and seam fade remain provider-owned.
 - Expose only the supported manual-display SDR path (RGBA8_UNORM, one color

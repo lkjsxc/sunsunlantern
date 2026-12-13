@@ -345,6 +345,65 @@ class CoarseSceneTest {
         assertEquals(0, settled.started());
     }
 
+    private static CoarseTiles.Store testStore() {
+        return new CoarseTiles.Store(new CoarseTileDirectory(1024)) {
+            @Override CommandEncoder encoder() { return null; }
+            @Override void writeKeys(CommandEncoder encoder, ByteBuffer staging, int row, int count) {}
+            @Override void writeLight(CommandEncoder encoder, ByteBuffer staging, int row, int count) {}
+        };
+    }
+
+    @ParameterizedTest(name = "neighbour has receivers = {0}")
+    @ValueSource(booleans = {true, false})
+    void repeatedEditsLeaveATurnForOneNearbyFirstTable(boolean neighbour) {
+        var scene = scene(floor(List.of()));
+        if (neighbour) scene.set(4, 0, floor(List.of()));
+        var edited = new CoarseTiles.Key(0, 0, 0);
+        var next = new CoarseTiles.Key(1, 0, 0);
+        var target = new GiCelestialAdmission.Source(1, SUN);
+        var tasks = new ArrayDeque<Runnable>();
+        var tiles = new CoarseTiles(0, testStore(), 1, tasks::add);
+        var staging = ByteBuffer.allocate(CoarseTiles.UPLOAD_ROWS * CoarseAtlas.ROW_BYTES);
+        class Frames {
+            int tick;
+            void draw() {
+                assertTrue(tiles.update(scene, scene.publish(), new Vec3(1, 1, 1), target, target,
+                    generation -> null, tick * .05, Quality.FAST, staging, ++tick * 50_000_000L, true));
+            }
+            void edit(int x) {
+                scene.blockEdited(new BlockPos(x, 2, 2), new GiScene.Edit(VoxelTransport.AIR, WHITE,
+                    false, false, null, null), 0);
+                draw();
+            }
+        }
+        var frames = new Frames();
+        frames.edit(1);
+        var first = tiles.runningFor(edited);
+        assertTrue(first.edit);
+        frames.edit(2);
+        assertSame(first, tiles.runningFor(edited));
+        tasks.remove().run();
+        frames.draw();
+        assertTrue(first.tile.row >= 0);
+        if (neighbour) {
+            var adjacent = tiles.runningFor(next);
+            assertNotNull(adjacent);
+            assertFalse(adjacent.edit);
+            frames.edit(3);
+            assertSame(adjacent, tiles.runningFor(next));
+            tasks.remove().run();
+            frames.draw();
+            assertTrue(adjacent.tile.row >= 0);
+        }
+        // The farther tile at section eight never gets ahead of the pending edit.
+        var repeat = tiles.runningFor(edited);
+        assertNotNull(repeat);
+        assertTrue(repeat.edit);
+        assertSame(scene.snapshot(), repeat.scene);
+        assertEquals(WHITE, repeat.scene.cell(neighbour ? 3 : 2, 2, 2));
+        assertEquals(neighbour ? 3 : 2, tiles.started());
+    }
+
     @ParameterizedTest(name = "return while original solve pending = {0}")
     @ValueSource(booleans = {true, false})
     void clientDiscReentryRefreshesAnIdenticalHandoffOnce(boolean pending) {
@@ -368,12 +427,7 @@ class CoarseSceneTest {
         var target = new GiCelestialAdmission.Source(1, SUN);
         // Keep the real directory, worker code and update order. Only defer the executor and omit GPU writes.
         var tasks = new ArrayDeque<Runnable>();
-        var store = new CoarseTiles.Store(new CoarseTileDirectory(1024)) {
-            @Override CommandEncoder encoder() { return null; }
-            @Override void writeKeys(CommandEncoder encoder, ByteBuffer staging, int row, int count) {}
-            @Override void writeLight(CommandEncoder encoder, ByteBuffer staging, int row, int count) {}
-        };
-        var tiles = new CoarseTiles(0, store, 2, tasks::add);
+        var tiles = new CoarseTiles(0, testStore(), 2, tasks::add);
         var staging = ByteBuffer.allocate(CoarseTiles.UPLOAD_ROWS * CoarseAtlas.ROW_BYTES);
         class Frames {
             int tick;
