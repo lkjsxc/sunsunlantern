@@ -62,7 +62,8 @@ final class StoredChecks implements LongFunction<FullDataSourceV2> {
                 put(source, x, z, span(air, 8, 24), span(stone, 0, 8));
         } else if (position == FIRST && child != Child.EMPTY) {
             int air = id(source, Blocks.AIR), stone = id(source, Blocks.STONE), torch = id(source, Blocks.TORCH);
-            put(source, child == Child.MOVED ? 7 : 3, 3, span(child == Child.MALFORMED ? 99 : air, 9, 23),
+            int ceiling = child == Child.MOVED ? 64 : 33;
+            put(source, child == Child.MOVED ? 7 : 3, 3, span(child == Child.MALFORMED ? 99 : air, 9, ceiling - 9),
                 span(torch, 8, 1), span(stone, 0, 8));
         }
         return source;
@@ -75,8 +76,22 @@ final class StoredChecks implements LongFunction<FullDataSourceV2> {
         int water = id(raw, Blocks.WATER), air = id(raw, Blocks.AIR);
         put(raw, 0, 0, span(99, 8, 24), span(water, 0, 8));
         put(raw, 1, 0, span(air, 8, 24), span(water, 0, 8));
-        var tops = DhCoarseArchive.tops(raw, 32);
+        var tops = DhCoarseArchive.tops(raw, -32, 32);
         if (tops[0] != FarShadowField.NONE || tops[1] != 8) throw new AssertionError("raw heights");
+        // Both saved ceiling-air encodings at the overworld floor. Never accept a padded
+        // solid, a gap, an overlap or an arbitrary out-of-world top.
+        var padded = FullDataSourceV2.createEmpty(PARENT);
+        air = id(padded, Blocks.AIR);
+        water = id(padded, Blocks.WATER);
+        put(padded, 0, 0, span(air, 127, 258), span(water, 0, 127));
+        put(padded, 1, 0, span(air, 127, 321), span(water, 0, 127));
+        put(padded, 2, 0, span(water, 127, 258), span(water, 0, 127));
+        put(padded, 3, 0, span(air, 127, 258), span(water, 0, 126));
+        put(padded, 4, 0, span(air, 127, 321), span(water, 0, 128));
+        put(padded, 5, 0, span(air, 127, 259), span(water, 0, 127));
+        var sky = DhCoarseArchive.tops(padded, -64, 384);
+        for (int x = 0; x < 6; x++)
+            if (sky[x] != (x < 2 ? 127 : FarShadowField.NONE)) throw new AssertionError("ceiling padding " + x);
         var archive = new DhLevelArchive(1);
         var scene = new CoarseScene(1, new TerrainProvider() {
             @Override public boolean enabled() { return true; }

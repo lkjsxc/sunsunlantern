@@ -482,6 +482,18 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
         }
     }
 
+    private static final byte MATERIAL = 1, EXPLICIT_AIR = 2, BLOCKS_HEIGHT = 3;
+
+    /** DH 3.3.4 stored air can end at 385 or 448 in a 384-block world starting at -64.
+     * Only clip that explicit ceiling air. In-world coverage must still be exact. */
+    private static boolean addSpan(ArchiveColumn column, long point, byte kind, int minY, int height) {
+        int bottom = FullDataPointUtil.getBottomY(point), length = FullDataPointUtil.getHeight(point);
+        int top = bottom + length;
+        if (kind == EXPLICIT_AIR && bottom < height && top > height
+            && (top == height + 1 || top == (long) height - minY)) length = height - bottom;
+        return column.add(bottom, length, kind > 0, kind == BLOCKS_HEIGHT);
+    }
+
     /**
      * The light blocks under one section of merged cells, for each of its 16 chunks of cells. Distant
      * Horizons keeps the most common block of a merged cell, so a torch is not in the cells it draws;
@@ -503,14 +515,14 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
             try {
                 if (blocks.isEmpty) continue;
                 var states = new BlockState[blocks.mapping.getMaxValidId() + 1];
-                var mapped = new boolean[states.length];
+                var kinds = new byte[states.length];
                 boolean any = false;
                 for (int id = 0; id < states.length; id++) {
                     var wrapper = blocks.mapping.getBlockStateWrapper(id);
                     if (wrapper == null) continue;
-                    if (wrapper.isAir()) mapped[id] = true;
+                    if (wrapper.isAir()) kinds[id] = EXPLICIT_AIR;
                     else if (wrapper.getWrappedMcObject() instanceof BlockState state) {
-                        mapped[id] = true;
+                        kinds[id] = MATERIAL;
                         if (state.getLightEmission() > 0) { states[id] = state; any = true; }
                     }
                 }
@@ -523,8 +535,7 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
                     for (int i = 0; i < column.size(); i++) {
                         long point = column.getLong(i);
                         int id = FullDataPointUtil.getId(point);
-                        if (!evidence.add(FullDataPointUtil.getBottomY(point), FullDataPointUtil.getHeight(point),
-                            id >= 0 && id < mapped.length && mapped[id], false)) break;
+                        if (!addSpan(evidence, point, id >= 0 && id < kinds.length ? kinds[id] : 0, minY, height)) break;
                         emits |= states[id] != null;
                     }
                     if (!emits || !evidence.complete()) continue;
@@ -563,19 +574,19 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
         if (world == null || !(apiLevel instanceof ILevelWrapper wrapper)) return null;
         var dhLevel = world.getLevel(wrapper);
         if (dhLevel == null) return null;
-        int height = apiLevel.getMaxHeight();
-        return tops(stored(dhLevel, DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ)), height);
+        int minY = apiLevel.getMinHeight(), height = apiLevel.getMaxHeight();
+        return tops(stored(dhLevel, DhSectionPos.encode((byte) (6 + level), sectionX, sectionZ)), minY, height);
     }
 
-    static float[] tops(FullDataSourceV2 source, int worldHeight) {
+    static float[] tops(FullDataSourceV2 source, int minY, int worldHeight) {
         if (source == null) return null;
         float[] tops = new float[64 * 64];
         Arrays.fill(tops, io.github.lkjsxc.sunsunlantern.core.FarShadowField.NONE);
         try {
             if (source.isEmpty) return tops;
             var blocksHeight = Heightmap.Types.MOTION_BLOCKING.isOpaque();
-            // 0 not looked at, 1 stops the Sun, 2 does not, -1 missing mapping.
-            byte[] stops = new byte[source.mapping.getMaxValidId() + 1];
+            // Zero until classified, -1 for an invalid mapping.
+            byte[] kinds = new byte[source.mapping.getMaxValidId() + 1];
             var evidence = new ArchiveColumn(worldHeight);
             for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {
                 var column = source.tryGetColumnAtRelPos(x, z);
@@ -583,18 +594,17 @@ final class DhCoarseArchive implements TerrainProvider.Blocks {
                 evidence.reset();
                 for (int i = 0; i < column.size(); i++) {
                     long point = column.getLong(i);
-                    int id = FullDataPointUtil.getId(point), height = FullDataPointUtil.getHeight(point);
-                    boolean inRange = id >= 0 && id < stops.length;
-                    if (inRange && stops[id] == 0) {
+                    int id = FullDataPointUtil.getId(point);
+                    boolean inRange = id >= 0 && id < kinds.length;
+                    if (inRange && kinds[id] == 0) {
                         var block = source.mapping.getBlockStateWrapper(id);
-                        if (block == null) stops[id] = -1;
-                        else if (block.isAir()) stops[id] = 2;
+                        if (block == null) kinds[id] = -1;
+                        else if (block.isAir()) kinds[id] = EXPLICIT_AIR;
                         else if (block.getWrappedMcObject() instanceof BlockState state)
-                            stops[id] = blocksHeight.test(state) ? (byte) 1 : 2;
-                        else stops[id] = -1;
+                            kinds[id] = blocksHeight.test(state) ? BLOCKS_HEIGHT : MATERIAL;
+                        else kinds[id] = -1;
                     }
-                    if (!evidence.add(FullDataPointUtil.getBottomY(point), height,
-                        inRange && stops[id] > 0, inRange && stops[id] == 1)) break;
+                    if (!addSpan(evidence, point, inRange ? kinds[id] : 0, minY, worldHeight)) break;
                 }
                 tops[x + 64 * z] = evidence.standingTop();
             }

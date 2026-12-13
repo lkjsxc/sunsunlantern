@@ -881,7 +881,9 @@ Disabling the DH archive leaves the height reader available. A refused height
 read is retried and keeps any prior data. A completed tile can have no tops.
 Each DH column must have mapped, nonoverlapping spans covering the world
 height, including explicit air, before it can provide a standing height or
-minority lights. Unknown heights cast nothing and confer no sky evidence.
+minority lights. The DH adapter clips its two saved ceiling-air encodings
+at the world ceiling. A refused block-detail child defers its whole merged
+section. Unknown heights cast nothing and confer no sky evidence.
 Readers advance past a failed section and retry it on a later pass.
 Run `gradle --no-daemon -I tools/coarse/dh/init.gradle archiveChecks` on
 26.3 to exercise concurrent DH decoding and the shared uniform section cache.
