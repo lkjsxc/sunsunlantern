@@ -33,7 +33,11 @@ final class SceneReplay {
                 int column = k.x() - b.x() + b.width() * (k.z() - b.z());
                 scenes[l].set(column, k.y(), e.input() == null ? null : e.input().image());
             }
-            case PUBLISH -> scenes[l].publish(l == 0 ? null : scenes[0].snapshot());
+            case PUBLISH -> {
+                var a = e.extra();
+                scenes[l].receiverHole(a.length == 0 ? null : new CoarseScene.Hole(a[0], a[1], a[2], a[3]));
+                scenes[l].publish(l == 0 ? null : scenes[0].snapshot());
+            }
             case HEIGHT_WINDOW -> {
                 origin = k;
                 heights.keySet().removeIf(key -> !inside(key));

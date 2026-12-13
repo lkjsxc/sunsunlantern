@@ -392,7 +392,7 @@ final class CoarseScene {
         if (!next.equals(bounds)) move(next, camera.getY() >> shift);
         Hole nextHole = levelHole(level, camera.getX(), camera.getZ(), levelArchive.nearest(),
             new int[] {inner.sectionX(), inner.sectionZ(), inner.sectionWidth(), inner.sectionDepth()});
-        if (!java.util.Objects.equals(nextHole, hole)) { hole = nextHole; changed = true; }
+        receiverHole(nextHole);
         levelArchive.request(client, bounds);
         long deadline = System.nanoTime() + CAPTURE_NS;
         if (LIVE != null) LIVE.frame(this.level, camera.getX(), camera.getY(), camera.getZ(), deadline);
@@ -424,6 +424,10 @@ final class CoarseScene {
         int tz0 = Math.max(Math.ceilDiv(inner[1] << 4, tile), Math.ceilDiv(cameraZ - nearest, tile));
         int tz1 = Math.min(Math.floorDiv(inner[1] + inner[3] << 4, tile), Math.floorDiv(cameraZ + nearest, tile)) - 1;
         return tx1 >= tx0 && tz1 >= tz0 ? new Hole(tx0 * TILE, tz0 * TILE, (tx1 + 1) * TILE - 1, (tz1 + 1) * TILE - 1) : null;
+    }
+
+    void receiverHole(Hole nextHole) {
+        if (!java.util.Objects.equals(nextHole, hole)) { hole = nextHole; changed = true; }
     }
 
     Snapshot publish() { return publish(null); }

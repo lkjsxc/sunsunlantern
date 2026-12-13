@@ -216,7 +216,8 @@ final class NativeColumns {
         var old = stack.pages[y];
         if (old == null && e.input() == null) return;
         dirtyTops.clear();
-        var page = e.input() == null ? null : build(e, old);
+        var below = y == 0 ? null : stack.pages[y - 1];
+        var page = e.input() == null ? null : build(e, old, below);
         long next = charged - (old == null ? 0 : old.bytes) + (page == null ? 0 : page.bytes);
         if (old == null && pages == EVICTIONS || next > RESIDENT) throw new IllegalStateException("resident limit " + next);
         if (old != null) { stack.count--; pages--; }
@@ -238,9 +239,20 @@ final class NativeColumns {
         }
     }
 
-    private Page build(Event e, Page old) {
+    private Page build(Event e, Page old, Page below) {
         var input = e.input();
         var image = input.image();
+        // Canonical OPEN has a shared sky array and no payload. A replacement of non-air
+        // still has to invalidate parents and standing tops, so it follows the normal path.
+        if (input.geometry() == 0 && input.flags() == null && (old == null || old.runs == OPEN))
+            return new Page(input.id(), 0, e.revision(), e.time(), e.edit(), image.archived(), false,
+                image.sources(), image.data().tops(), OPEN, OPEN_PARENTS, 192);
+        // Trusted image IDs are unique over the recording. Reserve the full cost on each
+        // reference so eviction can release either page independently.
+        var same = old == null ? below : old;
+        if (same != null && same.id == input.id())
+            return new Page(same.id, same.geometry, e.revision(), e.time(), e.edit(), same.archived,
+                same.receivers, same.sources, same.tops, same.runs, same.parents, same.bytes);
         boolean fine = e.key().level() == 0;
         long[][] runs = old == null ? OPEN : old.runs;
         long[] parents = old == null ? OPEN_PARENTS : old.parents;

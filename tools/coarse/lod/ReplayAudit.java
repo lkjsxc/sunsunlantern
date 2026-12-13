@@ -124,7 +124,8 @@ final class ReplayAudit {
         for (int y = 0; y < b.height(); y++) {
             var f = known.get(new Key(key.level(), key.x(), b.y() + y, key.z()));
             if (f == null) {
-                check(Float.isNaN(nativeData.standing(key, 0)), "missing interval was filled");
+                for (int c = 0; c < 256; c++)
+                    check(Float.isNaN(nativeData.standing(key, c)), "missing interval was filled");
                 return;
             }
             stack[y] = f.input;
@@ -200,6 +201,7 @@ final class ReplayAudit {
         var hole = a.length == 0 ? null : new CoarseScene.Hole(a[0], a[1], a[2], a[3]);
         if (!java.util.Objects.equals(hole, holes[level])) { holes[level] = hole; recount(); }
         var snapshot = control.scenes[level].snapshot();
+        check(java.util.Objects.equals(hole, snapshot.hole()), "receiver hole");
         for (var it = changed.iterator(); it.hasNext();) {
             var k = it.next();
             if (k.level() != level) continue;

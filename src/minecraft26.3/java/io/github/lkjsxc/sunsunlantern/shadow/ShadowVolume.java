@@ -338,6 +338,9 @@ final class ShadowVolume implements OpenAirSections.Source<ShadowVolume.Transpor
                 if (LIVE != null) LIVE.patch(old, patched, sy == editedY ? cell : -1, LIVE.edited);
                 // The shadow grid owns its source list and consumes it when capture() runs.
                 sections[slot] = new Section(section.blocks(), section.columnMasks(), section.shapes(), section.sources(), section.hasLantern(), patched);
+            } else if (LIVE != null && sy == editedY && editableCells.get(slot)) {
+                // Until sealTransportEdits(), further edits may mutate the same private array.
+                LIVE.patch(old, old, cell, LIVE.edited);
             }
             if (sy == editedY || editableTops.get(slot)) dirty(level, sx, sy, sz);
         }
