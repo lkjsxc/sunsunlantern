@@ -23,7 +23,7 @@ the bounce effect.
 | Fabric with the stock renderer | Apply to near opaque terrain when section meshes are built. | The 26.3 client builds that terrain through `SectionCompiler` and `ModelBlockRenderer`. |
 | Fabric with Sodium 0.9.2 | Apply the same field in Sodium's near-terrain mesher. Load its hook only when Sodium is installed. | The pinned jar uses its own `ChunkBuilderMeshingTask` and `BlockRenderer`, bypassing the stock terrain mesher. |
 | Sodium + Iris 1.11.7 | Detect the installation, log the decision once and leave the effect off. | Iris's jar patches Sodium's block renderer, chunk vertex format and chunk shader path. Its pinned OpenGL route has loaded in the earlier software harness. |
-| Distant Horizons 3.3.4 | Share daytime haze with its Blaze3D renderer. Sample only loaded, full-resolution chunks for lighting. | The pinned DH jar keeps its own LOD colour, depth and lighting. |
+| Distant Horizons 3.3.4 | On 26.3, share atmospheric haze and GI receivers with its Blaze3D renderer. Read archived blocks, merged cells and far heights through the terrain provider. | The pinned DH jar supplies LOD geometry and the stored terrain for these reads. |
 | Voxy 0.2.20-beta | Allow supported GL routes. Sample only loaded, full-resolution chunks. | Voxy has its own LOD mesh pipeline and shader interface. Prior runs passed on GL 4.6 via Mesa Zink. That jar rejects native Vulkan and failed on llvmpipe GL 4.5. |
 | Vitrail 0.13.0-beta | Detect the installation, log the decision once and leave the effect off. | Its jar patches Sodium's block renderer, chunk format and renderer initialization. The pinned Vulkan path has loaded with DH in the earlier harness. |
 
@@ -853,6 +853,29 @@ outside the reach, such as that cave far below the surface, do not disturb a
 tile. Tiles carry no held light, whose reach ends inside the near field's
 taper. Light bounced more than once from beyond the collar is slightly low at
 a tile's edge.
+
+### Terrain and height inputs (26.3)
+
+`TerrainProvider` supplies block and merged-cell readers to the existing
+`CoarseScene` capture. `TerrainProviders` selects the pinned Distant Horizons
+3.3.4 adapter independently of the render passes in `FarProviderDiscovery`.
+Without it the capture still reads the client's own sections. A reader that
+has no result yet leaves the column alone. A completed first attempt allows
+surrounding tiles to proceed even if the column remains unknown. Withdrawing
+an archive range removes its images. Captured air carries its own sky evidence.
+Once the client captures a section, the archive can replace it only with
+terrain from an edit observed after client unload.
+
+`Snapshot.terrain` exposes a read-only `TerrainSection` over the same image,
+including material, column tops, archive provenance, receiver candidates and
+the physical sources. A light can survive a merge even when its material is in
+the minority. Only a successful receiver lookup proves that a face has been
+solved, and a result of zero is valid.
+
+The provider opens a separate height reader per world. Its identity keeps
+late work from another world out of both the solver and the GPU textures.
+Disabling the DH archive leaves the height reader available. A refused height
+read is retried and keeps any prior data. A completed tile can have no tops.
 
 Distant Horizons terrain that shows no tile, past the tiles' reach or before a
 tile is solved, takes the open-sky model: sky light by the mesh's own sky value
