@@ -197,57 +197,87 @@ vec2 lanternLiveTrace(vec3 start, vec3 direction) {
     return vec2(solid, (1.0 - solid) * canopy);
 }
 
+vec3 lanternLiveStart(vec3 at, vec3 facing) {
+    return at + 0.025 * facing;
+}
+
+vec3 lanternLiveAxis(vec3 facing) {
+    vec3 axis = abs(facing);
+    return axis.x > max(axis.y, axis.z) ? vec3(1, 0, 0) : axis.y >= axis.z ? vec3(0, 1, 0) : vec3(0, 0, 1);
+}
+
 // Opposite points give an unbiased centre for every fragment. The diameter turns over the
 // face. Rotate from zenith continuously, including through the old basis switch at y=0.95.
-float lanternLiveVisibility(vec3 start, vec3 sun, vec3 surface, vec3 axis) {
+vec3 lanternLiveOffset(vec3 surface, vec3 sun, vec3 axis) {
     vec3 across = vec3(1.0, 0.0, 0.0) - (sun.x / (1.0 + sun.y)) * (sun + vec3(0, 1, 0));
     float phase = lanternLivePhase(surface, axis);
-    vec3 offset = 0.025 * (cos(phase) * across + sin(phase) * cross(across, sun));
+    return 0.025 * (cos(phase) * across + sin(phase) * cross(across, sun));
+}
+
+vec3 lanternLiveDirection(vec3 sun, vec3 offset, int ray) {
+    return normalize(sun + (ray == 0 ? offset : -offset));
+}
+
+float lanternLiveVisibility(vec3 start, vec3 sun, vec3 surface, vec3 axis) {
+    vec3 offset = lanternLiveOffset(surface, sun, axis);
     // Keep a single call site. Separate traces caused bright seams on software renderers.
     vec2 occlusion = vec2(0.0);
     for (int ray = 0; ray < 2; ray++) {
-        occlusion += lanternLiveTrace(start, normalize(sun + (ray == 0 ? offset : -offset)));
+        occlusion += lanternLiveTrace(start, lanternLiveDirection(sun, offset, ray));
     }
     occlusion *= 0.5;
     float transmission = occlusion.y > 0.0 ? lanternLiveCanopy(start, sun) : 0.0;
     return max(0.0, 1.0 - occlusion.x - occlusion.y * (1.0 - transmission));
 }
 
+// A teleport clears entering sections before capture. Walk only the sections up to
+// the retained blocker. A cleared slot cannot justify lifting the solved shadow.
+bool lanternLiveCaptured(vec3 start, vec3 direction, float reach) {
+    vec3 end = start + reach * direction;
+    if (!inVolume(ivec3(floor(start))) || !inVolume(ivec3(floor(end)))) return false;
+    ivec3 section = ivec3(start) >> 4;
+    ivec3 last = ivec3(end) >> 4;
+    for (;;) {
+        if ((worldVoxel(section << 4, GiLiveAtlas.xyz).g & 128) == 0) return false;
+        if (all(equal(section, last))) return true;
+        ivec3 step = sign(last - section);
+        vec3 next = vec3((section + max(step, 0)) << 4);
+        vec3 distance = abs(next - start) / max(abs(direction), vec3(0.000001));
+        distance = mix(distance, vec3(1e9), equal(section, last));
+        section += step * ivec3(lessThanEqual(distance, vec3(min(distance.x, min(distance.y, distance.z)))));
+    }
+}
+
 // Coverage on which this frame's trace can replace the solved white beam. The solver
 // already followed the centre and its thirds. Reach in pairs of blocks is the furthest
 // blocker on those rays. 31 includes far heights, unsupported media and unknown exits.
 // Only override local shade if the volume can see that far from this fragment.
-float lanternLiveCoverage(float visibility, float share, int reach, vec3 solved) {
+float lanternLiveCoverage(float visibility, float share, int reach, vec3 solved, vec3 facing) {
     if (visibility < 1.0 || visibility >= 5.0) return 0.0;
     if (share >= 1.0 || reach == 0) return 1.0;
+    // When the Moon takes over, a solve for the Sun says nothing about its shadow.
+    float agreed = smoothstep(0.978, 0.9976, dot(solved, GiLiveSun.xyz));
     float local = 0.0;
-    if (reach < 31) {
-        vec3 start = GiLiveCamera.xyz + lanternGiPosition;
-        vec3 end = start + (2.0 * float(reach)) * solved;
+    if (reach < 31 && agreed > 0.0) {
+        vec3 at = GiLiveCamera.xyz + lanternGiPosition;
+        float distance = 2.0 * float(reach);
+        vec3 end = at + distance * solved;
         vec3 edge = min(end, vec3(16 * SECTION_COUNTS) - end);
         local = smoothstep(1.0, 3.0, min(edge.x, min(edge.y, edge.z)));
-        // A teleport clears entering sections before their capture. An empty
-        // slot cannot justify lifting solved shade. Check the captured flag
-        // once per section up to the old blocker, including the face's own.
-        if (local > 0.0 && inVolume(ivec3(floor(start)))) {
-            ivec3 section = ivec3(start) >> 4;
-            ivec3 last = ivec3(end) >> 4;
-            for (;;) {
-                if ((worldVoxel(section << 4, GiLiveAtlas.xyz).g & 128) == 0) {
+        if (local > 0.0) {
+            // Either live ray can enter a section that the solved centre missed.
+            // Use the same face bias, disc phase and directions as the trace.
+            vec3 offset = lanternLiveOffset(at, GiLiveSun.xyz, lanternLiveAxis(facing));
+            for (int ray = -1; ray < 2; ++ray) {
+                vec3 start = ray < 0 ? at : lanternLiveStart(at, facing);
+                vec3 direction = ray < 0 ? solved : lanternLiveDirection(GiLiveSun.xyz, offset, ray);
+                if (!lanternLiveCaptured(start, direction, distance)) {
                     local = 0.0;
                     break;
                 }
-                if (all(equal(section, last))) break;
-                ivec3 step = sign(last - section);
-                vec3 next = vec3((section + max(step, 0)) << 4);
-                vec3 distance = abs(next - start) / max(abs(solved), vec3(0.000001));
-                distance = mix(distance, vec3(1e9), equal(section, last));
-                section += step * ivec3(lessThanEqual(distance, vec3(min(distance.x, min(distance.y, distance.z)))));
             }
         }
     }
-    // When the Moon takes over, a solve for the Sun says nothing about its shadow.
-    float agreed = smoothstep(0.978, 0.9976, dot(solved, GiLiveSun.xyz));
     return 1.0 - agreed * (1.0 - local) * (1.0 - share);
 }
 
@@ -269,9 +299,8 @@ vec3 lanternLiveBeam(vec3 facing, vec3 lit, float held, float coverage, vec3 bea
     float seen = 0.0;
     if (cosLive > 0.0 && coverage > 0.0) {
         if (lanternLiveSeen < 0.0) {
-            vec3 axis = abs(facing);
-            axis = axis.x > max(axis.y, axis.z) ? vec3(1, 0, 0) : axis.y >= axis.z ? vec3(0, 1, 0) : vec3(0, 0, 1);
-            lanternLiveSeen = lanternLiveVisibility(at + 0.025 * facing, GiLiveSun.xyz, at, axis);
+            lanternLiveSeen = lanternLiveVisibility(lanternLiveStart(at, facing), GiLiveSun.xyz, at,
+                lanternLiveAxis(facing));
         }
         seen = lanternLiveSeen * coverage;
     }

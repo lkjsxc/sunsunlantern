@@ -103,10 +103,10 @@ vec3 lanternCoarseLamps = vec3(0.0);
 #ifdef LANTERN_GI_TERRAIN
 // Solved white beam to remove and share allowed to trace. Glass keeps its own beam.
 vec2 lanternCoarseDirect = vec2(0.0);
-vec2 lanternCoarseCoverage(vec4 endpoint, float difference, vec3 solved, float cosine) {
+vec2 lanternCoarseCoverage(vec4 endpoint, float difference, vec3 solved, float cosine, vec3 facing) {
     if (endpoint.x >= 5.0) return vec2(0.0);
     float share = clamp(float(endpoint.x >= 3.0) + difference, 0.0, 1.0);
-    return vec2(share * cosine, lanternLiveCoverage(endpoint.x, share, int(endpoint.y), solved));
+    return vec2(share * cosine, lanternLiveCoverage(endpoint.x, share, int(endpoint.y), solved, facing));
 }
 #endif
 
@@ -365,7 +365,7 @@ ivec3 lanternFaceNormal(int face) {
 // Filter and relight only the winning face, after the priority search.
 // Keep interpolation out of the loop over candidate cells and detail levels.
 vec4 lanternCoarseShade(vec4 completed, int level, ivec3 at, vec3 local, vec3 axis, int face, bool fullFace,
-                        vec3 albedo, int mode) {
+                        vec3 albedo, int mode, vec3 facing) {
     vec3 scaled = (local + vec3(CoarseCamera.xyz & ((1 << level) - 1))) / float(1 << level);
     int sunMask = lanternCoarseSunMask, priorMask = lanternCoarsePriorMask;
     float fade = lanternCoarseFade;
@@ -398,9 +398,9 @@ vec4 lanternCoarseShade(vec4 completed, int level, ivec3 at, vec3 local, vec3 ax
     lanternCoarseSun = sun;
     lanternCoarsePriorSun = priorSun;
 #ifdef LANTERN_GI_TERRAIN
-    lanternCoarseDirect = lanternCoarseCoverage(sun, currentDelta, current, cosine);
+    lanternCoarseDirect = lanternCoarseCoverage(sun, currentDelta, current, cosine, facing);
     if (fade < 1.0) {
-        lanternCoarseDirect = mix(lanternCoarseCoverage(priorSun, priorDelta, previous, oldCosine),
+        lanternCoarseDirect = mix(lanternCoarseCoverage(priorSun, priorDelta, previous, oldCosine, facing),
             lanternCoarseDirect, fade);
     }
 #endif
@@ -526,7 +526,7 @@ vec4 lanternCoarseLookup(ivec3 cell, vec3 local, vec3 axis, int face, bool fullF
         }
     }
     if (found.a <= 0.0) return found;
-    found = lanternCoarseShade(found, level, hit, local, axis, side, direct, albedo, mode);
+    found = lanternCoarseShade(found, level, hit, local, axis, side, direct, albedo, mode, normal);
     if (level != 0 && (CoarseLevelGrid.w & 1) != 0) found.rgb *= vec3(1.0, 0.35, 1.0);
     bool turned = !crossed && side != face;
     // As lanternDiffuse does: in the top's beam the face takes the Sun at its own angle. A class of four

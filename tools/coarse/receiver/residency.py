@@ -1,4 +1,4 @@
-"""Replay solved shade while sections on the old Sun path arrive after a move."""
+"""Replay solved shade as sections on the retained and live Sun paths arrive."""
 from probe import HEADER, dispatch, shader
 
 
@@ -28,22 +28,31 @@ def evaluate():
     for missing in (complete, (1, 1, 1), (1, 2, 1), (1, 2, 2), (1, 3, 2), (1, 3, 1)):
         add(here, noon, 16, missing, float(missing in (complete, (1, 3, 1))))
 
+    # At noon the solved centre stays on one side of x=80. Only the positive
+    # (then negative) disc sample enters the missing section before the roof.
+    for start, missing in [((79.9375, 19, 64.75), (5, 2, 4)), ((80.0625, 19, 64.5), (4, 2, 4))]:
+        add(start, noon, 16, missing, 0)
+        add(start, noon, 16, missing, .25, share=.25)
+        add(start, noon, 16, missing, 1, same_sun=False)
+        add(start, noon, 16, complete, 1)
+        add(start, noon, 6, missing, 1)  # Ends before entering the missing section.
+    add((79.6875, 19, 64.625), noon, 16, (5, 2, 4), 0)
+    add((79.6875, 19, 64.625), noon, 16, (5, 1, 4), 1)
+
     data = []
     for start, sun, reach, missing, _, share, same_sun in samples:
         for row in ((*start, reach), (*sun, share), (*missing, int(same_sun))):
             data.append("vec4(" + ",".join(map(str, row)) + ")")
-    live = shader("live_beam.glsl")
-    live = live[live.index("float lanternLiveCoverage("):live.index("// One current-disc trace")]
+    world = shader("world_blocks.glsl").split("ivec2 worldVoxel(")[0]
+    # Desktop GLSL reserves the parameter name "packed".
+    live = shader("live_beam.glsl").replace("packed", "word")
     source = HEADER + """
 const vec4 data[] = vec4[](""" + ",\n".join(data) + """);
 const vec3 lanternGiPosition = vec3(0);
-const ivec3 SECTION_COUNTS = ivec3(8, 6, 8);
-const ivec4 GiLiveAtlas = ivec4(0);
+const ivec4 GiLiveAtlas = ivec4(0), GiLiveOrigin = ivec4(0);
 vec4 GiLiveCamera, GiLiveSun;
 ivec3 missing;
-bool inVolume(ivec3 cell) {
-    return all(greaterThanEqual(cell, ivec3(0))) && all(lessThan(cell, 16 * SECTION_COUNTS));
-}
+""" + world + """
 ivec2 worldVoxel(ivec3 cell, ivec3 base) {
     return ivec2(0, (cell >> 4) == missing ? 0 : 128);
 }
@@ -55,7 +64,7 @@ void main() {
     missing = ivec3(mask.xyz);
     vec3 sun = normalize(solved.xyz);
     GiLiveSun = vec4(mask.w == 1 ? sun : -sun, 0);
-    result[id] = lanternLiveCoverage(1.25, solved.w, int(GiLiveCamera.w), sun);
+    result[id] = lanternLiveCoverage(1.25, solved.w, int(GiLiveCamera.w), sun, vec3(0, 1, 0));
 }
 """
     results = dispatch(source, len(samples))

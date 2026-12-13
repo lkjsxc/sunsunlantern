@@ -44,7 +44,7 @@ const ivec4 GiLiveAtlas = ivec4(0);
 const vec4 GiLiveCamera = vec4(0), GiBeam = vec4(1);
 bool inVolume(ivec3 at) { return false; }
 ivec2 worldVoxel(ivec3 at, ivec3 base) { return ivec2(0); }
-float lanternLiveCoverage(float v, float w, int r, vec3 s) { return 0; }
+float lanternLiveCoverage(float v, float w, int r, vec3 s, vec3 f) { return 0; }
 vec3 lanternLiveBeam(vec3 f, vec3 l, float h, float c, vec3 b) { return vec3(0); }
 float lanternFarSunlit(vec3 p, vec3 n) { return 1.0; }
 """ + shader("display_mapping.glsl")

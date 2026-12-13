@@ -334,9 +334,9 @@ float lanternMeshShade(vec3 normal) {
 
 // The white beam is absent from near RGB. A face lit through coloured
 // glass keeps its solved beam. Revocation contributes no live light.
-float lanternNearCoverage(float visibility, float difference, int reach, vec3 solved) {
+float lanternNearCoverage(float visibility, float difference, int reach, vec3 solved, vec3 facing) {
     float share = clamp(float(visibility >= 3.0) + difference, 0.0, 1.0);
-    return lanternLiveCoverage(visibility, share, reach, solved);
+    return lanternLiveCoverage(visibility, share, reach, solved, facing);
 }
 
 vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
@@ -499,7 +499,7 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     // slots can all be ahead of this receiver, even on the settled route.
     vec4 directions = live ? texelFetch(LanternRadiance, texel + ivec2(6, 0), 0) : vec4(0.0);
     float targetLive = live ? lanternNearCoverage(incident.a, lanternDetailShare, (flags >> 1) & 31,
-        lanternSolvedDirection(directions.xy)) : 0.0;
+        lanternSolvedDirection(directions.xy), facing) : 0.0;
     if (live) detail = vec3(0.0);
     vec3 beamNow = GiPrimary.w * GiBeam.rgb, skyNow = GiSkyLight.w * GiSkyLight.rgb;
     vec3 ratio = lanternSourceRatio(texel, incident.rgb, beamNow, skyNow);
@@ -530,7 +530,7 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
         ? texelFetch(LanternRadiance, texel + ivec2(3, 0), 0).a : 0.0;
     vec3 oldDetail = lanternSunDetail(oldDetailWord, world, face, cell, size, true);
     float priorLive = live ? lanternNearCoverage(oldVisibility, lanternDetailShare, flags >> 6,
-        lanternSolvedDirection(directions.zw)) : 0.0;
+        lanternSolvedDirection(directions.zw), facing) : 0.0;
     if (live) oldDetail = vec3(0.0);
     vec3 result;
     if (oldVisibility == incident.a) {

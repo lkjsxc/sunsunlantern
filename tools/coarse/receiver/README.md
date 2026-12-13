@@ -10,6 +10,6 @@ python3 -B tools/coarse/receiver/residency.py
 
 - `probe.py` exercises the shader's table exchange with synthetic lamp values. A receiver carrying solved black must stay black even if its predecessor came from a different cell or level. A genuine mesh fallback fades as the solved receiver arrives.
 - `routes.py` returns a unique value for each successful lookup after a specified number of misses. It checks the search order for walls, crossed quads, inset tops and shaped faces, including emitters and the top-face check before ground borrowing.
-- `residency.py` substitutes a cleared section in a captured volume. It tests the shader's decision to lift solved shade when the old blocker's section, the receiver section or an intervening section is still missing. Captured air should allow the local shadow to move.
+- `residency.py` substitutes a cleared section in a captured volume. It tests the shader's decision to lift solved shade when the old blocker's section, the receiver section or an intervening section is still missing. It also puts a cleared section on each offset ray in turn while the solved centre stays captured. Captured air should allow the local shadow to move.
 
 These checks use synthetic inputs in compute shaders. Verify the terrain and Distant Horizons variants in Minecraft as well. Include the first frames of a camera move that clears sections, a moving Sun, and settled views. Keep the camera and exposure fixed when comparing materials across runs.
