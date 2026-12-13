@@ -13,6 +13,8 @@ public final class GiDisplayHistory {
     public static final int LAYERS = DiffuseField.LAYERS + 1;
     private static final int FACES = 6, WORDS = DiffuseField.LAYERS * 4, STEPS = 252;
     private final short[] target, previous, previousVisibility, targetDetail, previousDetail;
+    // Bound on the local shadow caster distance, attached to each binary mask.
+    private final byte[] targetReach, previousReach;
     private final Sun[] detailSuns = new Sun[SunDetail.KEYS];
     private final SunDetail.Region[] detailRegions = new SunDetail.Region[SunDetail.KEYS];
     // Only mixed faces retain the two RGB texels needed to clear a retired index on the GPU.
@@ -98,6 +100,8 @@ public final class GiDisplayHistory {
         previousVisibility = new short[slots * FACES];
         targetDetail = new short[previousVisibility.length];
         previousDetail = new short[previousVisibility.length];
+        targetReach = new byte[previousVisibility.length];
+        previousReach = new byte[previousVisibility.length];
     }
 
     /** Reserve once at ticket issue, after the preceding worker slice has been collected.
@@ -315,7 +319,9 @@ public final class GiDisplayHistory {
         float sky = old.skyPower() * (c == 0 ? old.skyRed() : c == 1 ? old.skyGreen() : old.skyBlue());
         float before = beam * Float.float16ToFloat(data[input + 4 + c]) + sky * Float.float16ToFloat(data[input + 8 + c])
             + Float.float16ToFloat(data[input + 12 + c]);
-        return Math.clamp(Float.float16ToFloat(data[input + c]) / Math.max(before, 0.00002f), 0f, 64f);
+        float stored = Float.float16ToFloat(data[input + c]);
+        // A black target carries no source proportions to apply to the old light.
+        return before > 0 ? Math.clamp(stored / before, 0f, 64f) : 1;
     }
 
     public void begin(GiPublication.Ticket ticket, boolean stageFinal, boolean onlySunStep) {
@@ -453,6 +459,12 @@ public final class GiDisplayHistory {
                 int faceIndex = base / 4;
                 out.put(pos + 7, previousVisibility[faceIndex]);
                 out.put(pos + 15, previousDetail[faceIndex]);
+                // A half holds every integer up to 2048 exactly. Keep the inset bit
+                // and both five-bit bounds in the emitted-light alpha.
+                if (previousReach[faceIndex] != 0) {
+                    int flags = (int) Float.float16ToFloat(data[input + 19]);
+                    out.put(pos + 19, Float.floatToFloat16(flags | previousReach[faceIndex] << 6));
+                }
                 if (targetDetail[faceIndex] != 0 || previousDetail[faceIndex] != 0) {
                     hasDetail = true;
                     short[] layers = detailTexels.computeIfAbsent(faceIndex, ignored -> new short[8]);
@@ -473,9 +485,13 @@ public final class GiDisplayHistory {
     private boolean changed(short[] data, int input, int base) {
         for (int f = 0; f < FACES; f++, input += WORDS, base += 4) {
             for (int c = 0; c < 4; c++) if (target[base + c] != data[input + c]) return true;
-            if (targetDetail[base / 4] != data[input + 11]) return true;
+            if (targetDetail[base / 4] != data[input + 11] || targetReach[base / 4] != reach(data[input + 19])) return true;
         }
         return false;
+    }
+
+    private static byte reach(short flags) {
+        return flags == 0 ? 0 : (byte) ((int) Float.float16ToFloat(flags) >> 1);
     }
 
     private void retarget(int slot, short[] data, int input, int base, int state, GiPublication.Source oldTarget,
@@ -519,10 +535,18 @@ public final class GiDisplayHistory {
             }
             // A binary spatial endpoint cannot encode an unfinished per-subcell blend.
             // Keep the nearer mask, independently of the blended center RGB.
-            if (!known || fromBlack) previousDetail[base / 4] = 0;
-            else if (!wasFading || w >= 0.5f) previousDetail[base / 4] = targetDetail[base / 4];
-            if (data[input + 3] != 0 && previousDetail[base / 4] != data[input + 11]) transition = true;
-            targetDetail[base / 4] = data[input + 3] == 0 ? 0 : data[input + 11];
+            int index = base / 4;
+            if (!known || fromBlack) {
+                previousDetail[index] = 0;
+                previousReach[index] = 0;
+            } else if (!wasFading || w >= 0.5f) {
+                previousDetail[index] = targetDetail[index];
+                previousReach[index] = targetReach[index];
+            }
+            targetDetail[index] = data[input + 3] == 0 ? 0 : data[input + 11];
+            targetReach[index] = data[input + 3] == 0 ? 0 : reach(data[input + 19]);
+            if (data[input + 3] != 0 && (previousDetail[index] != targetDetail[index]
+                || previousReach[index] != targetReach[index])) transition = true;
             previous[base+3] = Float.floatToFloat16(coverage);
             // A matching black receiver still contributes geometric support to its neighbors.
             if (data[input+3] != 0 && (coverage < 1 || previousVisibility[base/4] != data[input+3])) transition = true;

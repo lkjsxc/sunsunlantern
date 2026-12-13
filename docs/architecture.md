@@ -440,8 +440,12 @@ revoked receiver returns black before filtering, and the diagonal requires both
 intervening faces. Direct-beam faces keep their unfiltered local value. An unseen receiver can fade from coarse lighting. A revoked receiver
 starts from confirmed black. Closing off a source-less room or removing an emitter
 immediately masks both endpoints of its affected receivers. A displayed blend retains the original supersession
-time of its oldest contributing source. At 20 seconds a released replacement takes
+time of its oldest incompatible source. At 20 seconds a released replacement takes
 over immediately, while a still-staged receiver returns to pending until refreshed.
+With a live block atlas, a Sun-only change in an unchanged scene, domain and weather
+issues a revision on the same lifetime. The direct trace and sky and bounce strengths
+follow the current frame. This prevents valid faces timing out into coarse rectangles
+on slow solves. A subsequent incompatible change retires that whole family together.
 The render thread scans the atlas for expired sources only when a supersession reaches its deadline.
 
 The toroidal atlas grows from 7.5 to 9 MiB. Each displayed cell takes 288 bytes.
@@ -533,6 +537,37 @@ first bounce, or higher bounce. The first-bounce texel's unused alpha holds nine
 bits and a two-bit Sun index; only mixed masks are stored, and zero means no detail.
 All words are integers below 2048, exactly representable in RGBA16F. The atlas
 keeps its six texels per face and its existing dimensions.
+
+### Live direct visibility
+
+The live beam uses two opposite samples of the current disc per lit fragment.
+One result serves near and coarse coverage and both display endpoints. Face-local
+blue noise rotates the diameter in a basis continuous across zenith. The existing
+block atlas supplies cubes, shape boxes, section skips and leaf paths. The trace
+fades over the last 17 of its 52 blocks. Receiver distance and atlas edges also
+limit its contribution.
+
+The primary and thirds rays already tested the solved direction. Save the
+farthest local obstruction among the shaded samples in two-block units, rounded
+up to 17 (34 blocks). Zero indicates no obstruction. Code 31 preserves shade
+from unknown exits, longer rays, coloured media, far heights or cells without
+block detail. A far lane protects a mixed face conservatively. A local obstruction
+can be replaced where the atlas reaches it. When the solved and live directions
+diverge substantially, the old shade loses authority. No fragment retraces a
+solved direction to find the old caster.
+
+For the near field, bits 1–5 and 6–10 of the emitted-light alpha hold target
+and previous reach, respectively. Bit 0 keeps its inset meaning. A retarget
+retains the reach of the binary mask it freezes. Coarse faces use bits 15–19
+of their key flags, separate from normal, glow, mask, group and mixed flags.
+These bounds require no new lookup or texture storage. The near display history
+adds two bytes per face. Only the white beam is omitted from live near RGB.
+The coarse route subtracts the white share it actually holds. Both blend the
+right to replace shade between display endpoints, leaving glass transmission
+with its original solve and masking revoked light. A zero source denominator
+has no strength ratio to apply to the prior endpoint and leaves it unchanged.
+
+### Retained Sun detail
 
 The renderer retains four immutable transport Suns and their ticket camera/radius
 Regions in 192 uniform bytes, separate from the four release-clock groups. Each

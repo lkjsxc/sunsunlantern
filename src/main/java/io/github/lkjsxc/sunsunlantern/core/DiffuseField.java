@@ -141,6 +141,7 @@ public final class DiffuseField {
         byte emission;
         short sunDetail;
         boolean topologyChanged, sunlit;
+        int shadowReach;
         // The beam reached the face through coloured glass: see the radiance alpha in writeTexels.
         boolean colouredSun;
 
@@ -193,6 +194,7 @@ public final class DiffuseField {
     private List<HeldLight> heldLights;
     private final Ray ray = new Ray();
     private final SunFootprint sunFootprint = new SunFootprint();
+    private int shadowReach;
     private int detailX, detailY, detailZ, detailKey = -1, detailMask, detailSample = 9;
     private boolean detailUnbounded;
     private long detailRays, detailCandidates, detailCertified;
@@ -710,6 +712,7 @@ public final class DiffuseField {
             }
             ray.primary.begin(detail || leafCandidate ? sunFootprint : scene, sun, ray, px, py, pz, normal,
                 current.directSky, heldLights);
+            shadowReach = ray.primary.shadowReach();
             detailMask = 0;
             detailSample = 9;
             // A mask traced through leaves holds wherever the camera goes: the Region does not fade it.
@@ -722,7 +725,10 @@ public final class DiffuseField {
                     detailCertified++;
                     // Every lane passes the captured blocks as the centre did. Over far terrain each
                     // ends at its own point, and the edge of a far shadow may lie between them.
-                    if (sun.far() != null && ray.sunPastCells()) detailMask = farDetail(normal, ray.sunSkyAt());
+                    if (sun.far() != null && ray.sunPastCells()) {
+                        detailMask = farDetail(normal, ray.sunSkyAt());
+                        if (detailMask != SunDetail.MASK) shadowReach = VoxelTransport.Ray.KEEP_SHADE;
+                    }
                 } else {
                     detailMask = ray.primary.sunlit() ? SunDetail.MASK : 0;
                     detailSample = 0;
@@ -744,6 +750,8 @@ public final class DiffuseField {
             short word = Float.floatToFloat16(SunDetail.word(detailMask, detailKey, detailUnbounded));
             if (changed || changedMaterial || previousSkyClass != current.skyClass || current.sunlit != ray.primary.sunlit()
                 || current.colouredSun != ray.primary.colouredSun() || current.emission != emission || current.sunDetail != word) changedOutput(face);
+            if (liveBeam && current.shadowReach != shadowReach) changedOutput(face);
+            current.shadowReach = shadowReach;
             current.sunDetail = word;
             if (word != 0) mixedSunFaces++;
             current.sunlit = ray.primary.sunlit();
@@ -781,7 +789,10 @@ public final class DiffuseField {
         int hit = ray.castSun(scene, sun, x, y, z, 56, 1);
         boolean lit = VoxelTransport.laneLit(ray, hit, ray.primary.sunlit(), ray.primary.colouredSun());
         if (lit) detailMask |= 1 << detailSample;
-        else detailMask &= ~(1 << detailSample);
+        else {
+            detailMask &= ~(1 << detailSample);
+            shadowReach = Math.max(shadowReach, ray.shadowReach());
+        }
         detailRays++;
         if (++detailSample == 4) detailSample++; // the center is the original primary ray
     }
@@ -1157,8 +1168,10 @@ public final class DiffuseField {
         pendingTexels[to + 3] = Float.floatToFloat16((state.sunlit ? state.colouredSun ? 5 : 3 : 1) + state.skyClass);
         pendingTexels[to + 7] = Float.floatToFloat16(1);
         pendingTexels[to + 11] = state.sunDetail;
-        // The emitted RGB is unchanged. Its spare alpha certifies a dry full-footprint inset top.
-        if (state.material == VoxelTransport.INSET_TOP && (pendingRow * facesPerRow + i) % 6 == 1) pendingTexels[to + 19] = Float.floatToFloat16(1);
+        // The low bit certifies a dry full-footprint inset top. The next five bits bound
+        // every shaded sample, including the centre. A far lane protects the whole face.
+        int inset = state.material == VoxelTransport.INSET_TOP && normal == 1 ? 1 : 0;
+        pendingTexels[to + 19] = Float.floatToFloat16(inset | (liveBeam ? state.shadowReach << 1 : 0));
     }
 
     private static float tint(Sun sun, int channel) { return channel == 0 ? sun.red() : channel == 1 ? sun.green() : sun.blue(); }

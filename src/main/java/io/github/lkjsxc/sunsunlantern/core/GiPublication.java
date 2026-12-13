@@ -179,6 +179,15 @@ public final class GiPublication {
      * follows the next incompatible source change, even while the restricted solve is pending. */
     public void sourceRemoved(long now, Domain bounds, BitSet localCells) {
         geometryEdited(bounds, localCells);
+        compatibleSourceChanged();
+    }
+
+    /**
+     * The old samples can still be displayed under the new source. Issue a new revision
+     * without starting a retirement clock. The next incompatible change still retires
+     * the entire family together, including any contribution in an unfinished fade.
+     */
+    public void compatibleSourceChanged() {
         latest = new Source(latest.revision + 1, false, latest.lifetime);
     }
 

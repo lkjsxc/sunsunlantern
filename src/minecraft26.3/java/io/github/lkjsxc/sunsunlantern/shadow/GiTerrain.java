@@ -485,11 +485,10 @@ public final class GiTerrain extends RenderPipeline {
         boolean settledSource = removal && fullySubmitted != null && PUBLICATION.fresh(fullySubmitted, now)
             && !history.ordinaryTransition() && solverScene != null && solverScene.sameCapture(scene)
             && solverScene.heldLights().equals(scene.heldLights());
+        boolean sunOnly = changedSun && !reset && !recenter && !changedScene && !changedEmitters
+            && !visibilityChanged && !removal && sourceRain == lightingKey.rain() && sourceThunder == lightingKey.thunder();
         if (changedSun || reset || recenter || changedScene || changedEmitters || visibilityChanged || removal) {
-            boolean pure = changedSun && !reset && !recenter && !changedScene && !changedEmitters
-                && !visibilityChanged && !removal
-                && GiDisplayHistory.singleSunStep(sourceTime, lightingKey.time(),
-                    sourceRain == lightingKey.rain() && sourceThunder == lightingKey.thunder());
+            boolean pure = sunOnly && GiDisplayHistory.singleSunStep(sourceTime, lightingKey.time(), true);
             sunPredecessor = pure && PUBLICATION.soleSourceChange(solverTicket) ? solverTicket : null;
         }
         if (recenter) {
@@ -539,6 +538,11 @@ public final class GiTerrain extends RenderPipeline {
                 }
             }
             revokeMeter();
+        } else if (sunOnly && liveBlocks != null && ViewCelestial.active()) {
+            // The live beam moves every draw and the stored sky and bounce use this frame's
+            // strengths. On a slow solve, expiring these faces exposed a different field
+            // in rectangles across an otherwise stationary wall.
+            PUBLICATION.compatibleSourceChanged();
         } else if (changedSun || changedEmitters && (!removal || editMask == null || editMask.fallback() != null)) {
             PUBLICATION.sourceChanged(now);
         }
