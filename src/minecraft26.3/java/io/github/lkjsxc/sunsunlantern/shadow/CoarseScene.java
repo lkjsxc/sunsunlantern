@@ -27,8 +27,8 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * Published columns and sections are immutable. This never changes the near scene.
  *
  * <p>At a detail level past zero the capture holds the provider's merged cells,
- * 2^level blocks on a side, in cell units (see {@link #updateLevel}); the columns
- * the block-detail tiles already serve are left out of its receivers, tile by tile (see {@link Hole}). */
+ * 2^level blocks on a side, in cell units (see {@link #updateLevel}). Inside {@link Hole}
+ * these receivers supply ancestors while the block-detail tables arrive. */
 final class CoarseScene {
     /** A frame's time for reading sections, used only while some wait. At half a millisecond the read fell 5,000 to
      * 18,000 sections behind the chunks arriving at a render distance of 32 chunks, every frame at its deadline,
@@ -126,12 +126,13 @@ final class CoarseScene {
                 receiverWidth() << 4, height << 4, receiverDepth() << 4);
         }
     }
-    /** Columns of sections, inclusive, whose receivers a finer capture holds. */
+    /** Columns of sections, inclusive, owned by block detail when its receivers are ready. */
     record Hole(int minX, int minZ, int maxX, int maxZ) {
         boolean contains(int sx, int sz) { return sx >= minX && sx <= maxX && sz >= minZ && sz <= maxZ; }
     }
     final int level;
     private Hole hole;
+    private int ancestorSpan;
     private final TerrainProvider provider;
     private final TerrainProvider.Level levelArchive;
     private ClientLevel world;
@@ -160,6 +161,9 @@ final class CoarseScene {
     /** For the timing log: archive sections that replaced another, and ones that came again unchanged. */
     private long archiveSet, archiveSame, loggedSet, loggedSame;
     private Snapshot snapshot;
+    // Completing a read can unblock a solve even when the immutable image did not change.
+    private long readProgress;
+    long readProgress() { return readProgress; }
     private long loggedNs;
     private int loggedDirty, loggedArchive;
     // Sections a block edit touched: not yet in a snapshot, and in one but not yet taken.
@@ -181,6 +185,9 @@ final class CoarseScene {
     }
 
     Snapshot snapshot() { return snapshot; }
+
+    /** Maximum width of the inner tiles in sections. A camera move must not resize the shared textures. */
+    int ancestorSpan() { return ancestorSpan; }
 
     /** The sections block edits have touched since the last call, each {x, y, z}, all
      * of them in the published snapshot. Past {@link #EDITS} the oldest are forgotten:
@@ -223,7 +230,7 @@ final class CoarseScene {
     void clear() {
         if (archive != null) archive.clear();
         if (levelArchive != null) levelArchive.clear();
-        hole = null;
+        hole = null; ancestorSpan = 0; readProgress = 0;
         world = null; bounds = null; columns = null; chunks = null; unloadedAt = null;
         archiveWindow = null; archiveRead = new BitSet();
         dirty.clear(); uniformCells.clear(); materials.clear();
@@ -332,10 +339,11 @@ final class CoarseScene {
             // A read started before a move may finish after its column left the window.
             if (column < 0 || level == 0 && (archiveWindow == null
                 || !archiveWindow.coversColumn(distant.x(), distant.z()))) continue;
-            if (availability == Availability.ACKNOWLEDGED) { archiveRead.set(column); continue; }
             int first = distant.firstIn(bounds), end = distant.endIn(bounds);
-            if (first >= end) continue;
+            if (availability != Availability.ACKNOWLEDGED && first >= end) continue;
+            if (!archiveRead.get(column)) readProgress++;
             archiveRead.set(column);
+            if (availability == Availability.ACKNOWLEDGED) continue;
             var sections = distant.sections();
             for (int sy = first; sy < end; sy++) {
                 var prior = columns[column].images[sy - bounds.y];
@@ -357,8 +365,8 @@ final class CoarseScene {
 
     /**
      * The merged cells of this capture's level around the camera, out to the provider's reach.
-     * Every column comes from the archive. {@code inner}, the block-detail capture, keeps the
-     * receivers of the tiles it covers whole.
+     * Every column comes from the archive. The block-detail capture owns the inner tiles
+     * but the shader can use their merged faces until a finer receiver is ready.
      *
      * @return null when the provider draws no cells at this level
      */
@@ -378,7 +386,12 @@ final class CoarseScene {
         Bounds next = new Bounds((camera.getX() >> shift) - radius, minY, (camera.getZ() >> shift) - radius,
             2 * radius + 1, maxY - minY, 2 * radius + 1, 0, radius + 1);
         if (!next.equals(bounds)) move(next, camera.getY() >> shift);
-        Hole nextHole = levelHole(level, camera.getX(), camera.getZ(), levelArchive.nearest(),
+        int nearest = levelArchive.nearest();
+        // Diameter in this level's sections, restricted to whole tiles that fit inside block detail.
+        int span = Math.min(Math.max(0, nearest) >> (shift - 1),
+            Math.min(inner.sectionWidth(), inner.sectionDepth()) >> level);
+        ancestorSpan = span / TILE * TILE;
+        Hole nextHole = levelHole(level, camera.getX(), camera.getZ(), nearest,
             new int[] {inner.sectionX(), inner.sectionZ(), inner.sectionWidth(), inner.sectionDepth()});
         if (!java.util.Objects.equals(nextHole, hole)) { hole = nextHole; changed = true; }
         levelArchive.request(client, bounds);
@@ -395,7 +408,7 @@ final class CoarseScene {
     }
 
     /**
-     * The tiles of a level that leave their receivers to the block-detail capture: those it covers
+     * The tiles that serve only as ancestors of the block-detail capture: those it covers
      * whole and that lie wholly nearer than {@code nearest} blocks, along x and z, where the provider
      * cannot yet draw this level's cells. Nearer than that every face is a block's. Past it
      * a section may be merged cells whose faces the block-detail tiles do not hold, though the camera
@@ -470,6 +483,7 @@ final class CoarseScene {
     }
 
     private void refreshColumn(int column, boolean unloaded) {
+        if (unloaded) readProgress++;
         if (capture != null && capture.column == column) capture = null;
         for (int y = bounds.y; y < bounds.y + bounds.height; y++)
             dirty.set(index(column, y), !unloaded);
@@ -657,6 +671,7 @@ final class CoarseScene {
         scan = 0;
     }
     void set(int column, int sy, Image next) {
+        readProgress++;
         int y = sy - bounds.y;
         Image before = columns[column].images[y];
         if (before == next) return;
@@ -799,7 +814,7 @@ final class CoarseScene {
         }
         /** The capture's detail level: its cells are 2^level blocks on a side. */
         int level() { return level; }
-        /** Columns whose receivers a finer capture holds, or null. */
+        /** Columns owned by a finer capture, or null. */
         Hole hole() { return hole; }
         /** Raw capture extent. Its centre and archive margin determine the client disc before tile alignment. */
         Bounds captureBounds() { return sectionBounds; }
@@ -846,9 +861,25 @@ final class CoarseScene {
         int archiveReach() { return sectionBounds.archiveMargin > 0 ? sectionBounds.reach() : 0; }
 
         private boolean hasReceivers(int x, int y, int z) {
-            if (!sectionBounds.receiverColumn(x, z) || hole != null && hole.contains(x, z)) return false;
+            if (!sectionBounds.receiverColumn(x, z)) return false;
             var image = section(x, y, z);
             return image != null && image.receivers;
+        }
+
+        /** A completely captured child needs no table if it has no receivers or if its
+         * unchanged solve found no exposed faces. Borrowed air need not use OPEN. */
+        boolean needsNoTable(int x0, int y0, int z0, int x1, int y1, int z1, Witness emptySolve) {
+            for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
+                var image = section(x, y, z);
+                if (image == null || image.data.sharesCells(REVOKED_IMAGE.data)) return false;
+                if (emptySolve == null) {
+                    if (image.receivers) return false;
+                } else {
+                    var old = emptySolve.section(x, y, z);
+                    if (old == null || image.data != old.data || image.receivers != old.receivers) return false;
+                }
+            }
+            return true;
         }
 
         /** Binds emitters for a solve whose receivers lie in an inclusive range of
@@ -887,7 +918,6 @@ final class CoarseScene {
             for (int y = y0; y <= y1; y++)
                 for (int z = Math.max(z0, rz); z <= Math.min(z1, rz + bounds.receiverDepth() - 1); z++)
                     for (int x = Math.max(x0, rx); x <= Math.min(x1, rx + bounds.receiverWidth() - 1); x++) {
-                if (hole != null && hole.contains(bounds.x + x, bounds.z + z)) continue;
                 var image = columns[x + bounds.width * z].images[y];
                 if (image != null && image.receivers) found.add(new CoarseField.Bounds(
                     (bounds.x + x) << 4, (bounds.y + y) << 4, (bounds.z + z) << 4, 16, 16, 16));
@@ -973,7 +1003,6 @@ final class CoarseScene {
                 int x0 = b.receiverX() - b.x, z0 = b.receiverZ() - b.z;
                 for (int y = 0; y < b.height; y++) for (int z = z0; z < z0 + b.receiverDepth(); z++)
                     for (int x = x0; x < x0 + b.receiverWidth(); x++) {
-                    if (hole != null && hole.contains(b.x + x, b.z + z)) continue;
                     var image = columns[x + b.width * z].images[y];
                     if (image != null && image.receivers) found.add(new CoarseField.Bounds(
                         (b.x + x) << 4, (b.y + y) << 4, (b.z + z) << 4, 16, 16, 16));

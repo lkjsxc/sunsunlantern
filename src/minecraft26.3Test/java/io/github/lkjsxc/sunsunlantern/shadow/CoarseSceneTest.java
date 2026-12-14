@@ -17,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
@@ -368,7 +369,7 @@ class CoarseSceneTest {
             int tick;
             void draw() {
                 assertTrue(tiles.update(scene, scene.publish(), new Vec3(1, 1, 1), target, target,
-                    generation -> null, tick * .05, Quality.FAST, staging, ++tick * 50_000_000L, true));
+                    generation -> null, tick * .05, Quality.FAST, staging, ++tick * 50_000_000L));
             }
             void edit(int x) {
                 scene.blockEdited(new BlockPos(x, 2, 2), new GiScene.Edit(VoxelTransport.AIR, WHITE,
@@ -435,7 +436,7 @@ class CoarseSceneTest {
                 var capture = scene.publish();
                 assertEquals(receivers, CoarseTiles.Box.receivers(capture));
                 assertTrue(tiles.update(scene, capture, new Vec3(cameraX * 16, 1, 0), target, target,
-                    generation -> null, tick * .05, Quality.FAST, staging, ++tick * 50_000_000L, true));
+                    generation -> null, tick * .05, Quality.FAST, staging, ++tick * 50_000_000L));
             }
             // The timed walk visits at least one key per frame. Allow a full lap even on a slow host.
             void lap(int cameraX) {
@@ -519,15 +520,69 @@ class CoarseSceneTest {
         assertFalse(after.unchangedSince(before, 0, 0, 0, 1, 3, 0));
     }
 
+    static final class LevelArchive implements TerrainProvider, TerrainProvider.Level {
+        final ArrayDeque<Chunk> ready = new ArrayDeque<>();
+        int nearest = 128, reach = 128;
+        @Override public boolean enabled() { return true; }
+        @Override public Blocks blocks() { return null; }
+        @Override public Level cells(int level) { return this; }
+        @Override public Heights heights(ClientLevel client) { return null; }
+        @Override public int reach() { return reach; }
+        @Override public int nearest() { return nearest; }
+        @Override public void request(ClientLevel client, CoarseScene.Bounds bounds) {}
+        @Override public void clear() { ready.clear(); }
+        @Override public Chunk poll() { return ready.poll(); }
+
+        void floor(int x, int z) {
+            ready.add(new Chunk(1, x, z, 0, 1, 0, List.of(CoarseSceneTest.floor(List.of()))));
+        }
+        void acknowledge(CoarseScene level) {
+            var b = level.snapshot().captureBounds();
+            for (int z = b.z(); z < b.z() + b.depth(); z++)
+                for (int x = b.x(); x < b.x() + b.width(); x++)
+                    ready.add(new Chunk(1, x, z, 0, 0, 0, List.of()));
+            level.drain(Long.MAX_VALUE);
+        }
+    }
+
+    @Test void levelPublishesAncestorsFromItsOwnArchiveInsideTheBlockDetailHole() {
+        var blocks = new CoarseScene();
+        blocks.move(new CoarseScene.Bounds(0, 0, 0, 8, 2, 8), 0);
+        var inner = blocks.publish();
+        var archive = new LevelArchive();
+        var level = new CoarseScene(1, archive);
+        var pending = level.updateLevel(null, new BlockPos(64, 1, 64), inner);
+        assertEquals(new CoarseScene.Hole(0, 0, 3, 3), pending.hole());
+        assertEquals(4, level.ancestorSpan());
+        assertFalse(level.capturedAround(0, 0, 0, 3, 0, 3));
+        assertEquals(VoxelTransport.UNKNOWN, pending.cell(16, 0, 16));
+        archive.floor(1, 1);
+        archive.floor(4, 1);
+        archive.acknowledge(level);
+        var loaded = level.publish(inner);
+        assertEquals(pending.hole(), loaded.hole());
+        assertTrue(level.capturedAround(0, 0, 0, 3, 0, 3));
+        assertTrue(loaded.hasReceivers(0, 0, 0, 3, 0, 3));
+        assertEquals(WHITE, loaded.cell(16, 0, 16));
+        assertEquals(VoxelTransport.UNKNOWN, loaded.cell(0, 0, 0));
+        assertEquals(VoxelTransport.UNKNOWN, pending.cell(16, 0, 16));
+        var ancestor = new CoarseField.Bounds(16, 0, 16, 16, 16, 16);
+        assertEquals(List.of(ancestor, new CoarseField.Bounds(64, 0, 16, 16, 16, 16)), loaded.receiverRegions());
+        assertEquals(List.of(ancestor), loaded.prepare(0, 0, 0, 3, 0, 3).receiverRegions());
+        assertEquals(0, inner.receiverSections());
+        level.clear();
+        assertEquals(0, level.ancestorSpan());
+    }
+
     @Test void aLevelTileNearEnoughToBeMergedKeepsItsReceivers() {
         // Distant Horizons at MEDIUM merges a 128-block section whose centre is 384 blocks away, so its
         // cells can begin 207 blocks from the camera along x or z, inside the block-detail tiles' reach.
         int[] inner = {-44, -12, 88, 88}; // block-detail receivers: sections -44..43 by -12..75
         var hole = CoarseScene.levelHole(1, -320, 389, 207, inner);
-        // Level tiles are 128 blocks: only those wholly within 207 blocks of the camera are left out.
+        // Only whole 128-block tiles within 207 blocks of the camera are ancestors.
         assertEquals(new CoarseScene.Hole(-16, 8, -5, 15), hole);
         assertFalse(hole.contains(0, 13)); // the tile at x 0..127, 320 blocks away
-        // With no merged cells nearer than the capture's edge, every covered tile is left out.
+        // With no merged cells nearer than the capture's edge, every covered tile is an ancestor.
         assertEquals(new CoarseScene.Hole(-20, -4, 19, 35), CoarseScene.levelHole(1, -320, 389, 4096, inner));
         assertNull(CoarseScene.levelHole(1, -320, 389, 207, null));
     }

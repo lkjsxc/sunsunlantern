@@ -67,9 +67,6 @@ public final class CoarseTerrain {
         Math.clamp(Integer.getInteger("sunsunlantern.levelWorkers", CoarseTiles.WORKERS), 1, CoarseTiles.WORKERS));
     private static CoarseScene.Snapshot levelCaptured;
     private static boolean levelFailed, levelShown;
-    /** Block-detail solves between two level solves while the block-detail tiles stay busy. */
-    private static final int LEVEL_TURN = 3;
-    private static int blockStartedAtLevelTurn;
     // The Sun the near field displays: the admitted one once its release is accepted.
     private static Source tileShown;
 
@@ -136,11 +133,13 @@ public final class CoarseTerrain {
     }
 
     /**
-     * Rows for the level tiles of a domain this many of their sections wide: 2048 at the pack's Distant
-     * Horizons distance (39 sections; about 1550 rows hold tables there), more when the player sets a
-     * longer one, up to the 55 sections level one reaches at medium quality.
+     * The outer tiles used about 1550 rows at the pack's distance. Reserve the same rows per
+     * column for the largest inner square, independent of the camera's alignment to its tiles.
      */
-    static int levelRows(int span) { return Math.clamp(Math.ceilDiv(7 * span * span, 5 * 64) * 64, 2048, 5120); }
+    static int levelRows(int span, int ancestorSpan) {
+        int outer = Math.clamp(Math.ceilDiv(7 * span * span, 5 * 64) * 64, 2048, 5120);
+        return outer + Math.ceilDiv(7 * ancestorSpan * ancestorSpan, 5 * 64) * 64;
+    }
 
     static void blockEdited(ClientLevel level, BlockPos pos, GiScene.Edit edit) {
         // Capture coalesces the edits from the tick; a tile whose rays read an
@@ -166,32 +165,26 @@ public final class CoarseTerrain {
             int tables = CoarseTiles.Store.tableRows(Math.max(captured.sectionWidth(), captured.sectionDepth()),
                     captured.residentWidth())
                 + (levelCaptured == null ? 0
-                    : levelRows(Math.max(levelCaptured.sectionWidth(), levelCaptured.sectionDepth())));
+                    : levelRows(Math.max(levelCaptured.sectionWidth(), levelCaptured.sectionDepth()), LEVEL_CAPTURE.ancestorSpan()));
             STORE.resources(TABLE_ROWS > 0 ? TABLE_ROWS / 64 * 64 : tables);
         } catch (RuntimeException failure) {
             LanternClient.LOGGER.error("Tile textures could not be made; using native renderer routing", failure);
             TILES.reset(); LEVEL_TILES.reset(); STORE.close(); unavailable = true; end();
             return;
         }
+        // Establish this frame's inner ownership before a block table can reclaim its rows.
+        if (levelCaptured != null) {
+            if (!LEVEL_TILES.update(LEVEL_CAPTURE, levelCaptured, eye, tileShown, requestedSource, RELEASES::get,
+                displayClock, requestedQuality, staging, now)) {
+                LEVEL_TILES.reset(); LEVEL_CAPTURE.clear(); levelFailed = true; levelCaptured = null;
+            }
+            levelShown = levelCaptured != null;
+        } else if (levelShown) { LEVEL_TILES.reset(); levelShown = false; }
         if (!TILES.update(CAPTURE, captured, eye, tileShown, requestedSource, RELEASES::get, displayClock,
-            requestedQuality, staging, now, true)) {
+            requestedQuality, staging, now)) {
             TILES.reset(); LEVEL_TILES.reset(); STORE.close(); unavailable = true; end();
             return;
         }
-        if (levelCaptured != null) {
-            // The block-detail tiles have the workers first. A level solve starts while they leave a worker
-            // free, or after LEVEL_TURN of theirs: at a wide render distance a moving camera keeps them solving,
-            // and merged cells inside their reach would otherwise keep Distant Horizons' own light.
-            int levelBefore = LEVEL_TILES.started();
-            boolean turn = TILES.running() < CoarseTiles.WORKERS
-                || TILES.started() - blockStartedAtLevelTurn >= LEVEL_TURN;
-            if (!LEVEL_TILES.update(LEVEL_CAPTURE, levelCaptured, eye, tileShown, requestedSource, RELEASES::get,
-                displayClock, requestedQuality, staging, now, turn)) {
-                LEVEL_TILES.reset(); LEVEL_CAPTURE.clear(); levelFailed = true; levelCaptured = null;
-            }
-            if (LEVEL_TILES.started() != levelBefore) blockStartedAtLevelTurn = TILES.started();
-            levelShown = levelCaptured != null;
-        } else if (levelShown) { LEVEL_TILES.reset(); levelShown = false; }
         STORE.flush(staging);
         RELEASES.keySet().removeIf(generation -> generation != SOURCES.admitted().generation()
             && generation != requestedSource.generation() && generation != tileShown.generation());
