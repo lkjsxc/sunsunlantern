@@ -113,6 +113,40 @@ class ShadowDrawTest(unittest.TestCase):
         self.assertEqual("conflict", conflict["status"])
         self.assertEqual("0.0", summary["hostMsP50"])
 
+    def test_explicit_counts_must_match_complete_draw_scopes(self):
+        twice = LEVEL.replace(DRAW, f"{DRAW} {DRAW}")
+        self.host(1, 8_000_000)
+        self.sample(1)
+        self.host(2, 9_000_000)
+        self.sample(2, twice, step=3000)
+        self.host(3)
+        self.sample(3)
+        self.host(4, 300_000)
+        self.sample(4, twice)
+        rows, (summary,) = self.run_probe(host_calls=[2, 1, 1, 2])
+        self.assertEqual(["countMismatch", "countMismatch", "ready", "ready"], [r["status"] for r in rows])
+        self.assertTrue(all(r["queryState"] == "complete" for r in rows))
+        self.assertEqual([("2", "1"), ("1", "2"), ("1", "1"), ("2", "2")],
+                         [(r["hostCalls"], r["calls"]) for r in rows])
+        self.assertEqual(["8.0", "9.0", "0.1", "0.3"], [r["hostMs"] for r in rows])
+        self.assertEqual(["NA", "NA", "1.5", "3.0"], [r["gpuMs"] for r in rows])
+        self.assertTrue(all(r["gpuShare"] == "NA" for r in rows[:2]))
+        self.assertEqual(["4", "2", "2"], [summary[k] for k in ("active", "ready", "unavailable")])
+        self.assertEqual(("0.2", "2.25"), (summary["hostMsP50"], summary["gpuMsP50"]))
+
+    def test_only_draw_modes_have_a_gpu_invocation_count(self):
+        self.host(1, mode="coarse")
+        self.sample(1, IDLE)
+        self.host(2, mode="unmarked", chosen=0)
+        self.host(3, mode="close")
+        self.sample(3, IDLE)
+        self.host(4, mode="close")
+        self.sample(4, LEVEL.replace(DRAW, f"{DRAW} {DRAW}"))
+        rows, _ = self.run_probe(host_calls=[2, 2, 1, "NA"])
+        self.assertEqual(["coarse", "unmarked", "missingScope", "ready"], [r["status"] for r in rows])
+        self.assertEqual(["NA", "NA", "0", "2"], [r["calls"] for r in rows])
+        self.assertEqual(["2", "2", "1", "NA"], [r["hostCalls"] for r in rows])
+
     def test_inactive_missing_conflicting_and_unavailable_are_never_timed(self):
         self.host(1, elapsed=0)
         self.sample(1, IDLE, binds=2)
@@ -185,6 +219,31 @@ class ShadowDrawTest(unittest.TestCase):
         self.assertEqual(("invalid", "NA"), (incomplete["status"], incomplete["gpuMs"]))
         self.assertEqual(("game", "2.0", "0.1"), (outside["envelope"], outside["gpuMs"], outside["gpuShare"]))
         self.assertEqual("2", summary["ready"])
+
+    def test_zero_tick_blit_is_complete_but_missing_blit_is_invalid(self):
+        for frame in range(1, 4):
+            self.host(frame)
+        self.sample(1, stamps={10: 21_000})
+        self.sample(2, LEVEL.replace("-blit", ""))
+        self.sample(3, LEVEL.replace("+blit -blit", ""))
+        (zero, open_blit, missing), (summary,) = self.run_probe()
+        self.assertEqual(("complete", "ready", "0.1", "1.5", "level", "2.5", "0.6"),
+                         tuple(zero[k] for k in ("queryState", "status", "hostMs", "gpuMs",
+                                                 "envelope", "envelopeMs", "gpuShare")))
+        self.assertEqual(("invalid", "invalid"), (open_blit["status"], missing["status"]))
+        self.assertEqual(("1", "2"), (summary["ready"], summary["unavailable"]))
+
+    def test_zero_tick_frame_retains_draw_without_a_share(self):
+        self.host(1)
+        self.sample(1, step=0)
+        self.host(2)
+        self.sample(2, stamps={i: 13_000 for i in range(1, 9)})
+        (zero, wider), (summary,) = self.run_probe()
+        self.assertEqual(("ready", "0.0", "frameToBlit", "0.0", "NA"),
+                         tuple(zero[k] for k in ("status", "gpuMs", "envelope", "envelopeMs", "gpuShare")))
+        self.assertEqual(("frameToBlit", "5.0", "0.0"),
+                         (wider["envelope"], wider["envelopeMs"], wider["gpuShare"]))
+        self.assertEqual(("2", "0.0"), (summary["ready"], summary["gpuMsP50"]))
 
     def test_rejects_ambiguous_join_or_bad_calibration(self):
         self.host(1)

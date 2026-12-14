@@ -4,7 +4,9 @@ Run this offline check on one Minecraft 26.3 split probe launch at a time. It us
 Python 3.10 or newer and the standard library. The probe supplies `status.txt`,
 `labels.tsv` and `gpu.bin`. Its reducer supplies `frames.tsv` with the frame IDs,
 phase boundaries, sampling decisions and host timers. Keep each launch and build
-in its own output directory because frame IDs restart.
+in its own input and output directories because frame IDs restart. Check the
+launch manifest and file digests when available. Matching IDs and issue stamps
+alone cannot establish that all four inputs came from the same launch.
 
 ```sh
 python3 -B tools/frame/shadow_draw.py "$CAPTURE/split" build/frame/launch-1
@@ -18,10 +20,15 @@ stamps fall within the host frame. It reads raw markers because the standard
 `gpu.tsv` omits frames outside the marked windows and loses scope nesting.
 
 * The split probe has elapsed time only. A positive host `shadowDraw` timer
-  indicates activity. Check the total against the `shadowDraw` hook hits in
-  `inventory.tsv` before treating every zero as inactive. Synthetic fixtures
-  can supply `shadowDrawCalls` in `frames.tsv` to identify an active host call
-  that measured zero. A GPU scope on an inactive host yields `conflict`.
+  indicates activity. Treat an inferred `inactive` row as uncertain until the
+  number of positive frames over the whole launch matches the `shadowDraw`
+  hook hits in `inventory.tsv`. A GPU scope on an inactive host yields `conflict`.
+* Fixtures can supply `shadowDrawCalls` in `frames.tsv` to identify an active
+  host call that measured zero. The output records this count in `hostCalls`
+  and the number of completed GPU draw scopes in `calls`. Unobserved counts
+  are `NA`. An active host with no stamped draw on a complete detailed or
+  close frame yields `missingScope`. Unequal positive counts yield
+  `countMismatch`. Both cases count as unavailable for paired statistics.
 * `queryState` records availability independently of activity. Only detailed
   and close modes stamp individual draws. The probe saves complete batches
   with their origin IDs. It exposes a pending tail but no slot generations,
@@ -32,12 +39,15 @@ stamps fall within the host frame. It reads raw markers because the standard
   timestamps. The host and GPU columns give inclusive milliseconds summed over
   invocations of `ShadowRenderer.draw` within that frame. A draw with equal
   timestamp endpoints can measure zero ticks. Missing observations are `NA`.
-* `gpuShare` divides draw ticks by the same frame's enclosing `level` ticks.
-  Draws outside that scope use the common `game` interval, or `frameToBlit`
-  from the first timestamp through the final blit. Neither clock measures
-  display latency. Nested work such as atlas preparation already contributes to
-  the inclusive time. Use the frame ID to look up wall and submission times in
-  `frames.tsv`.
+* `gpuShare` divides draw ticks by the narrowest positive interval enclosing
+  every draw. Try `level`, then `game`, then `frameToBlit` from the first
+  timestamp through the final blit. A zero-length level or game interval also
+  triggers this fallback. Compare shares with the same `envelope` label.
+  Both blit endpoints are required and can have equal ticks. If the entire
+  frame measures zero ticks, the draw remains timed at zero and its share is
+  `NA`. Neither clock measures display latency. Nested work such as atlas
+  preparation already contributes to the inclusive time. Use the frame ID to
+  look up wall and submission times in `frames.tsv`.
 * `nearBind` counts successful `GiTerrain.bind` calls through blit, including on
   sampled frames without a shadow draw. With GI bound, dry terrain can receive
   sunlight directly in its terrain shader. This diagnostic measures the separate

@@ -62,7 +62,7 @@ def gpu_interval(records, labels, limit, blit):
                 spans[name] = tick - start
         else:
             return None
-    if stack or spans.get(blit, 0) <= 0:
+    if stack or blit not in spans:
         return None
     spans["frameToBlit"] = tick - first_tick
     scope = next((s for s in ("level", "game") if s in parents and spans.get(s, 0) > 0), "frameToBlit")
@@ -117,6 +117,7 @@ def query(row, samples):
 
 def correlate(row, samples, scale):
     state, sample = query(row, samples)
+    gpu_calls = sample.calls if sample and row["mode"] in ("detailed", "close") else None
     host = row["shadowDraw"]
     host_ns = -1 if host in (None, "", "NA") else int(host)
     # The split capture only has elapsed time. An explicit count distinguishes
@@ -127,22 +128,27 @@ def correlate(row, samples, scale):
     if host_ns < 0 or (host_calls is not None and host_calls < 0):
         status = "missingHost"
     elif not active:
-        status = "conflict" if host_ns or (sample and sample.calls) else "inactive"
+        status = "conflict" if host_ns or gpu_calls else "inactive"
     elif row["mode"] in ("unmarked", "coarse"):
         status = row["mode"]
     elif not sample:
         status = state
-    elif not sample.calls:
+    elif not gpu_calls:
         status = "missingScope"
+    elif host_calls is not None and host_calls != gpu_calls:
+        status = "countMismatch"
     else:
         status = "ready"
 
     host_ms = "NA" if status in ("missingHost", "inactive", "conflict") else host_ns / 1e6
     binds = sample.near_bind if sample else "NA"
+    counts = (gpu_calls if gpu_calls is not None else "NA",
+              host_calls if host_calls is not None and host_calls >= 0 else "NA")
     if status != "ready":
-        return status, state, binds, host_ms, "NA", "NA", "NA", "NA", "NA"
-    return (status, state, binds, host_ms, sample.draw_ticks * scale, sample.calls, sample.envelope,
-            sample.envelope_ticks * scale, sample.draw_ticks / sample.envelope_ticks)
+        return status, state, binds, host_ms, "NA", *counts, "NA", "NA", "NA"
+    share = sample.draw_ticks / sample.envelope_ticks if sample.envelope_ticks else "NA"
+    return (status, state, binds, host_ms, sample.draw_ticks * scale, *counts, sample.envelope,
+            sample.envelope_ticks * scale, share)
 
 
 def percentiles(values):
@@ -184,7 +190,8 @@ def report(directory, out):
     out.mkdir(parents=True, exist_ok=True)
     with (out / "shadow-frames.tsv").open("w") as f:
         writer = csv.writer(f, delimiter="\t", lineterminator="\n")
-        writer.writerow("frame phase mode chosen status queryState nearBind hostMs gpuMs calls envelope envelopeMs gpuShare".split())
+        writer.writerow("frame phase mode chosen status queryState nearBind hostMs gpuMs calls hostCalls "
+                        "envelope envelopeMs gpuShare".split())
         writer.writerows(rows.values())
 
     with (out / "shadow-summary.tsv").open("w") as f:
