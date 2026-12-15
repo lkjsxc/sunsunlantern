@@ -594,8 +594,8 @@ toward the center in the outer band as below. After baseline spatial filtering i
 adds (selected bit minus center bit) times that retained Sun's unshadowed face beam.
 A zero word returns before reading any retained Sun, and each endpoint loads its
 Sun/Region once. Bounce and sky inspections and zero-coverage color fragments skip
-detail evaluation. Crossed plants use the supporting upward face and world X/Z;
-inset tops use the same indexing, with no detail word on an inset-only receiver.
+detail evaluation. Crossed quads use the supporting floor or ceiling face and
+world X/Z. Inset tops use the same indexing, with no detail word on an inset-only receiver.
 Direct and source inspections include this correction; bounce inspections do not.
 Pending, absent, revoked, coarse and far-LOD routes keep their existing early exits.
 
@@ -1140,9 +1140,21 @@ horizontally by the receiver domain at solve time. In `GI tile coverage`,
 open sky and `skyShown` counts only complete sky tables. A staged replacement
 changes these counts when it becomes visible.
 
-Crossed vertical terrain quads take incident light from the upward face directly
-under their column, looking down one extra cell for a two-block plant. Both sides
-of the same quad use the same receiver and the same upward lighting direction.
+Crossed vertical terrain quads first try the two upward faces below them.
+The near and coarse searches use the existing live occupancy column to stop at
+the first solid, even when its face has no solved receiver. On a miss they
+can also try the first solid floor three or four blocks below, then the
+underside of the first solid ceiling within four blocks. A solved black face
+wins like any other hit. Both sides of a quad take the supporting face's
+lighting direction. Outside the captured volume only the original two
+floor candidates are available.
+
+The coarse search keeps the two original depths at each detail level before
+trying the added faces. It checks the solid limit in that level's cells.
+Only a known ceiling two to four blocks above can bypass the coarse presence
+marker, which reaches just one cell below a face. Both displayed tables use the
+same column. The near search reads the column only after the first miss.
+
 An inset horizontal top uses the upward receiver in its own voxel. A dry,
 already-occluding shape consisting of one full-footprint cuboid from the base
 to a fractional height can receive light on that top. It continues to absorb

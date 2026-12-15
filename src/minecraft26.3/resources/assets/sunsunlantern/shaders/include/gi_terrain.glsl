@@ -369,7 +369,7 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     int size = GiOptions.x;
     ivec3 cell = crossed || insetTop ? ivec3(floor(world)) : ivec3(floor(world - 0.025 * normal));
     // The receivers a fragment may read, nearest in meaning first. Every one is a solved cube face.
-    // - A crossed quad uses the ground it stands on, including the upper half of a two-block model.
+    // - A crossed quad uses the floor or a ceiling in its column, as in lanternCoarseLookup.
     // - A cube face covered by a block that is not a cube (the floor under a fence, the wall behind
     //   stairs) uses that block's face of the same direction. A face on the cell's side that belongs
     //   to no solved cube (a door, a trapdoor, a cauldron) uses the ground below. A cube with a solved
@@ -405,11 +405,21 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     float validity;
     int found = -1;
     for (int i = 0; i < count && found < 0; i++) {
+        // Only a miss under a crossed quad needs the captured column.
+        if (crossed && i == 1) {
+            ivec2 supports = lanternCrossedSupports();
+            ivec2 extra = lanternCrossedExtra(supports);
+            cells[2] = cell + ivec3(0, extra.x, 0); faces[2] = int(extra.x < 0);
+            cells[3] = cell + ivec3(0, extra.y, 0); faces[3] = 0;
+            count += int(extra.x != 0) + int(extra.y != 0);
+            if (supports.x == -1) continue; // the second floor is behind the first solid
+        }
         // Only a miss that would borrow another receiver needs the material lookup.
         if (((fullFace && i == 2) || (shaped && i == 1)) && lanternMeshEmitter(normal)) break;
         bool first = i == 0 || crossed;
         if (!lanternGiContains(cells[i], size)) {
-            if (first) return vec3(0.0);
+            // A crossed quad at the bottom of the field can still see its ceiling.
+            if (first && (!crossed || !lanternGiContains(cell, size))) return vec3(0.0);
             continue;
         }
         ivec3 slot = lanternGiSlot(cells[i], size);
@@ -437,7 +447,7 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     face = faces[found];
     vec3 facing = normal;
     normal = vec3(lanternFaceNormal(face));
-    // The live beam falls on the fragment's own face; a crossed quad takes it as the ground it reads does.
+    // A crossed quad takes the live beam in the direction of the supporting face.
     vec3 liveLit = crossed ? normal : facing;
     bool live = GiLiveCamera.w > 0.0;
     axis = abs(normal);

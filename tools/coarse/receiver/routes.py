@@ -34,6 +34,7 @@ const vec4 GiLiveCamera = vec4(0);
 const ivec4 GiLiveAtlas = ivec4(0);
 bool inVolume(ivec3 at) { return false; }
 ivec2 worldVoxel(ivec3 at, ivec3 base) { return ivec2(0); }
+uint worldSolidColumn(ivec3 at, ivec3 base) { return 0u; }
 vec3 lanternLiveCoverage(float v, float w, int r, vec3 s) { return vec3(0); }
 vec3 lanternLiveBeam(vec3 f, vec3 l, float h, vec3 p, vec3 t, vec2 w, vec3 b) { return vec3(0); }
 int misses;
@@ -58,7 +59,7 @@ void main() {
     CoarseLevelGrid = CoarseCamera = ivec4(0);
     int face = shape == 1 ? -1 : shape == 2 ? 1 : 5;
     result[id] = lanternCoarseLookup(ivec3(8), vec3(0), vec3(1,0,0), face, shape == 0, shape == 1,
-                                     shape == 2, vec3(1), vec3(1,0,0), 0).x;
+                                     shape == 2, vec3(1), vec3(1,0,0), 0, ivec2(0)).x;
 }
 """
     for index, value in enumerate(dispatch(source, 256)):
