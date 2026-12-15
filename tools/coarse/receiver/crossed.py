@@ -17,6 +17,8 @@ class Case(IntFlag):
     OUTSIDE_NEAR = 256
     LOWER_EDGE = 512
     PARTIAL_FLOOR = 1024
+    BOTTOM = 2048
+    EMITTER = 4096
 
 
 def source(rows):
@@ -100,7 +102,8 @@ vec4 readLanternRadiance(ivec2 at, int lod) {
 vec4 readWorld(ivec2 at) {
     if (at.y < 1536) {
         voxels++;
-        return vec4(0, (flags & CLEARED) == 0 ? 128.0 / 255.0 : 0.0, 0, 0);
+        int material = (flags & EMITTER) != 0 ? 129 : 128;
+        return vec4(0, (flags & CLEARED) == 0 ? material / 255.0 : 0.0, 0, 0);
     }
     masks++;
     // The middle section wraps from slot 5 to 0. Decode the physical
@@ -132,14 +135,17 @@ void main() {
     revoked = options.x;
     flags = options.y;
     merged = options.z != 0;
+    bool wall = options.w == 4 || options.w == 5;
     cardNormal = options.w == 0 ? vec3(.70710678, 0, .70710678)
         : options.w == 1 ? vec3(.70710678, 0, -.70710678)
+        : wall ? vec3(1, 0, 0)
         : vec3(0, options.w == 2 ? 1 : -1, 0);
     float distanceX = (id & 1) == 0 ? 6.0 : 24.5;
     lanternGiPosition = vec3(-distanceX, -.5 * cardNormal.y, 0);
     GiCameraInDomain = vec4(16.5 + distanceX, 16.5, 16.5, 0);
     if ((flags & OUTSIDE_NEAR) != 0) GiCameraInDomain.x = 36.5 + distanceX;
     if ((flags & LOWER_EDGE) != 0) GiCameraInDomain.y = 1.5;
+    if ((flags & BOTTOM) != 0) GiCameraInDomain.y = .5;
     GiOptions = ivec4(32, 0, 0, 0);
     GiLiveCamera = vec4(40.5 + distanceX, 32.5 + (y & 15), 40.5, (flags & NO_ATLAS) == 0 ? 1 : 0);
     GiLiveAtlas = ivec4(6, 4, 6, 0);
@@ -149,6 +155,11 @@ void main() {
     CoarseLevelOrigin = ivec4(0, -8, 0, int(merged));
     CoarseGrid = CoarseLevelGrid = ivec4(32, 32, 32, 0);
     CoarseFraction = vec4(0, .5, .5, 0);
+    if (options.w == 4) {
+        // A flush wall. Shape 5 has the same normal half a block inside.
+        GiCameraInDomain.x += .5;
+        CoarseFraction.x += .5;
+    }
     CoarsePrimary = CoarseSkyLight = CoarseBeam = vec4(0);
     LanternReceiver hit;
     masks = voxels = 0;
@@ -159,9 +170,15 @@ void main() {
     // Keep black hits, mesh fallbacks, partial displays, support normals
     // and different amounts of lamp light distinguishable in one float.
     result[id] = 1000 * hit.state + 100 * hit.shown + 10 * beamY + 4 * value.r;
+    // A pending first floor still allows a later hit. Revocation stops even
+    // when the first floor has no receiver in the table.
+    bool firstDone = revoked == -1 ? (flags & PENDING_CELL) == 0 : ground == -1;
     bool skip = options.w >= 2 || (flags & NO_ATLAS) != 0
-        || ((id & 1) == 0 && ((flags & OUTSIDE_NEAR) != 0 || ground == -1));
-    if (masks > 2 || voxels > 1 || (skip && masks + voxels != 0))
+        || ((id & 1) == 0 && ((flags & OUTSIDE_NEAR) != 0 || firstDone));
+    if (wall) {
+        // A wall missing its own receiver checks the material before borrowing.
+        if (masks != 0 || voxels != 1) result[id] = -1;
+    } else if (masks > 2 || voxels > 1 || (skip && masks + voxels != 0))
         result[id] = -10 * masks - voxels;
 }
 """
@@ -196,6 +213,10 @@ def run(settled=False):
     add("solid underside", 164, -1, 1, ceiling, shape=3)
     add("black solid top", 160, -1, 1, 3110, flags=Case.BLACK_FLOOR, shape=2)
     add("black solid underside", 164, -1, 1, 3090, flags=Case.BLACK_ROOF, shape=3)
+    for shape, name in [(4, "flush wall"), (5, "shaped wall")]:
+        add(name + " borrows ground", 160, -2, 0, 3101, shape=shape)
+        add(name + " skips revoked fallback", 160, -2, 0, 3101, shape=shape, revoke=-1)
+        add(name + " keeps emitter", 160, -2, 0, missing, shape=shape, flags=Case.EMITTER)
     add("floor behind unsolved solid", 160, -2, 0, missing, barrier=-1)
     add("black floor before ceiling", 160, -2, 1, 3110, flags=Case.BLACK_FLOOR)
     add("black distant floor before ceiling", 160, -4, 1, 3110, flags=Case.BLACK_FLOOR)
@@ -204,6 +225,10 @@ def run(settled=False):
     add("revoked floor", 160, -4, 1, revoked, revoke=-4, coarse=floor)
     add("revoked ceiling", 175, 0, 4, revoked, revoke=4, coarse=ceiling)
     add("revoked below", 160, -4, 1, revoked, revoke=-1, coarse=floor)
+    add("revoked behind separator", 160, -2, 3, ceiling, barrier=-1, revoke=-2)
+    add("pending first then second", 160, -2, 1, floor, revoke=-1, flags=Case.PENDING_CELL)
+    add("pending first then ceiling", 160, -1, 3, ceiling, revoke=-1, flags=Case.PENDING_CELL, coarse=floor)
+    add("pending first then miss", 160, 0, 0, pending, revoke=-1, flags=Case.PENDING_CELL, coarse=missing)
     add("pending floor", 160, -4, 0, pending, revoke=-4, flags=Case.PENDING_CELL, coarse=floor)
     add("pending roof", 175, 0, 4, pending, revoke=4, flags=Case.PENDING_CELL, coarse=ceiling)
     add("pending tile", 175, 0, 4, ceiling, flags=Case.PENDING_TILE, coarse=pending)
@@ -213,6 +238,9 @@ def run(settled=False):
     add("no extension to a partial floor", 160, -3, 1, ceiling, flags=Case.PARTIAL_FLOOR)
     add("outside near domain", 160, -4, 0, missing, flags=Case.OUTSIDE_NEAR, coarse=floor)
     add("lower collar sees ceiling", 160, 0, 3, 3042, flags=Case.LOWER_EDGE, coarse=ceiling)
+    # At y=.5 even the first floor is out of bounds. The three-block collar
+    # shows smoothstep(0, 3, .5) = 2/27 of the solved ceiling here.
+    add("bottom cell sees ceiling", 160, 0, 3, 3000 + 100 * 2 / 27 - 8, flags=Case.BOTTOM, coarse=ceiling)
     add("cleared section", 160, -4, 0, missing, flags=Case.CLEARED)
     add("cleared before roof", 175, 0, 4, missing, flags=Case.CLEARED)
     add("cleared same section", 168, -4, 4, missing, flags=Case.CLEARED)

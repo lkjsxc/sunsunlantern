@@ -339,6 +339,137 @@ vec3 lanternNearCoverage(float visibility, float difference, int reach, vec3 sol
     return lanternLiveCoverage(visibility, share, reach, solved);
 }
 
+struct LanternGiHit {
+    ivec3 cell;
+    int face;
+    bool borrowed;
+    float validity;
+    ivec2 texel;
+    vec4 incident;
+};
+
+// A pending request can still borrow a face. A revoked request stays black.
+// Ordinary fallbacks leave the requested cell's state intact. Each potential
+// support of a crossed quad is itself a requested cell.
+bool lanternGiCell(ivec3 cell, bool requested, inout LanternReceiver receiver,
+                   out ivec2 address, out float validity) {
+    int size = GiOptions.x;
+    ivec3 slot = lanternGiSlot(cell, size);
+    address = ivec2(slot.x, slot.y * size + slot.z);
+    validity = texelFetch(LanternRadianceValid, address, 0).r;
+    if (validity == 0.0) {
+        if (requested) receiver = LanternReceiver(LANTERN_PENDING, 0.0);
+        return false;
+    }
+    if (validity < 1.5 / 255.0) {
+        if (requested) receiver = LanternReceiver(LANTERN_REVOKED, 1.0);
+        return false;
+    }
+    return true;
+}
+
+vec4 lanternGiIncident(ivec2 address, int face, out ivec2 texel) {
+    texel = ivec2(LANTERN_FACE_LAYERS * (6 * address.x + face), address.y);
+    return texelFetch(LanternRadiance, texel, 0);
+}
+
+// Only a crossed miss on the first floor needs the captured column. Keep
+// the remaining offsets out of the fixed candidate list in lanternGiLookup.
+bool lanternCrossedTail(ivec3 cell, int size, inout LanternReceiver receiver, out LanternGiHit hit) {
+    ivec2 supports = lanternCrossedSupports();
+    ivec2 extra = lanternCrossedExtra(supports);
+    // Try the second floor even if partial, unless the first solid hides it.
+    // Extra offsets are packed floor first, then ceiling, with zero for absent.
+    for (int i = supports.x == -1 ? 1 : 0; i < 3; i++) {
+        int dy = i == 0 ? -2 : i == 1 ? extra.x : extra.y;
+        if (dy == 0) break;
+        ivec3 at = cell + ivec3(0, dy, 0);
+        if (!lanternGiContains(at, size)) {
+            if (!lanternGiContains(cell, size)) break;
+            continue;
+        }
+        ivec2 address;
+        if (!lanternGiCell(at, true, receiver, address, hit.validity)) {
+            if (receiver.state == LANTERN_REVOKED) return false;
+            continue;
+        }
+        int side = int(dy < 0);
+        hit.incident = lanternGiIncident(address, side, hit.texel);
+        if (hit.incident.a >= 1.0) {
+            hit.face = side;
+            hit.cell = at;
+            hit.borrowed = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool lanternGiLookup(ivec3 cell, int face, vec3 normal, bool fullFace, bool crossed, bool insetTop,
+                     inout LanternReceiver receiver, out LanternGiHit hit) {
+    // The receivers a fragment may read, nearest in meaning first. Every one is a solved cube face.
+    // - A crossed quad uses the floor or a ceiling in its column, as in lanternCoarseLookup.
+    // - A cube face covered by a block that is not a cube (the floor under a fence, the wall behind
+    //   stairs) uses that block's face of the same direction. A face on the cell's side that belongs
+    //   to no solved cube (a door, a trapdoor, a cauldron) uses the ground below. A cube with a solved
+    //   top keeps its mesh light on a covered side: under water its top's light would be too much.
+    // - An inset top uses its own upward receiver, or the ground it lies on.
+    // - A face inside a cell uses the cell's face of its own direction, then the cell's top, then
+    //   the block it is fixed to, then the ground below.
+    ivec3 outward = lanternFaceNormal(face < 0 ? 1 : face);
+    const ivec3 down = ivec3(0, -1, 0);
+    ivec3 cells[6];
+    int faces[6];
+    int count;
+    int checkEmitterAt = -1;
+    if (crossed) {
+        cells[0] = cell + down; faces[0] = 1; count = 1;
+    } else if (fullFace) {
+        cells[0] = cell; cells[1] = cell + outward; faces[0] = faces[1] = face;
+        cells[2] = cell; cells[3] = cell + down; cells[4] = cell + 2 * down;
+        faces[2] = faces[3] = faces[4] = 1;
+        count = 5;
+        checkEmitterAt = 2;
+    } else if (insetTop) {
+        cells[0] = cell; cells[1] = cell + down; faces[0] = faces[1] = 1; count = 2;
+    } else {
+        cells[0] = cell; faces[0] = face;
+        cells[1] = cell; faces[1] = 1;
+        cells[2] = cell - outward; faces[2] = face;
+        cells[3] = cell + down; faces[3] = 1;
+        cells[4] = cell + 2 * down; faces[4] = 1;
+        cells[5] = cell + 3 * down; faces[5] = 1;
+        count = 6;
+        checkEmitterAt = 1;
+    }
+    int size = GiOptions.x;
+    for (int i = 0; i < count; i++) {
+        // Only a miss that would borrow another receiver needs the material lookup.
+        if (i == checkEmitterAt && lanternMeshEmitter(normal)) break;
+        ivec3 at = cells[i];
+        if (!lanternGiContains(at, size)) {
+            // A crossed quad at the bottom of the field can still see its ceiling.
+            if (i == 0 && (!crossed || !lanternGiContains(cell, size))) return false;
+            continue;
+        }
+        ivec2 address;
+        if (!lanternGiCell(at, i == 0, receiver, address, hit.validity)) {
+            if (receiver.state == LANTERN_REVOKED) return false;
+            continue;
+        }
+        int side = faces[i];
+        hit.incident = lanternGiIncident(address, side, hit.texel);
+        if (hit.incident.a >= 1.0) {
+            if (fullFace && i == 2) return false;
+            hit.face = side;
+            hit.cell = at;
+            hit.borrowed = crossed || i > 0;
+            return true;
+        }
+    }
+    return crossed && lanternCrossedTail(cell, size, receiver, hit);
+}
+
 vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     receiver = LanternReceiver(LANTERN_MISSING, 0.0);
     vec3 world = GiCameraInDomain.xyz + lanternGiPosition;
@@ -368,83 +499,14 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
 
     int size = GiOptions.x;
     ivec3 cell = crossed || insetTop ? ivec3(floor(world)) : ivec3(floor(world - 0.025 * normal));
-    // The receivers a fragment may read, nearest in meaning first. Every one is a solved cube face.
-    // - A crossed quad uses the floor or a ceiling in its column, as in lanternCoarseLookup.
-    // - A cube face covered by a block that is not a cube (the floor under a fence, the wall behind
-    //   stairs) uses that block's face of the same direction. A face on the cell's side that belongs
-    //   to no solved cube (a door, a trapdoor, a cauldron) uses the ground below. A cube with a solved
-    //   top keeps its mesh light on a covered side: under water its top's light would be too much.
-    // - An inset top uses its own upward receiver, or the ground it lies on.
-    // - A face inside a cell uses the cell's face of its own direction, then the cell's top, then
-    //   the block it is fixed to, then the ground below.
-    ivec3 outward = lanternFaceNormal(face < 0 ? 1 : face);
-    const ivec3 down = ivec3(0, -1, 0);
-    ivec3 cells[6];
-    int faces[6];
-    int count;
-    if (crossed) {
-        cells[0] = cell + down; cells[1] = cell + 2 * down; faces[0] = faces[1] = 1; count = 2;
-    } else if (fullFace) {
-        cells[0] = cell; cells[1] = cell + outward; faces[0] = faces[1] = face;
-        cells[2] = cell; cells[3] = cell + down; cells[4] = cell + 2 * down;
-        faces[2] = faces[3] = faces[4] = 1;
-        count = 5;
-    } else if (insetTop) {
-        cells[0] = cell; cells[1] = cell + down; faces[0] = faces[1] = 1; count = 2;
-    } else {
-        cells[0] = cell; faces[0] = face;
-        cells[1] = cell; faces[1] = 1;
-        cells[2] = cell - outward; faces[2] = face;
-        cells[3] = cell + down; faces[3] = 1;
-        cells[4] = cell + 2 * down; faces[4] = 1;
-        cells[5] = cell + 3 * down; faces[5] = 1;
-        count = 6;
-    }
-    ivec2 texel;
-    vec4 incident = vec4(0.0);
-    float validity;
-    int found = -1;
-    for (int i = 0; i < count && found < 0; i++) {
-        // Only a miss under a crossed quad needs the captured column.
-        if (crossed && i == 1) {
-            ivec2 supports = lanternCrossedSupports();
-            ivec2 extra = lanternCrossedExtra(supports);
-            cells[2] = cell + ivec3(0, extra.x, 0); faces[2] = int(extra.x < 0);
-            cells[3] = cell + ivec3(0, extra.y, 0); faces[3] = 0;
-            count += int(extra.x != 0) + int(extra.y != 0);
-            if (supports.x == -1) continue; // the second floor is behind the first solid
-        }
-        // Only a miss that would borrow another receiver needs the material lookup.
-        if (((fullFace && i == 2) || (shaped && i == 1)) && lanternMeshEmitter(normal)) break;
-        bool first = i == 0 || crossed;
-        if (!lanternGiContains(cells[i], size)) {
-            // A crossed quad at the bottom of the field can still see its ceiling.
-            if (first && (!crossed || !lanternGiContains(cell, size))) return vec3(0.0);
-            continue;
-        }
-        ivec3 slot = lanternGiSlot(cells[i], size);
-        int row = slot.y * size + slot.z;
-        validity = texelFetch(LanternRadianceValid, ivec2(slot.x, row), 0).r;
-        if (validity == 0.0) {
-            // Keep the requested cell's state unless a borrowed face succeeds.
-            if (first) receiver = LanternReceiver(LANTERN_PENDING, 0.0);
-            continue;
-        }
-        if (validity < 1.5 / 255.0) {
-            if (!first) continue;
-            // An edit can leave a brightly lit mesh until its light update arrives.
-            receiver = LanternReceiver(LANTERN_REVOKED, 1.0);
-            return vec3(0.0);
-        }
-        texel = ivec2(LANTERN_FACE_LAYERS * (6 * slot.x + faces[i]), row);
-        incident = texelFetch(LanternRadiance, texel, 0);
-        if (incident.a >= 1.0) found = i;
-    }
-    if (found < 0 || fullFace && found == 2) return vec3(0.0);
-    // A receiver read from another place is one value: it has no neighbours along this fragment.
-    bool borrowed = crossed || found > 0;
-    cell = cells[found];
-    face = faces[found];
+    LanternGiHit hit;
+    if (!lanternGiLookup(cell, face, normal, fullFace, crossed, insetTop, receiver, hit)) return vec3(0.0);
+    cell = hit.cell;
+    face = hit.face;
+    float validity = hit.validity;
+    ivec2 texel = hit.texel;
+    vec4 incident = hit.incident;
+
     vec3 facing = normal;
     normal = vec3(lanternFaceNormal(face));
     // A crossed quad takes the live beam in the direction of the supporting face.
@@ -458,7 +520,8 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     // With the live beam the solved light holds no white beam to exchange or to put by thirds: only a beam
     // that glass coloured is still in it.
     float solvedBeam = live ? 5.0 : 3.0;
-    if (borrowed && !crossed) world = vec3(cell) + 0.5;
+    // A borrowed receiver has no neighbours along this fragment.
+    if (hit.borrowed && !crossed) world = vec3(cell) + 0.5;
     if (GiOptions.y == 7) {
         // Keep mask air black, and use orientation and distance to expose overlapping blockers.
         vec3 facing = 0.35 + 0.35 * axis + 0.10 * normal;
@@ -467,7 +530,7 @@ vec3 lanternDiffuse(vec3 albedo, out LanternReceiver receiver) {
     float lowerWeight = 0.0;
     vec4 glow = texelFetch(LanternRadiance, texel + ivec2(4, 0), 0);
     int flags = int(glow.a);
-    if (insetTop && found == 0 && (flags & 1) != 0) {
+    if (insetTop && !hit.borrowed && (flags & 1) != 0) {
         lowerWeight = 1.0 - fract(world.y);
     }
     if (GiOptions.y >= 1 && GiOptions.y <= 4) {

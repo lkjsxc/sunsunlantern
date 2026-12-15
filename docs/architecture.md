@@ -1153,7 +1153,14 @@ The coarse search keeps the two original depths at each detail level before
 trying the added faces. It checks the solid limit in that level's cells.
 Only a known ceiling two to four blocks above can bypass the coarse presence
 marker, which reaches just one cell below a face. Both displayed tables use the
-same column. The near search reads the column only after the first miss.
+same column.
+
+The near search fixes each list of candidate faces and its length before
+the loop. For a crossed quad the list contains only the first floor. On a
+miss it reads the column once and tries the remaining vertical offsets in
+order. A pending cell allows another probe. A revoked support ends the search
+immediately, while a revoked fallback on an ordinary face is skipped. Both
+searches pass the selected face to the same near lighting calculation.
 
 An inset horizontal top uses the upward receiver in its own voxel. A dry,
 already-occluding shape consisting of one full-footprint cuboid from the base
