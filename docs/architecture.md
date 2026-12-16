@@ -745,8 +745,8 @@ and 88 s to 15 and 32 s of some 310 to 380 s; those of the two-block tiles
 from 169 and 178 to 105 and 124. The land in view was not whole sooner: the
 four runs differ as much among themselves as the two ways do. The
 tiles of Distant Horizons' two-block cells are a second set with one solve at
-a time on the same workers. First tables for that set come after sky-exposed
-client receivers and before other block-detail tiles. Waiting
+a time on the same workers. Its first tables precede first tables
+at block detail. Waiting
 instead until the block tiles were idle, as it first did, left the two-block
 tiles behind the one worker that solves again: on the Radeon host they were
 whole 24 s after a teleport, 12 s after the block tiles. A
@@ -968,11 +968,8 @@ goes on from the tile it started and returns to the camera at its end, so a
 tile that keeps changing has one turn a lap and the farthest tile has its own.
 The walk starts over when the shown Sun changes, the camera crosses a section
 or a block beside the camera is edited, and goes back to a tile that was
-waiting for its capture once that is read. For first tables and ready provisional repairs, the worker gives priority
-to sky-exposed level-zero receivers in the client disc. A captured client
-column must hold receivers and see sky. An unknown top alone cannot promote
-a tile ahead of Distant Horizons. Remaining first tables go to merged detail,
-then block detail. The last passes refresh shown tiles. With
+waiting for its capture once that is read. After Sun transitions and edits,
+first tables go to merged detail, then block detail. The last passes refresh shown tiles. With
 `-Dsunsunlantern.giTiming=true`, each coverage line lists the tile coordinates,
 new or repair status, nearest-first rank and current wait reason for incomplete
 sky tiles overlapping the client disc. The link cache cap evicts reusable links

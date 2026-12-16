@@ -132,13 +132,18 @@ class CoarseTilesTest {
         assertTrue(f.directory.row(1, 0, 0, 0) > 0);
     }
 
-    @Test void readyClientSkyTakesTheLastWorkerBeforeLevelOne() {
+    @Test void readyClientSkyReportsItsQueueWhileLevelOneUsesTheLastWorker() {
         var f = new Frames(8);
         f.openSky();
         f.block(5, 5);
         f.cell(1, 1);
-        f.finish(f.next(f.blocks, new Key(1, 0, 1)));
-        f.next(f.cells, INNER);
+        var sky = new Key(1, 0, 1);
+        var merged = f.next(f.cells, INNER);
+        assertEquals("first", f.blocks.skyWait(sky));
+        assertEquals("running", f.cells.skyWait(INNER));
+        f.finish(merged);
+        f.next(f.blocks, sky);
+        assertEquals("running", f.blocks.skyWait(sky));
     }
 
     @Test void bothLevelsUseOnePoolAndRespectTheMergedWorkerLimit() {
