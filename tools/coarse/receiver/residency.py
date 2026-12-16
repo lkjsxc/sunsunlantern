@@ -117,6 +117,44 @@ void main() {
     print(f"{len(expected)} material neighbour samples passed")
 
 
+def grazing():
+    # A disc ray skims either end of each axis, then two and three faces at once.
+    # Missing neighbours must be recorded even when another face removes all light.
+    world = shader("world_blocks.glsl").split("ivec2 worldVoxel(")[0]
+    live = shader("live_beam.glsl").replace("packed", "word")
+    source = HEADER + """
+const ivec4 GiLiveAtlas = ivec4(0), GiLiveOrigin = ivec4(0);
+const vec4 GiLiveCamera = vec4(0), GiLiveSun = vec4(0);
+const vec3 lanternGiPosition = vec3(0);
+ivec3 missing;
+""" + world + """
+ivec2 worldVoxel(ivec3 cell, ivec3 base) {
+    return cell == missing ? ivec2(0) : ivec2(0, 128);
+}
+""" + live + """
+void main() {
+    int id = int(gl_GlobalInvocationID.x);
+    int axis = (id / 2) % 3;
+    bool upper = (id & 1) != 0;
+    ivec3 cell = ivec3(32);
+    missing = cell;
+    missing[axis] += upper ? 1 : -1;
+    vec3 at = vec3(.5);
+    at[axis] = upper ? .875 : .125;
+    if (id >= 6) at[(axis + 1) % 3] = .125;
+    if (id >= 12) at[(axis + 2) % 3] = .875;
+    if (id >= 18) at[(axis + 1) % 3] = 0.;
+    if (id >= 24) at[axis] = .5;
+    float cover = lanternLiveCover(cell, LIVE_LEAVES, at, at, .25, 7.);
+    result[id] = cover + (lanternMissingEntry == 7. ? 1. : 0.);
+}
+"""
+    expected = [1.5, 1.25, 1.125, 1., 0.]
+    for i, value in enumerate(dispatch(source, 6 * len(expected))):
+        assert value == expected[i // 6], (i, value, expected[i // 6])
+    print("30 grazing face samples passed")
+
+
 def beyond():
     # Every solved sample meets a blocker within two blocks. This fragment
     # misses it, and both live rays first enter the cleared section after two.
@@ -160,4 +198,5 @@ void main() {
 if __name__ == "__main__":
     evaluate()
     neighbors()
+    grazing()
     beyond()

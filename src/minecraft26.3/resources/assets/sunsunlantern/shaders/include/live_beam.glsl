@@ -121,16 +121,18 @@ bool lanternLiveShared(ivec3 side, int block, inout int flags) {
 float lanternLiveCover(ivec3 cell, int block, vec3 enter, vec3 exit, float radius, float distance) {
     vec3 low = max(enter, exit);
     vec3 high = 1.0 - min(enter, exit);
+    // The two distances sum to at least one and the radius never exceeds 0.45.
+    // Only the nearer side can need a neighbour, even on a zero-length edge hit.
+    vec3 gap = min(low, high);
     int flags = LIVE_CAPTURED;
     float result = 1.0;
     for (int axis = 0; axis < 3; ++axis) {
-        ivec3 neighbor = ivec3(0);
-        neighbor[axis] = 1;
-        if (low[axis] < radius && !lanternLiveShared(cell - neighbor, block, flags)) {
-            result *= smoothstep(0.0, radius, low[axis]);
-        }
-        if (high[axis] < radius && !lanternLiveShared(cell + neighbor, block, flags)) {
-            result *= smoothstep(0.0, radius, high[axis]);
+        if (gap[axis] < radius) {
+            ivec3 neighbor = cell;
+            neighbor[axis] += low[axis] < high[axis] ? -1 : 1;
+            if (!lanternLiveShared(neighbor, block, flags)) {
+                result *= smoothstep(0.0, radius, gap[axis]);
+            }
         }
     }
     if ((flags & LIVE_CAPTURED) == 0) lanternMissingEntry = min(lanternMissingEntry, distance);
