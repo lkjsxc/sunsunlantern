@@ -1,6 +1,7 @@
 package io.github.lkjsxc.sunsunlantern.mixin.dh;
 
 import com.mojang.renderpearl.api.pipeline.ShaderType;
+import io.github.lkjsxc.sunsunlantern.far.dh.DistantOpaqueShader;
 import io.github.lkjsxc.sunsunlantern.far.dh.DistantTerrainPipelines;
 import net.minecraft.resources.Identifier;
 import org.spongepowered.asm.mixin.Mixin;
@@ -23,47 +24,8 @@ abstract class DistantHorizonsTerrainShaderMixin {
         if (source == null) return;
         if (opaque) {
             if (!vertex) {
-                String tiled = "fragColor.rgb = mix(fragColor.rgb, clampedColor, tile.a);";
-                String noise = "if (uNoiseEnabled";
-                if (!source.contains(tiled) || !source.contains(noise)
-                    || !source.contains("fragColor = vertexColor;")) return;
-                callback.setReturnValue(source.replace("void main()", """
-                    layout(location = 7) in vec3 lanternCoarseAlbedo;
-                    layout(location = 8) in vec2 lanternCoarseBlockSky;
-                    layout(location = 9) in vec3 lanternCoarsePosition;
-                    #include <sunsunlantern:mesh_light.glsl>
-                    #include <sunsunlantern:dh_normal.glsl>
-                    void main()""")
-                    // Sampling a large LOD quad at its vertices can interpolate light
-                    // through a roof. Resolve the same world-space field per fragment.
-                    .replace("fragColor = vertexColor;", """
-                        fragColor = vertexColor;
-                        LanternReceiver lanternTile = LanternReceiver(LANTERN_MISSING, 0.0);
-                        vec3 lanternSolved = CoarseGrid.w == 6 ? vec3(0.0) : lanternCoarseValue(
-                            lanternCoarseAlbedo, dhNormal(vNormalIndex),
-                            lanternCoarsePosition, CoarseGrid.w, lanternTile);
-                        float lanternShown = CoarseGrid.w == 0 ? lanternCoarseShown(lanternTile, lanternCoarsePosition) : 1.0;
-                        if (!any(greaterThan(lanternCoarseBlockSky, vec2(0.0)))) fragColor.rgb = vec3(0.0);
-                        LanternMeshLight lanternMesh = LanternMeshLight(vec3(0.0), 0.0);
-                        if (lanternShown < 1.0) {
-                            lanternMesh = lanternMeshLight(lanternCoarseAlbedo, dhNormal(vNormalIndex),
-                                lanternCoarseBlockSky, lanternCoarsePosition);
-                        }""")
-                    .replace("if (vTextureTileId != 0u)", "if (CoarseGrid.w <= 1 && vTextureTileId != 0u)")
-                    .replace(tiled, tiled + """
-
-                                lanternMesh.radiance *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);
-                                lanternSolved *= mix(vec3(1.0), tile.rgb * 2.0, tile.a);""")
-                    .replace(noise, """
-                        if (CoarseGrid.w != 0) {
-                            fragColor.rgb = CoarseGrid.w <= 4 ? giToDisplay(lanternSolved) : lanternSolved;
-                        } else {
-                            fragColor.rgb = lanternMeshDisplay(fragColor.rgb, lanternMesh, CoarseBeam.w);
-                            if (lanternShown > 0.0) {
-                                fragColor.rgb = mix(fragColor.rgb, lanternDisplay(lanternSolved, CoarseBeam.w), lanternShown);
-                            }
-                        }
-                        if (CoarseGrid.w == 0 && uNoiseEnabled"""));
+                String fragment = DistantOpaqueShader.apply(source);
+                if (fragment != null) callback.setReturnValue(fragment);
             } else if (source.contains("vertexColor *= vColor;") && source.contains("uint lights = meta & 0xFFu;")) {
                 // LodQuadBuilder.putVertex packs sky | (block << 4). The two names
                 // in the Blaze3D vertex shader describe lightmap axes in reverse.

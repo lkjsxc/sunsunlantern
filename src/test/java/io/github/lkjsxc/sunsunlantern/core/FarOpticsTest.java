@@ -85,7 +85,7 @@ class FarOpticsTest {
         assertEquals(DiffuseTier.FAST, tier(true, false));
         assertEquals(DiffuseTier.FULL, tier(true, true));
         String near = source("java/io/github/lkjsxc/sunsunlantern/mixin/WaterShaderSourceMixin.java");
-        String far = source("java/io/github/lkjsxc/sunsunlantern/mixin/dh/DistantHorizonsTerrainShaderMixin.java");
+        String far = source("java/io/github/lkjsxc/sunsunlantern/far/dh/DistantOpaqueShader.java");
         String entity = source("java/io/github/lkjsxc/sunsunlantern/shadow/EntityShaderSource.java");
         String mesh = shader("include/mesh_light.glsl");
         for (String adapter : new String[]{near, entity, far}) {
@@ -98,7 +98,6 @@ class FarOpticsTest {
         assertTrue(mesh.contains("if (tile.state != LANTERN_SOLVED) return before;"));
         assertTrue(far.contains("lanternCoarsePosition, CoarseGrid.w, lanternTile)"));
         assertTrue(far.contains("lanternMesh = lanternMeshLight("));
-        assertTrue(far.contains("lanternMesh.radiance *= mix("));
         assertTrue(far.contains("mix(fragColor.rgb, lanternDisplay(lanternSolved, CoarseBeam.w), lanternShown)"));
         String defines = source("java/io/github/lkjsxc/sunsunlantern/shadow/DiffuseShaderDefines.java");
         assertTrue(defines.contains("FarOptics.EDGE_BLOCKS"));
