@@ -4,13 +4,19 @@ package io.github.lkjsxc.sunsunlantern.far.dh;
 public final class DistantOpaqueShader {
     private DistantOpaqueShader() {}
 
-    public static String apply(String source) {
+    public static String apply(String source, boolean vulkan) {
         String tiled = "fragColor.rgb = mix(fragColor.rgb, clampedColor, tile.a);";
         String noise = "if (uNoiseEnabled";
         int start = source.indexOf("float viewDist = length(vertexWorldPos);");
         int end = source.indexOf(noise, start);
         if (start < 0 || end < 0 || !source.contains(tiled)
             || !source.contains("fragColor = vertexColor;")) return null;
+
+        // Helpers supply texture derivatives at triangle edges but never write a pixel.
+        // Only Vulkan gets the GLSL 4.50 built-in. Keep DH's original OpenGL profile.
+        boolean skipHelpers = vulkan && source.startsWith("#version 330");
+        if (skipHelpers) source = "#version 450" + source.substring("#version 330".length());
+        String initialClip = skipHelpers ? "gl_HelperInvocation" : "false";
 
         // Decide coverage with DH's own distance and dither tests before lighting.
         // Delay discard until the atlas has sampled with intact mip derivatives.
@@ -26,7 +32,7 @@ public final class DistantOpaqueShader {
             void main()""")
             // Sampling a large LOD quad at its vertices can interpolate light
             // through a roof. Resolve the same world-space field per fragment.
-            .replace("fragColor = vertexColor;", "bool lanternClip = false;\n" + clip + """
+            .replace("fragColor = vertexColor;", "bool lanternClip = " + initialClip + ";\n" + clip + """
                 fragColor = vertexColor;
                 LanternReceiver lanternTile = LanternReceiver(LANTERN_MISSING, 0.0);
                 vec3 lanternSolved = lanternClip || CoarseGrid.w == 6 ? vec3(0.0) : lanternCoarseValue(

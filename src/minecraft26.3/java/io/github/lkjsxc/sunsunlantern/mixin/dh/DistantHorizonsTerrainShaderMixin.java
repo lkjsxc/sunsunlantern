@@ -1,5 +1,6 @@
 package io.github.lkjsxc.sunsunlantern.mixin.dh;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import io.github.lkjsxc.sunsunlantern.far.dh.DistantOpaqueShader;
 import io.github.lkjsxc.sunsunlantern.far.dh.DistantTerrainPipelines;
@@ -24,7 +25,8 @@ abstract class DistantHorizonsTerrainShaderMixin {
         if (source == null) return;
         if (opaque) {
             if (!vertex) {
-                String fragment = DistantOpaqueShader.apply(source);
+                boolean vulkan = "Vulkan".equals(RenderSystem.getDevice().getDeviceInfo().backendName());
+                String fragment = DistantOpaqueShader.apply(source, vulkan);
                 if (fragment != null) callback.setReturnValue(fragment);
             } else if (source.contains("vertexColor *= vColor;") && source.contains("uint lights = meta & 0xFFu;")) {
                 // LodQuadBuilder.putVertex packs sky | (block << 4). The two names

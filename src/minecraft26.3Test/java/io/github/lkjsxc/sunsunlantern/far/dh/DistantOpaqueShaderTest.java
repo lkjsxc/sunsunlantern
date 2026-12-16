@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 class DistantOpaqueShaderTest {
     private static final String FRAGMENT = """
+        #version 330
         void main() {
             fragColor = vertexColor;
             if (vTextureTileId != 0u) {
@@ -22,7 +23,7 @@ class DistantOpaqueShaderTest {
         """;
 
     @Test void skipLightingOnClippedFragmentsButPreserveAtlasDerivatives() {
-        String shader = DistantOpaqueShader.apply(FRAGMENT);
+        String shader = DistantOpaqueShader.apply(FRAGMENT, false);
         assertNotNull(shader);
         int offset = 0;
         for (String step : new String[]{
@@ -43,8 +44,20 @@ class DistantOpaqueShaderTest {
         assertEquals(shader.indexOf("discard;"), shader.lastIndexOf("discard;"));
     }
 
+    @Test void vulkanHelpersStillSupplyTheSameAtlasDerivatives() {
+        String original = DistantOpaqueShader.apply(FRAGMENT, false);
+        String vulkan = DistantOpaqueShader.apply(FRAGMENT, true);
+        assertTrue(original.startsWith("#version 330"));
+        assertTrue(vulkan.startsWith("#version 450"));
+        assertTrue(vulkan.contains("bool lanternClip = gl_HelperInvocation;"));
+        assertEquals(original.replace("#version 330", "#version 450")
+            .replace("bool lanternClip = false;", "bool lanternClip = gl_HelperInvocation;"), vulkan);
+        String other = FRAGMENT.replace("#version 330", "#version 410");
+        assertEquals(DistantOpaqueShader.apply(other, false), DistantOpaqueShader.apply(other, true));
+    }
+
     @Test void leaveAnUnknownProviderLayoutAlone() {
-        assertNull(DistantOpaqueShader.apply(FRAGMENT.replace("float viewDist", "float depth")));
-        assertNull(DistantOpaqueShader.apply(FRAGMENT.replace("uNoiseEnabled", "noise")));
+        assertNull(DistantOpaqueShader.apply(FRAGMENT.replace("float viewDist", "float depth"), true));
+        assertNull(DistantOpaqueShader.apply(FRAGMENT.replace("uNoiseEnabled", "noise"), true));
     }
 }
