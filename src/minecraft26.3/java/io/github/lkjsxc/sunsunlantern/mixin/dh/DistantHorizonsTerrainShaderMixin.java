@@ -47,7 +47,7 @@ abstract class DistantHorizonsTerrainShaderMixin {
                         LanternMeshLight lanternMesh = LanternMeshLight(vec3(0.0), 0.0);
                         if (lanternShown < 1.0) {
                             lanternMesh = lanternMeshLight(lanternCoarseAlbedo, dhNormal(vNormalIndex),
-                                lanternCoarseBlockSky, lanternCoarsePosition, false);
+                                lanternCoarseBlockSky, lanternCoarsePosition);
                         }""")
                     .replace("if (vTextureTileId != 0u)", "if (CoarseGrid.w <= 1 && vTextureTileId != 0u)")
                     .replace(tiled, tiled + """

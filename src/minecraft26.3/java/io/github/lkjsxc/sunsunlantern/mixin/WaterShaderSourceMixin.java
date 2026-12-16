@@ -80,6 +80,15 @@ abstract class WaterShaderSourceMixin {
                             bool nativeFog = GiOptions.w != 0 || any(greaterThan(displayed, vec3(0.0)));
                             fragColor = coverage < 1.0 && nativeFog
                                 ? mix(calculateFinalColor(mapped), mapped, coverage) : mapped;
+                        } else if (GiOptions.y == 8) {
+                            // Magenta encodes the uncovered share of stock/Sodium terrain before fog.
+                            float mesh = 1.0 - nearField.shown;
+                            if (mesh > 0.0) {
+                                LanternReceiver tile;
+                                lanternCoarseValue(albedo, coarseNormal, lanternGiPosition, 0, tile);
+                                mesh *= 1.0 - tile.shown;
+                            }
+                            fragColor = vec4(mesh, 0.0, mesh, color.a);
                         } else if (GiOptions.y == 6) {
                             fragColor = calculateFinalColor(vec4(0, 0, 0, color.a));
                         } else {

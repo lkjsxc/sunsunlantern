@@ -79,6 +79,29 @@ final class CoarseFieldTest {
         return field;
     }
 
+    @Test void floatingCalciteUndersideReceivesBouncedSkyAcrossTheTileBoundary() {
+        for (int sheet : new int[] {190, 192}) {
+            var scene = new World() {
+                boolean underSheet(int x, int z) { return x >= -8 && x <= 7 && z >= 428 && z <= 433; }
+                @Override public int cell(int x, int y, int z) {
+                    return y == 181 || y == sheet && underSheet(x, z) ? WHITE : VoxelTransport.AIR;
+                }
+                @Override public boolean openSky(int x, int y, int z) {
+                    return y > 181 && (y > sheet || !underSheet(x, z));
+                }
+            };
+            // Sky only. The downward face sees the snow by bounce, not direct sunlight.
+            var exact = near(scene, new Domain(-16, 174, 408, 32), SKY, Quality.FULL);
+            // Level zero solves one section beyond its 64-block core on each side.
+            var tile = solve(scene, new Bounds(-16, (sheet & ~63) - 16, 368, 96, 96, 96), SKY, Quality.FULL);
+            float nearSky = exact.incident(0, sheet, 430, 0)[5];
+            float tileSky = tile.incident(0, sheet, 430, 0)[5];
+            System.out.printf("calcite y=%d underside sky near=%f tile=%f%n", sheet, nearSky, tileSky);
+            assertTrue(nearSky > 0, "near at " + sheet);
+            assertTrue(tileSky > 0, "tile at " + sheet);
+        }
+    }
+
     @Test void invalidBoundsCannotOverflowTheScanCounter() {
         assertThrows(IllegalArgumentException.class, () -> new Bounds(0, 0, 0, 0, 1, 1));
         assertThrows(IllegalArgumentException.class,

@@ -56,7 +56,7 @@ import net.minecraft.world.phys.Vec3;
  * <p>The worker takes the tiles a coming Sun waits for, then a tile that holds a
  * block edit, then the others in a walk outward from the camera. Between repeated
  * edits to one shown tile, a nearby first table gets a turn. See
- * {@link #schedule}. Both sets share the walk's priorities: first tables at merged detail,
+ * {@link #schedule}. Client sky first tables and ready repairs precede first tables at merged detail,
  * first tables at block detail, then refreshes. A block edited around the camera stops
  * another tile's solve and has the tables that follow it uploaded in a frame;
  * see {@link #hurry}.
@@ -590,7 +590,7 @@ final class CoarseTiles {
     private CoarseScene.Hole orderHole;
     private int orderX, orderY, orderZ;
     // Indices in the same nearest-first order. Only changed tiles rejoin the walk.
-    private final BitSet first = new BitSet(), buried = new BitSet(), refresh = new BitSet(),
+    private final BitSet skyFirst = new BitSet(), first = new BitSet(), buried = new BitSet(), refresh = new BitSet(),
         covered = new BitSet(), retry = new BitSet();
     private final ArrayList<Key> leadOrder = new ArrayList<>();
     private final ArrayList<Tile> innerOrder = new ArrayList<>();
@@ -718,10 +718,36 @@ final class CoarseTiles {
 
     private long coverageLogged;
 
+    private boolean inClientDisc(Box core) {
+        for (int z = core.minZ; z <= core.maxZ; z++) for (int x = core.minX; x <= core.maxX; x++)
+            if (captured.expectsClient(x, z)) return true;
+        return false;
+    }
+
+    // Inspect the dispatch gates without calling consider(), which can start a job or release a row.
+    private String skyWait(Tile tile, Plan plan) {
+        if (runningFor(tile.key) != null) return "running";
+        if (uploading != null && uploading.tile == tile) return "upload";
+        if (tile.stagedRow >= 0) return "staged";
+        Box b = plan.sun;
+        if (!capture.capturedAround(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ)) return "capture";
+        if (tile.missing != null && tile.missing.provisional(plan, captured)
+            && !tile.missing.ready(plan, captured)) return "client";
+        int i = tile.rank;
+        if (edited.contains(tile.key)) return "edit";
+        if (skyFirst.get(i)) return "skyFirst";
+        if (first.get(i)) return "first";
+        if (refresh.get(i)) return "refresh";
+        if (buried.get(i)) return "buried";
+        if (retry.get(i)) return "retry";
+        return tile.checked ? "checked" : "idle";
+    }
+
     /** giTiming only: how many of the tiles that hold receivers show a table. */
     private void logCoverage() {
         int wanted = 0, shown = 0, sky = 0, skyShown = 0, provisional = 0, provisionalSky = 0;
         int inner = 0, innerShown = 0, handedOff = 0;
+        StringBuilder waits = new StringBuilder();
         for (Key key : order) {
             Plan plan = plan(key);
             if (plan == null) continue;
@@ -743,16 +769,21 @@ final class CoarseTiles {
                 sky++;
                 if (partial) provisionalSky++;
                 else if (has) skyShown++;
+                if (level == 0 && (!has || partial) && inClientDisc(core)) {
+                    waits.append(key.x).append(',').append(key.y).append(',').append(key.z)
+                        .append(partial ? "/repair/" : "/new/").append(tile.rank).append('/')
+                        .append(skyWait(tile, plan)).append(' ');
+                }
             }
         }
         int tables = 0;
         for (Tile tile : tiles.values()) if (tile.row >= 0) tables++;
         int linked = 0; long bytes = 0;
         for (Tile tile : tiles.values()) if (tile.field != null) { linked++; bytes += tile.fieldBytes; }
-        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={} linked={} linkBytes={} linkCap={} usedRows={} rows={} replaced={} tables={} sky={} skyShown={} provisional={} provisionalSky={} inner={} innerShown={} handedOff={}",
+        LanternClient.LOGGER.info("GI tile coverage ns={} level={} wanted={} shown={} running={} workers={} linked={} linkBytes={} linkCap={} usedRows={} rows={} replaced={} tables={} sky={} skyShown={} provisional={} provisionalSky={} inner={} innerShown={} handedOff={} discSkyWait=[{}]",
             now, level, wanted, shown, running.size(), jobs, linked, bytes, FIELD_BYTES,
             store.directory.usedRows(), store.directory.rows(), replaced, tables, sky, skyShown, provisional, provisionalSky,
-            inner, innerShown, handedOff);
+            inner, innerShown, handedOff, waits);
     }
 
     /** Solves running or waiting on the worker. */
@@ -1257,7 +1288,7 @@ final class CoarseTiles {
     }
 
     private void clearWalk() {
-        first.clear(); buried.clear(); refresh.clear(); covered.clear(); retry.clear();
+        skyFirst.clear(); first.clear(); buried.clear(); refresh.clear(); covered.clear(); retry.clear();
         handoffs.clear(); nextHandoff = 0;
         leadOrder.clear(); innerOrder.clear();
         waitingForCapture = waitingForWorker = false; retryAt = Long.MAX_VALUE;
@@ -1268,6 +1299,9 @@ final class CoarseTiles {
         int i = tile.rank;
         if (i < 0) return;
         boolean missing = tile.row < 0 && tile.stagedRow < 0;
+        // Recheck when capture changes, including an already queued provisional table.
+        if (level == 0 && store.cells != null && (missing || tile.missing != null && tile.missing.dependsOnDisc()))
+            skyFirst.set(i);
         if (missing ? first.get(i) : refresh.get(i)) return;
         buried.clear(i); covered.clear(i); retry.clear(i);
         first.set(i, missing);
@@ -1361,7 +1395,7 @@ final class CoarseTiles {
 
     /** Job classes share the same worker slots. The first two walks use the same
      * nearest-first order, with buried tiles following the sky-exposed ones. */
-    enum JobClass { LEAD, LEVEL_FIRST, BLOCK_FIRST, REFRESH, COVERED }
+    enum JobClass { LEAD, CLIENT_SKY, LEVEL_FIRST, BLOCK_FIRST, REFRESH, COVERED }
     private static final JobClass[] PRIORITY = JobClass.values();
 
     private void schedule(CoarseTiles cells) {
@@ -1405,11 +1439,26 @@ final class CoarseTiles {
                         if (consider(key, false) == Step.STARTED) yield true;
                 yield startEdited();
             }
+            case CLIENT_SKY -> level == 0 && walk(skyFirst, blocks);
             case LEVEL_FIRST, BLOCK_FIRST -> (priority == JobClass.LEVEL_FIRST) == (level > 0)
                 && (walk(first, blocks) || !paused && walk(buried, blocks));
             case REFRESH -> walk(refresh, blocks);
             case COVERED -> level > 0 && walk(covered, blocks);
         };
+    }
+
+    // A missing column counts as open for conservative coverage reporting. For priority require
+    // a captured sky receiver in the client disc, so archive gaps alone cannot delay all of DH.
+    private boolean clientSky(Tile tile, Plan plan) {
+        if (plan == null || tile.stagedRow >= 0) return false;
+        if (tile.row >= 0 && (tile.missing == null || !tile.missing.ready(plan, captured))) return false;
+        Box b = plan.core;
+        for (int z = b.minZ; z <= b.maxZ; z++) for (int x = b.minX; x <= b.maxX; x++) {
+            if (captured.expectsClient(x, z) && captured.clientColumn(x, z, b.minY, b.maxY)
+                && captured.hasReceivers(x, b.minY, z, x, b.maxY, z)
+                && captured.seesSky(x, z, x, z, b.maxY)) return true;
+        }
+        return false;
     }
 
     /** Consume only changed ranks. A timed-out class resumes before any lower class on the next frame. */
@@ -1420,6 +1469,12 @@ final class CoarseTiles {
             pending.clear(i);
             Key key = order.get(i);
             Tile tile = tiles.get(key);
+            // This extra pass shares the walk deadline. Unready ranks retain their ordinary turn.
+            if (pending == skyFirst && !clientSky(tile, plan(key))) {
+                if (System.nanoTime() >= walkEnd) { paused = true; break; }
+                continue;
+            }
+            if (pending == skyFirst) { first.clear(i); refresh.clear(i); }
             // Test coverage at dispatch, not when the change was queued. A staged child has no directory entry.
             if (pending == refresh && tile.inner && tile.row >= 0 && blocks.coverage(key, false) >= 0) {
                 covered.set(i);

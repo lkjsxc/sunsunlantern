@@ -13,7 +13,7 @@ struct LanternMeshLight {
     float weight;
 };
 
-LanternMeshLight lanternMeshLight(vec3 albedo, vec3 normal, vec2 blockSky, vec3 position, bool keepSunlit) {
+LanternMeshLight lanternMeshLight(vec3 albedo, vec3 normal, vec2 blockSky, vec3 position) {
     // Entities bind no height field and keep stock daytime lighting and overlays.
 #ifdef LANTERN_GI_ENTITY
     float day = 0.0;
@@ -29,13 +29,17 @@ LanternMeshLight lanternMeshLight(vec3 albedo, vec3 normal, vec2 blockSky, vec3 
     float sun = max(0.0, dot(normal, CoarsePrimary.xyz));
     float beam = CoarsePrimary.w * mix(moon, sun, day) * openSky;
 #ifndef LANTERN_GI_ENTITY
-    // A sunlit terrain face keeps native RGB by day. The same height query
-    // gates the direct term and that exemption. DH takes the direct term itself.
-    float nativeSun = keepSunlit && sun > 0.0 ? day * openSky : 0.0;
-    if (beam > 0.0 || nativeSun > 0.0) {
+    if (beam > 0.0) {
         float visibility = lanternFarSunlit(position + CoarseFraction.xyz, normal);
         beam *= visibility;
-        weight *= 1.0 - nativeSun * visibility;
+#ifdef LANTERN_GI_TERRAIN
+        // A missing receiver has no solved blocker. Exchange the height estimate for the
+        // same current-disc trace as a solved face, with the same atlas and distance fade.
+        if (day > 0.0) {
+            beam += lanternLiveBeam(normal, normal, sun * visibility, vec3(0.0), vec3(1.0, 1.0, 0.0),
+                vec2(0.0, 1.0), vec3(CoarsePrimary.w * day * openSky)).x;
+        }
+#endif
     }
 #endif
     vec3 reflectance = giToLinear(albedo);
@@ -60,13 +64,10 @@ vec3 lanternReceiverDisplay(vec3 albedo, vec3 normal, vec3 nativeColor, vec3 gi,
     vec3 coarse = lanternCoarseValue(albedo, normal, lanternGiPosition, 0, tile);
     vec3 radiance = mix(coarse, gi, nearField.shown);
     if (tile.shown >= 1.0) return lanternDisplay(radiance, GiBeam.w);
-#ifdef LANTERN_GI_ENTITY
-    const bool keepSunlit = false;
-#else
-    const bool keepSunlit = true;
+#ifndef LANTERN_GI_ENTITY
     if (!any(greaterThan(lanternBlockSky, vec2(0.0)))) nativeColor = vec3(0.0);
 #endif
-    LanternMeshLight light = lanternMeshLight(albedo, normal, lanternBlockSky, lanternGiPosition, keepSunlit);
+    LanternMeshLight light = lanternMeshLight(albedo, normal, lanternBlockSky, lanternGiPosition);
     vec3 mesh = lanternMeshDisplay(nativeColor, light, GiBeam.w);
     vec3 before = mix(mesh, lanternDisplay(gi, GiBeam.w), nearField.shown);
     if (tile.state != LANTERN_SOLVED) return before;

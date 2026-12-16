@@ -132,6 +132,15 @@ class CoarseTilesTest {
         assertTrue(f.directory.row(1, 0, 0, 0) > 0);
     }
 
+    @Test void readyClientSkyTakesTheLastWorkerBeforeLevelOne() {
+        var f = new Frames(8);
+        f.openSky();
+        f.block(5, 5);
+        f.cell(1, 1);
+        f.finish(f.next(f.blocks, new Key(1, 0, 1)));
+        f.next(f.cells, INNER);
+    }
+
     @Test void bothLevelsUseOnePoolAndRespectTheMergedWorkerLimit() {
         var f = new Frames(12, 3, 2);
         f.cell(1, 1);
@@ -225,9 +234,9 @@ class CoarseTilesTest {
         var air = new CoarseScene.Image(new ShadowVolume.TransportSection(new int[4096], new int[256], List.of()), false);
         f.fine.set(7, 0, air);
         f.cell(1, 1);
+        var ancestor = f.next(f.cells, INNER); // The ancestor is in flight when the child arrives.
         f.block(1, 1);
         f.block(5, 5);
-        var ancestor = f.next(f.cells, INNER);
         f.finish(ancestor);
         int row = ancestor.tile.row;
         f.finish(f.next(f.blocks, new Key(1, 0, 1)));
@@ -257,11 +266,11 @@ class CoarseTilesTest {
         var f = new Frames(8);
         f.openSky();
         f.cell(1, 1);
+        var ancestor = f.next(f.cells, INNER); // The ancestor is in flight when the child arrives.
         int[] cells = new int[4096];
         Arrays.fill(cells, VoxelTransport.BLOCKER);
         cells[8 + 16 * 8 + 256 * 8] = VoxelTransport.DIFFUSE | 0xffffff;
         f.fine.set(9, 0, new CoarseScene.Image(new ShadowVolume.TransportSection(cells, new int[256], List.of()), true));
-        var ancestor = f.next(f.cells, INNER);
         f.finish(ancestor);
         var child = f.next(f.blocks, INNER);
         assertTrue(f.directory.row(1, 0, 0, 0) > 0);
@@ -284,8 +293,8 @@ class CoarseTilesTest {
         var f = new Frames(8);
         f.openSky();
         f.cell(1, 1);
+        var ancestor = f.next(f.cells, INNER); // The ancestor is in flight when the child arrives.
         f.block(1, 1);
-        var ancestor = f.next(f.cells, INNER);
         f.finish(ancestor);
         f.finish(f.next(f.blocks, INNER));
         f.tick += 100;
@@ -303,8 +312,8 @@ class CoarseTilesTest {
         var f = new Frames(8);
         f.openSky();
         f.cell(1, 1);
+        var ancestor = f.next(f.cells, INNER); // The ancestor is in flight when the child arrives.
         f.block(1, 1);
-        var ancestor = f.next(f.cells, INNER);
         f.finish(ancestor);
         int old = ancestor.tile.row;
         f.finish(f.next(f.blocks, INNER));
