@@ -1283,7 +1283,8 @@ final class CoarseTiles {
             // despite unchanged geometry. Lower detail around the new camera needs another look too.
             if (domainChanged || wasInner != tile.inner || !tile.checked
                 || discChanged && tile.missing != null && tile.missing.dependsOnDisc()
-                || moved && (tile.shift != 0 || tile.stagedShift != 0)) invalidate(tile);
+                || moved && (tile.shift != 0 || tile.stagedShift != 0
+                    || leads(key) && tile.row >= 0 && tile.displayedGeneration != leading.generation())) invalidate(tile);
         }
         return domainChanged;
     }
@@ -1435,7 +1436,18 @@ final class CoarseTiles {
                 if (leading.generation() != shown.generation())
                     for (Key key : leadOrder)
                         if (consider(key, false) == Step.STARTED) yield true;
-                yield startEdited();
+                if (startEdited()) yield true;
+                // A release only waited for the tiles around the old camera. On return,
+                // a retained block table can still show an earlier generation. Until it
+                // catches up, a merged ancestor can light even a settled seabed miss.
+                if (level == 0 && leading.generation() == shown.generation()) {
+                    for (Key key : leadOrder) {
+                        Tile tile = tiles.get(key);
+                        if (tile.row >= 0 && tile.displayedGeneration != shown.generation()
+                            && !edited.contains(key) && consider(key, false) == Step.STARTED) yield true;
+                    }
+                }
+                yield false;
             }
             case LEVEL_FIRST, BLOCK_FIRST -> (priority == JobClass.LEVEL_FIRST) == (level > 0)
                 && (walk(first, blocks) || !paused && walk(buried, blocks));

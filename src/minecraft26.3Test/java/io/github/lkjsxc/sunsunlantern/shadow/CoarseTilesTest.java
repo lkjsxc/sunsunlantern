@@ -401,6 +401,35 @@ class CoarseTilesTest {
         assertEquals(2, f.directory.usedRows());
     }
 
+    @Test void retainedBlockCatchesAnAlreadyReleasedSunBeforeDistantFirstTables() {
+        var f = new Frames(16);
+        f.openSky();
+        f.block(1, 1);
+        f.cell(1, 1);
+        var ancestor = f.next(f.cells, INNER);
+        f.finish(ancestor);
+        var block = f.next(f.blocks, INNER);
+        f.finish(block);
+        f.tick += 100;
+        f.draw();
+        assertTrue(ancestor.tile.handedOff);
+
+        // The release took place elsewhere. On return the block still shows A,
+        // a merged table is missing and a remote first table is also queued.
+        f.shown = f.leading = B;
+        f.cell(4, 1);
+        var catchUp = f.next(f.blocks, INNER);
+        assertEquals(A.generation(), block.tile.displayedGeneration);
+        assertEquals(B.generation(), catchUp.generation);
+        f.finish(catchUp);
+        assertEquals(B.generation(), block.tile.displayedGeneration);
+        assertTrue(f.directory.hasPrior(0, 0, 0, 0));
+        f.finish(f.next(f.cells, INNER));
+        assertTrue(ancestor.tile.handedOff);
+        assertEquals(-1, f.directory.mask(1, 0, 0, 0));
+        f.next(f.cells, OUTER);
+    }
+
     @Test void proposedSunStartsWithBlockLeadsAndTheAncestorWaitsForTheSameRelease() {
         var f = new Frames(8);
         f.cell(1, 1);
