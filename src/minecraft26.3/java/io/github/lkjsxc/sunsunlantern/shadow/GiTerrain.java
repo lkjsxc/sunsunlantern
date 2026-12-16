@@ -165,9 +165,10 @@ public final class GiTerrain extends RenderPipeline {
                           List<DiffuseField.Band> bands, PublicationPasses passes, long elapsedNs, long rebuilds, int sweeps,
                           long detailRays, long detailCandidates, long detailCertified, int mixedFaces, long coreBytes, long memoryNs) {}
 
-    private record Variants(GiTerrain changing, GiTerrain settled) {
+    private record Variants(GiTerrain changing, GiTerrain settled, TerrainDepth depth) {
         Variants(RenderPipeline original, Identifier shader) {
-            this(new GiTerrain(original, shader, false), new GiTerrain(original, shader, true));
+            this(new GiTerrain(original, shader, false), new GiTerrain(original, shader, true),
+                shader.equals(ENTITY) ? null : new TerrainDepth(original));
         }
     }
 
@@ -336,6 +337,20 @@ public final class GiTerrain extends RenderPipeline {
         if (level == world && CAPTURED_COLUMNS.containsKey(GiScene.columnKey(sx, sz))) chunkLost = true;
     }
 
+    // Finish depth for both solid and cutout before paying for visibility. The same frame's
+    // meshes supply position, texture derivatives and face attributes again on the colour draw.
+    private static boolean depthOnly;
+
+    public static void prepareDepth(Runnable draw) {
+        if (frame == null || liveBlocks == null || !CoarseTerrain.ready() || depthOnly) return;
+        depthOnly = true;
+        try {
+            draw.run();
+        } finally {
+            depthOnly = false;
+        }
+    }
+
     public static boolean bind(RenderPass pass, RenderPipeline original, Identifier shader) {
         if (frame == null || !CoarseTerrain.ready() || original == null || !DiffuseShaderDefines.sdrTarget(original)) return false;
         var variants = shader.equals(SODIUM_TINT) ? TINT_VARIANTS : VARIANTS;
@@ -346,7 +361,13 @@ public final class GiTerrain extends RenderPipeline {
             pair = new Variants(original, shader);
             variants.put(original, pair);
         }
-        // Either look is right for a moment: a frame must not wait a second for the other to be built.
+        if (depthOnly) {
+            var depth = BackgroundPipelines.get(pair.depth());
+            if (depth == null) return false;
+            pass.setPipeline(depth);
+            return true;
+        }
+        // Either look is right for a moment while the other compiles.
         var compiled = history.transitioning() ? BackgroundPipelines.either(pair.changing(), pair.settled())
             : BackgroundPipelines.either(pair.settled(), pair.changing());
         if (compiled == null) return false;
@@ -384,6 +405,7 @@ public final class GiTerrain extends RenderPipeline {
         var pair = ENTITY_VARIANTS.computeIfAbsent(original, GiTerrain::entityVariants);
         if (pair.isEmpty()) return false;
         var variants = pair.get();
+        // Either look is right for a moment while the other compiles.
         var compiled = history.transitioning() ? BackgroundPipelines.either(variants.changing(), variants.settled())
             : BackgroundPipelines.either(variants.settled(), variants.changing());
         if (compiled == null) return false;

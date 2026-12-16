@@ -8,6 +8,8 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.lkjsxc.sunsunlantern.atmosphere.AtmosphereRenderer;
 import io.github.lkjsxc.sunsunlantern.shadow.ShadowRenderer;
 import io.github.lkjsxc.sunsunlantern.shadow.GiTerrain;
@@ -17,6 +19,7 @@ import java.util.OptionalDouble;
 import java.util.function.Consumer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LevelTargetBundle;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayerGroup;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher.PreparedFrame;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
@@ -35,6 +38,18 @@ abstract class ShadowPassMixin {
     @Inject(method = "lambda$addMainPass$0", at = @At("HEAD"))
     private void lantern$prepareDiffuseTerrain(CallbackInfo callback) {
         GiTerrain.begin(levelRenderState);
+    }
+
+    @WrapOperation(method = "executeSolid", at = @At(value = "INVOKE", target =
+        "Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender;renderGroup("
+            + "Lnet/minecraft/client/renderer/chunk/ChunkSectionLayerGroup;Lcom/mojang/renderpearl/api/commands/RenderPass;"
+            + "Lcom/mojang/renderpearl/api/textures/GpuSampler;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Z)V"))
+    private void lantern$lightVisibleTerrain(ChunkSectionsToRender chunks, ChunkSectionLayerGroup group, RenderPass pass,
+        GpuSampler sampler, GpuTextureView atlas, boolean wireframe, Operation<Void> original) {
+        if (group == ChunkSectionLayerGroup.OPAQUE && !wireframe) {
+            GiTerrain.prepareDepth(() -> original.call(chunks, group, pass, sampler, atlas, false));
+        }
+        original.call(chunks, group, pass, sampler, atlas, wireframe);
     }
 
     @WrapOperation(method = "lambda$addMainPass$0", at = @At(value = "INVOKE", target =

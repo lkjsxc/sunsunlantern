@@ -539,6 +539,16 @@ All mask words are integers below 2048, exactly representable in RGBA16F.
 
 ### Live direct visibility
 
+With a live volume, the 26.3 renderer fills depth for opaque and cutout
+terrain together before shading it. The first draw uses the original terrain
+shaders and masks colour writes. During pipeline compilation the original
+draw can write colour too. Both stock and Sodium use reversed depth with
+equality allowed. Replaying their prepared meshes in the same render pass
+lets the depth test reject hidden fragments before the expensive trace.
+Ties can still shade more than once. All material inputs and the two rays
+come from the current frame. Wireframe, entities and translucency bypass
+the extra draw.
+
 The live beam uses two opposite samples of the current disc per lit fragment.
 One result serves near and coarse coverage and both display endpoints. Face-local
 blue noise rotates the diameter in a basis continuous across zenith. The existing
