@@ -3,6 +3,7 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 import re
+import struct
 
 ROOT = Path(__file__).resolve().parents[3]
 INCLUDE = ROOT / "src/minecraft26.3/resources/assets/sunsunlantern/shaders/include"
@@ -12,14 +13,18 @@ layout(std430, binding = 0) buffer Output { float result[]; };
 """
 
 
-def dispatch(source, count):
+def read_buffer(source, invocations, width):
+    count = invocations * width
     with TemporaryDirectory() as tmp:
         program = Path(tmp) / "compute"
         run(["cc", Path(__file__).with_name("compute.c"), "-lEGL", "-lGL", "-o", program], check=True)
-        probe = run([program, str(count)], text=True, input=source, stdout=-1, check=True)
-        values = [float(v) for v in probe.stdout.splitlines()]
-        assert len(values) == count
-        return values
+        probe = run([program, str(count), str(invocations)], input=source.encode(), stdout=-1, check=True)
+        assert len(probe.stdout) == count * 4
+        return probe.stdout
+
+
+def dispatch(source, count):
+    return struct.unpack(f"{count}f", read_buffer(source, count, 1))
 
 
 def shader(name):
@@ -44,6 +49,7 @@ const ivec4 GiLiveAtlas = ivec4(0);
 const vec4 GiLiveCamera = vec4(0), GiBeam = vec4(1);
 bool inVolume(ivec3 at) { return false; }
 ivec2 worldVoxel(ivec3 at, ivec3 base) { return ivec2(0); }
+uint worldSolidColumn(ivec3 at, ivec3 base) { return 0u; }
 vec3 lanternLiveCoverage(float v, float w, int r, vec3 s) { return vec3(0); }
 vec3 lanternLiveBeam(vec3 f, vec3 l, float h, vec3 p, vec3 t, vec2 w, vec3 b) { return vec3(0); }
 float lanternFarSunlit(vec3 p, vec3 n) { return 1.0; }

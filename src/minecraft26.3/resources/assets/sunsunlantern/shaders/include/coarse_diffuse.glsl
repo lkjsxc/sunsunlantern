@@ -70,6 +70,40 @@ bool lanternMeshEmitter(vec3 normal) {
 #endif
 }
 
+// Signed offsets to the first solid below and above a crossed quad, or zero
+// with no support within four blocks. An absent face alone cannot certify air.
+ivec2 lanternCrossedSupports() {
+#if defined(LANTERN_GI_TERRAIN) && !defined(LANTERN_GI_ENTITY)
+    ivec3 at = ivec3(floor(GiLiveCamera.xyz + lanternGiPosition));
+    if (GiLiveCamera.w <= 0.0 || !inVolume(at)) return ivec2(0);
+    int y = at.y & 15;
+    uint column = worldSolidColumn(at, GiLiveAtlas.xyz) << 4;
+    if (y < 4 || y >= 12) {
+        // Cleared slots have zero masks. Never reach a neighbouring section
+        // through one, even when the neighbour already has a solved face.
+        ivec3 other = at + ivec3(0, y < 4 ? -16 : 16, 0);
+        if (inVolume(other) && (worldVoxel(at, GiLiveAtlas.xyz).g & 128) != 0) {
+            uint beside = worldSolidColumn(other, GiLiveAtlas.xyz);
+            column |= y < 4 ? beside >> 12 : beside << 20;
+        }
+    }
+    column >>= y; // bit 4 is the card, bits 0..3 below and 5..8 above
+    int below = (column & 8u) != 0u ? -1 : (column & 4u) != 0u ? -2
+              : (column & 2u) != 0u ? -3 : (column & 1u) != 0u ? -4 : 0;
+    int above = (column & 32u) != 0u ? 1 : (column & 64u) != 0u ? 2
+              : (column & 128u) != 0u ? 3 : (column & 256u) != 0u ? 4 : 0;
+    return ivec2(below, above);
+#else
+    return ivec2(0);
+#endif
+}
+
+// Keep the two original upward faces first, including non-cube supports.
+// Only a miss can add the more distant floor, then the ceiling's underside.
+ivec2 lanternCrossedExtra(ivec2 supports) {
+    return supports.x < -2 ? supports : ivec2(supports.y, 0);
+}
+
 // Alpha is zero for missing faces, one for faces excluded from filtering, and
 // the face's class plus one for eligible faces: [2, 3] in shade, [4, 5] in the beam, [6, 7] in a beam
 // coloured by glass.
@@ -453,10 +487,17 @@ bool lanternCoarseCandidate(int attempt, ivec3 cell, int face, bool fullFace, bo
     deeper = false;
     checkTop = false;
     if (crossed) {
-        at += down;
-        side = 1;
-        deeper = true;
-        return attempt == 0;
+#if defined(LANTERN_GI_TERRAIN) && !defined(LANTERN_GI_ENTITY)
+        // Sign extend the selected four-bit offset. The fourth field is zero.
+        int dy = (face << (28 - 4 * attempt)) >> 28;
+#else
+        // Without the block atlas only the first floor is available.
+        int dy = attempt == 0 ? -1 : 0;
+#endif
+        at.y += dy;
+        side = int(dy < 0);
+        deeper = attempt == 0;
+        return dy != 0;
     }
     if (fullFace) {
         if (attempt == 0) return true;
@@ -515,7 +556,13 @@ vec4 lanternCoarseLookup(ivec3 cell, vec3 local, vec3 axis, int face, bool fullF
             hit = at >> level;
             for (int depth = 0; depth < 2; depth++) {
                 found = lanternCoarseCompleted(level, hit, side, albedo, mode);
+                // Never step past a solid, even when one cell spans several blocks.
+#if defined(LANTERN_GI_TERRAIN) && !defined(LANTERN_GI_ENTITY)
+                if (found.a > 0.0 || !deeper
+                    || (crossed && face < 0 && ((cell.y + (face >> 28)) >> level) == hit.y)) break;
+#else
                 if (found.a > 0.0 || !deeper) break;
+#endif
                 hit.y--;
             }
             if (found.a > 0.0 || CoarseLevelOrigin.w <= 0) break;
@@ -549,8 +596,8 @@ vec4 lanternCoarseLookup(ivec3 cell, vec3 local, vec3 axis, int face, bool fullF
     vec2 weights = vec2(1.0 - lanternCoarseFade, lanternCoarseFade);
     float coverage = dot(weights, vec2(lanternCoarsePriorDirect.y, lanternCoarseDirect.y));
     if (mode == 0 && (lanternCoarseDirect.x > 0.0 || coverage > 0.0)) {
-        vec3 up = vec3(0.0, 1.0, 0.0);
-        found.rgb = max(vec3(0.0), found.rgb + giToLinear(albedo) * lanternLiveBeam(normal, crossed ? up : normal,
+        vec3 lit = crossed ? vec3(lanternFaceNormal(side)) : normal;
+        found.rgb = max(vec3(0.0), found.rgb + giToLinear(albedo) * lanternLiveBeam(normal, lit,
             lanternCoarseDirect.x, lanternCoarsePriorDirect.yzw, lanternCoarseDirect.yzw, weights,
             CoarsePrimary.w * CoarseBeam.rgb));
     }
@@ -586,10 +633,22 @@ vec3 lanternCoarseValue(vec3 albedo, vec3 normal, vec3 position, int mode, out L
             : axis.z >= axis.x ? 2 + int(normal.z > 0.0) : 4 + int(normal.x > 0.0);
     }
     if (shaped) cell = CoarseCamera.xyz + ivec3(floor(local - 0.025 * normal));
-    if (lanternCoarseEmpty(cell)) {
+    // The marker reaches just one cell below a ceiling. Keep its cheap
+    // rejection for ordinary faces and seabeds without widening every tile.
+    ivec2 supports = crossed ? lanternCrossedSupports() : ivec2(0);
+    if (supports.y <= 1 && lanternCoarseEmpty(cell)) {
         receiver = lanternCoarseMiss(cell);
         return vec3(0.0);
     }
+#if defined(LANTERN_GI_TERRAIN) && !defined(LANTERN_GI_ENTITY)
+    // Crossed cards have no axial face. Use its word for three signed
+    // candidate offsets (low nibbles) and the solid stop (high nibble).
+    // Each offset is in [-4, 4]. Zero ends the search.
+    if (crossed) {
+        ivec2 extra = lanternCrossedExtra(supports);
+        face = 15 | ((extra.x & 15) << 4) | (extra.y << 8) | (supports.x << 28);
+    }
+#endif
     // A same-face exchange has already blended its two tables. Only an
     // appearing face needs the second search. Bypass the current marker on
     // that pass because the previous table can contain a different face.

@@ -1140,9 +1140,22 @@ horizontally by the receiver domain at solve time. In `GI tile coverage`,
 open sky and `skyShown` counts only complete sky tables. A staged replacement
 changes these counts when it becomes visible.
 
-Crossed vertical terrain quads take incident light from the upward face directly
-under their column, looking down one extra cell for a two-block plant. Both sides
-of the same quad use the same receiver and the same upward lighting direction.
+Crossed vertical terrain quads first try the upward face below their column
+and the next cell down. The block-detail search keeps these two candidates.
+The coarse terrain search also reads the captured solid column. At each
+detail level it stops at the cell containing the first solid, even when
+that solid has no solved face. If both initial reads miss, it can try a
+floor three or four blocks below, then the first ceiling up to four blocks
+above. A solved black face wins like any other hit. Both sides of the quad
+use the supporting face's lighting direction.
+
+The coarse presence marker extends only one cell below a face. A known
+ceiling two to four blocks above can therefore bypass a negative marker.
+Crossed cards have no axial face, so their face word carries the signed
+offsets and solid stop through both directory searches. This keeps the
+column values out of the inner loop. Only terrain with a block atlas
+compiles this encoding. Distant Horizons provides axial normals.
+
 An inset horizontal top uses the upward receiver in its own voxel. A dry,
 already-occluding shape consisting of one full-footprint cuboid from the base
 to a fractional height can receive light on that top. It continues to absorb

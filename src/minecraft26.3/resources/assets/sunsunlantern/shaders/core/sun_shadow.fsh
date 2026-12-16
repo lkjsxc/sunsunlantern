@@ -50,10 +50,7 @@ ivec2 voxelData(ivec3 cell) {
 #if defined(LANTERN_TORCH) && !defined(LANTERN_UNDERWATER)
 uint solidColumn(ivec3 cell) {
     if (!inVolume(cell)) return 65535u;
-    int slot = worldSectionSlot(cell, AtlasOffset.xyz);
-    ivec2 tile = (ivec2(slot & 63, slot >> 6) << 4) + ivec2(0, 1536);
-    uvec2 bytes = uvec2(texelFetch(WorldBlocks, tile + (cell.xz & 15), 0).rg * 255.0 + 0.5);
-    return bytes.x | (bytes.y << 8);
+    return worldSolidColumn(cell, AtlasOffset.xyz);
 }
 #endif
 

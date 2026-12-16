@@ -1,4 +1,4 @@
-// Headless execution for the optional numerical shader probes. One float per invocation.
+// Headless execution for the optional numerical shader probes. The output may contain several floats per invocation.
 #define GL_GLEXT_PROTOTYPES
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -7,8 +7,9 @@
 #include <stdlib.h>
 
 int main(int argc, char **argv) {
-    int count = argc == 2 ? atoi(argv[1]) : 0;
-    if (count <= 0) return 1;
+    int count = argc == 3 ? atoi(argv[1]) : 0;
+    int invocations = argc == 3 ? atoi(argv[2]) : 0;
+    if (count <= 0 || invocations <= 0 || invocations > count) return 1;
     EGLDisplay display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     if (!eglInitialize(display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_API)) return 2;
     EGLint attrs[] = {EGL_CONTEXT_MAJOR_VERSION, 4, EGL_CONTEXT_MINOR_VERSION, 5, EGL_NONE};
@@ -44,13 +45,13 @@ int main(int argc, char **argv) {
     GLsizeiptr bytes = count * sizeof(float);
     glBufferData(GL_SHADER_STORAGE_BUFFER, bytes, NULL, GL_DYNAMIC_COPY);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
-    glDispatchCompute(count, 1, 1);
+    glDispatchCompute(invocations, 1, 1);
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
     float *values = malloc(bytes);
     if (!values) return 7;
     glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, bytes, values);
     if (glGetError() != GL_NO_ERROR) return 8;
-    for (int i = 0; i < count; i++) printf("%.9g\n", values[i]);
+    if (fwrite(values, sizeof(float), count, stdout) != (size_t)count) return 9;
     free(values);
     return 0;
 }
